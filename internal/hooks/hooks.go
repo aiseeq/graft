@@ -204,7 +204,7 @@ func runsConfigHooks(out string) (bool, string, error) {
 // graft init.
 func InstallGlobal() ([]Change, error) {
 	var changes []Change
-	if err := installConfigHook("hook.graft-leaks", "graft hook pre-push", "pre-push", &changes); err != nil {
+	if err := installConfigHook("hook.graft-leaks", prePushCommand, "pre-push", &changes); err != nil {
 		return nil, err
 	}
 	if err := installConfigHook("hook.graft-commit", GlobalPreCommitCommand, "pre-commit", &changes); err != nil {
@@ -212,6 +212,9 @@ func InstallGlobal() ([]Change, error) {
 	}
 	return changes, nil
 }
+
+// prePushCommand is graft's leak check of a push, as a hook calls it.
+const prePushCommand = "graft hook pre-push"
 
 // GlobalPreCommitCommand runs graft only in a work tree with .graft.yaml at
 // its top: a commit anywhere else, such as a test's scratch repository with a
@@ -381,6 +384,69 @@ func LocalShimActive(repo *gitx.Repo, name string) (bool, error) {
 		return false, fmt.Errorf("read hook %s: %w", path, err)
 	}
 	return isShim(content, name), nil
+}
+
+// PrePushActive reports whether git runs graft's leak check before a push from
+// repo: as a hook of its config, where graft init --global puts it, or from the
+// repository's own pre-push file.
+func PrePushActive(repo *gitx.Repo) (bool, error) {
+	runs, _, err := GitRunsConfigHooks()
+	if err != nil {
+		return false, err
+	}
+	if runs {
+		active, err := configPrePushActive(repo)
+		if err != nil || active {
+			return active, err
+		}
+	}
+	out, err := repo.Git("rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push")
+	if err != nil {
+		return false, err
+	}
+	path := strings.TrimSpace(out)
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("stat hook %s: %w", path, err)
+	}
+	// git skips a hook without the executable bit.
+	if info.Mode()&0o111 == 0 {
+		return false, nil
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("read hook %s: %w", path, err)
+	}
+	return bytes.Contains(content, []byte(prePushCommand)), nil
+}
+
+func configPrePushActive(repo *gitx.Repo) (bool, error) {
+	names, err := repo.Git("hook", "list", "pre-push")
+	if gitx.ExitCode(err) == 1 {
+		// No hook for the event.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// A disabled hook comes as "disabled<TAB>name", and the file of the hooks
+	// directory as a phrase: neither has a command under that name.
+	for name := range strings.Lines(names) {
+		command, err := repo.Git("config", "--get", "hook."+strings.TrimSpace(name)+".command")
+		if err != nil {
+			if gitx.ExitCode(err) == 1 {
+				continue
+			}
+			return false, err
+		}
+		if strings.Contains(command, prePushCommand) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func hooksPath(repo *gitx.Repo) (string, error) {

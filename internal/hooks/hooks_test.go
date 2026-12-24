@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
 // TestShimInstallsTheLatest: the install hint of a shim installs the latest
@@ -90,5 +91,59 @@ func TestRunsConfigHooks(t *testing.T) {
 	}
 	if _, _, err := runsConfigHooks("git versión dos\n"); err == nil {
 		t.Error("unreadable version accepted")
+	}
+}
+
+func TestPrePushActive(t *testing.T) {
+	const graftFile = "#!/bin/sh\nexec graft hook pre-push \"$@\"\n"
+	for _, tc := range []struct {
+		name   string
+		config [][]string
+		file   string
+		mode   os.FileMode
+		want   bool
+	}{
+		{name: "none"},
+		{name: "global config", config: [][]string{{"hook.graft-leaks.command", prePushCommand}, {"hook.graft-leaks.event", "pre-push"}}, want: true},
+		{name: "beside another hook", config: [][]string{{"hook.a.command", "true"}, {"hook.a.event", "pre-push"}, {"hook.b.command", "/opt/bin/graft hook pre-push"}, {"hook.b.event", "pre-push"}}, want: true},
+		{name: "disabled", config: [][]string{{"hook.graft-leaks.command", prePushCommand}, {"hook.graft-leaks.event", "pre-push"}, {"hook.graft-leaks.enabled", "false"}}},
+		{name: "another event", config: [][]string{{"hook.graft-leaks.command", prePushCommand}, {"hook.graft-leaks.event", "pre-commit"}}},
+		{name: "another command", config: [][]string{{"hook.a.command", "true"}, {"hook.a.event", "pre-push"}}},
+		{name: "file", file: graftFile, mode: 0o755, want: true},
+		{name: "file beside another config hook", config: [][]string{{"hook.a.command", "true"}, {"hook.a.event", "pre-push"}}, file: graftFile, mode: 0o755, want: true},
+		{name: "file without the executable bit", file: graftFile, mode: 0o644},
+		{name: "file of another tool", file: "#!/bin/sh\nexit 0\n", mode: 0o755},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "gitconfig")
+			if err := gittest.WriteGlobalConfig(config, ""); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", config)
+			dir := t.TempDir()
+			gittest.Run(t, dir, "init", "-q")
+			for _, kv := range tc.config {
+				if out, err := exec.Command("git", "config", "--global", "--add", kv[0], kv[1]).CombinedOutput(); err != nil {
+					t.Fatalf("git config %v: %v\n%s", kv, err, out)
+				}
+			}
+			if tc.file != "" {
+				path := filepath.Join(dir, ".git", "hooks", "pre-push")
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.file), tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repo, err := gitx.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := PrePushActive(repo)
+			if err != nil || got != tc.want {
+				t.Errorf("PrePushActive = %v, %v; want %v", got, err, tc.want)
+			}
+		})
 	}
 }

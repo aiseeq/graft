@@ -64,6 +64,8 @@ type mergeState struct {
 
 const mergeOwnerFile = ".graft-merge-owner"
 
+var errSourceHasMerge = errors.New("source contains a merge commit; retry with --mode merge")
+
 // Merge builds and checks a trunk update in a disposable worktree before publishing it.
 func (a *App) Merge(ctx context.Context, o MergeOptions) (mergeErr error) {
 	restoreGitEnv, err := isolateMergeGitEnvironment()
@@ -352,6 +354,9 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		return nil
 	}
 	if err := st.ensureNoDirtyMergePaths("graft merge requires a clean index and work tree"); err != nil {
+		return err
+	}
+	if err := st.checkMergesCanPush(); err != nil {
 		return err
 	}
 	if err := st.checkCandidate(); err != nil {
@@ -1021,6 +1026,9 @@ func (s *mergeState) buildRebaseCandidate() error {
 		_, err = s.w.Git("reset", "--hard", s.F)
 		return err
 	}
+	if err := s.checkMergeModeCanPush(); err != nil {
+		return err
+	}
 	list, err := s.repo.Git("rev-list", "--reverse", s.A+".."+s.F)
 	if err != nil {
 		return err
@@ -1039,7 +1047,7 @@ func (s *mergeState) cherryPickSourceCommit(commit string) error {
 		return err
 	}
 	if len(strings.Fields(parents)) > 2 {
-		return errors.New("source contains a merge commit; retry with --mode merge")
+		return errSourceHasMerge
 	}
 	empty, err := mergeCommitEmpty(s.repo, commit)
 	if err != nil {

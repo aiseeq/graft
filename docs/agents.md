@@ -64,10 +64,13 @@ retry instructions.
 Run `graft merge <branch>` on the trunk to build a checked candidate in a
 temporary worktree, push it to the primary remote and mirrors, then install
 it with a fast-forward. Rebase is the default; `--mode merge` preserves the
-source commits. Conflicts outside the configured version file stop the
-operation. `merge.deps` runs after the gate and content checks; `--no-deps`
-skips it and prints that, with the `--reason <text>` when given. The repository lock stays held through
-the checks, so `graft commit` waits. The source branch is not changed.
+source commits. For a public repository merge several branches into one with a
+`git merge` for each: the leak check of the push refuses a merge commit with
+more than two parents, and graft says so before the gate. Conflicts outside the
+configured version file stop the operation. `merge.deps` runs after the gate
+and content checks; `--no-deps` skips it and prints that, with the `--reason
+<text>` when given. The repository lock stays held through the checks, so
+`graft commit` waits. The source branch is not changed.
 
 ## Heavy
 

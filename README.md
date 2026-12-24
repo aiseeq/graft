@@ -890,6 +890,10 @@ ignored by Git; other uncommitted work stays as it is. It also refuses an
 unfinished Git operation, local trunk commits that the remote does not have, a
 primary remote missing from `push.remotes`, and a repository with replace refs
 or a grafts file, because checks would read other objects than the push sends.
+When the pre-push [leak check](#leaks) would stop the push at a merge of three
+or more branches made with one `git merge`, graft says so before the gate:
+rebuild the branch with a `git merge` for each. When only a mirror's push would
+stop there, that is a warning.
 When a check, a task or the primary push fails, the mirrors and the local trunk
 stay as they were. A mirror's refusal is reported after the local trunk has
 moved. `graft commit` in the same repository waits until the merge's checks end.

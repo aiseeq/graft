@@ -13,6 +13,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/leaks"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
 // HookPrePush scans commits that the push target does not already contain.
@@ -20,12 +21,8 @@ import (
 // settings or pushing elsewhere than a public target is let through before
 // anything is opened, and a bare repository is read as one.
 func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error {
-	settings, ok, err := leakSettings()
+	settings, ok, err := a.pushLeakSettings(ctx, targetURL)
 	if err != nil || !ok {
-		return err
-	}
-	public, err := remoteIsPublic(ctx, targetURL, settings, a.Stderr)
-	if err != nil || !public {
 		return err
 	}
 	repo, err := gitx.OpenObjects(a.Dir)
@@ -40,31 +37,7 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if err != nil {
 		return err
 	}
-	if len(pushed.local) == 0 {
-		return nil
-	}
-	checked, urls, proofOK, err := checkedLeakCommit(repo)
-	if err != nil {
-		return fmt.Errorf("reading pre-push leak proof: %w", err)
-	}
-	if !proofOK || !slices.Contains(urls, targetURL) {
-		checked = ""
-	}
-	revisions := strings.Join(pushed.local, "\n") + "\n"
-	done, previewErr := pushAlreadyChecked(repo, pushed, revisions, checked)
-	if previewErr == nil && done {
-		return nil
-	}
-
-	exclusions, err := targetObjects(repo, targetURL, pushed.remote)
-	if err != nil {
-		return errors.Join(previewErr, err)
-	}
-	tags, err := pushedTags(repo, pushed.local, exclusions)
-	if err != nil {
-		return err
-	}
-	commits, err := pushedCommits(repo, revisions, exclusions, checked, nil)
+	commits, tags, err := unpublishedObjects(repo, targetURL, pushed)
 	if err != nil {
 		return err
 	}
@@ -83,6 +56,50 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 		return fmt.Errorf("%w; knowingly bypass with git push --no-verify", errors.Join(err, tagFindings(found)))
 	}
 	return nil
+}
+
+// pushLeakSettings returns the leak settings a push to targetURL is checked
+// with; ok is false when it is not checked: the user has no such settings, or
+// the target is not public.
+func (a *App) pushLeakSettings(ctx context.Context, targetURL string) (*userconfig.Leaks, bool, error) {
+	settings, ok, err := leakSettings()
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	public, err := remoteIsPublic(ctx, targetURL, settings, a.Stderr)
+	return settings, public && err == nil, err
+}
+
+// unpublishedObjects returns what the leak check of a push reads: the commits,
+// each with its parents, and the annotated tags that targetURL does not
+// contain, without the commit graft commit has just checked for it.
+func unpublishedObjects(repo *gitx.Repo, targetURL string, pushed pushRefs) ([]string, []pushedTag, error) {
+	if len(pushed.local) == 0 {
+		return nil, nil, nil
+	}
+	checked, urls, proofOK, err := checkedLeakCommit(repo)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading pre-push leak proof: %w", err)
+	}
+	if !proofOK || !slices.Contains(urls, targetURL) {
+		checked = ""
+	}
+	revisions := strings.Join(pushed.local, "\n") + "\n"
+	done, previewErr := pushAlreadyChecked(repo, pushed, revisions, checked)
+	if previewErr == nil && done {
+		return nil, nil, nil
+	}
+
+	exclusions, err := targetObjects(repo, targetURL, pushed.remote)
+	if err != nil {
+		return nil, nil, errors.Join(previewErr, err)
+	}
+	tags, err := pushedTags(repo, pushed.local, exclusions)
+	if err != nil {
+		return nil, nil, err
+	}
+	commits, err := pushedCommits(repo, revisions, exclusions, checked, nil)
+	return commits, tags, err
 }
 
 func checkedLeakCommit(repo *gitx.Repo) (string, []string, bool, error) {
