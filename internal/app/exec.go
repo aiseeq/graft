@@ -102,6 +102,9 @@ type ExecOptions struct {
 	Form      string
 	// Again is the runner's ExecAgain.
 	Again string
+	// Check, when set, may refuse the command before it queues. What it asks
+	// go is known for a question of graft.
+	Check func() error
 }
 
 func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
@@ -118,6 +121,11 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 		return err
 	}
 	defer undo()
+	if opts.Check != nil {
+		if err := opts.Check(); err != nil {
+			return err
+		}
+	}
 	root, cfg, repo, err := a.execProject(opts)
 	if err != nil {
 		return err
