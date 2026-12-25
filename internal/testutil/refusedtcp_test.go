@@ -29,4 +29,14 @@ func TestReservedTCPAddressCannotBeListenedTo(t *testing.T) {
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("connect error = %v, want connection refused", err)
 	}
+	listener, err := reservation.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err = net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("connect to %s once the reservation listens: %v", addr, err)
+	}
+	_ = conn.Close()
 }

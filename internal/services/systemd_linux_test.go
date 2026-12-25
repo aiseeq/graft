@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,10 +64,7 @@ func TestStartUnitWaitsForAddressPastReportInterval(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("startUnit did not say what it waits for")
 	}
-	if err := reservation.Close(); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", addr)
+	listener, err := reservation.Listen()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/url"
 	"os"
@@ -362,15 +363,20 @@ func socketDSN(cache, container string) string {
 	return "postgres://app:app@/app_test?host=" + url.QueryEscape(filepath.Join(cache, "graft", "testdb", container)) + "&sslmode=disable"
 }
 
+// freePort finds a port below those the kernel hands out itself: one of them
+// may go to a test beside this one before the service listens.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	const from, ports, tries = 20000, 12000, 100
+	for range tries {
+		port := from + rand.IntN(ports)
+		if l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			l.Close()
+			return port
+		}
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	return port
+	t.Fatalf("no free port in %d tries from %d", tries, from)
+	return 0
 }
 
 func listeningOn(port int) bool {
@@ -513,16 +519,13 @@ func TestServiceStartFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reservation.Close() })
-	f, port := serviceRepoAtPort(t, "fail", reservation.Port())
+	f, _ := serviceRepoAtPort(t, "fail", reservation.Port())
 	out, code := f.graft("", "start")
 	if code != 1 || !strings.Contains(out, "web.service failed (see graft logs web)") {
 		t.Errorf("dying service: exit %d\n%s", code, out)
 	}
 
-	if err := reservation.Close(); err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	l, err := reservation.Listen()
 	if err != nil {
 		t.Fatal(err)
 	}

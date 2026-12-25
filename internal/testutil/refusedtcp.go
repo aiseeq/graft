@@ -1,8 +1,10 @@
 package testutil
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 
@@ -48,6 +50,22 @@ func (r *RefusedTCPAddr) Addr() string {
 }
 
 func (r *RefusedTCPAddr) Port() int { return r.port }
+
+// Listen starts to listen on the reserved address without letting go of it:
+// between Close and a new Listen another process can take the port. Close the
+// listener and the reservation both.
+func (r *RefusedTCPAddr) Listen() (net.Listener, error) {
+	if err := unix.Listen(r.fd, unix.SOMAXCONN); err != nil {
+		return nil, fmt.Errorf("listening on the reserved address: %w", err)
+	}
+	fd, err := unix.FcntlInt(uintptr(r.fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("copying the reserved socket: %w", err)
+	}
+	file := os.NewFile(uintptr(fd), r.Addr())
+	l, err := net.FileListener(file)
+	return l, errors.Join(err, file.Close())
+}
 
 func (r *RefusedTCPAddr) Close() error {
 	r.close.Do(func() { r.closeErr = unix.Close(r.fd) })
