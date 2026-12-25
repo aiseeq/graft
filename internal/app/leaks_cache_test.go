@@ -187,7 +187,7 @@ func TestLeakRulesCacheKeepsOnlyLatestFilteredKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A filtered cache write also removes raw rules left by older versions.
-	legacyPath, err := leakRulesCachePath(firstKey)
+	legacyPath, err := leakRulesCachePath(firstKey, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestLeakRulesCacheKeepsOnlyLatestFilteredKey(t *testing.T) {
 	if err := writeLeakRulesCache(secondCorpusKey, "test-version", rules); err != nil {
 		t.Fatal(err)
 	}
-	path, err := leakRulesCachePath(secondCorpusKey)
+	path, err := leakRulesCachePath(secondCorpusKey, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +222,92 @@ func TestLeakRulesCacheKeepsOnlyLatestFilteredKey(t *testing.T) {
 	}
 }
 
+// A second graft version neither takes the first one's rules away nor makes it
+// read the private sources again.
+func TestLeakRulesCacheIsKeptPerVersion(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "names.go"), []byte("package projectA\nfunc RouteInvoice() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
+	keys := map[string]string{}
+	for _, version := range []string{"version-one", "version-two"} {
+		key, inputs, err := leakRuleInputs(settings, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, err := inputs.Rules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeLeakRulesCache(key, version, rules); err != nil {
+			t.Fatal(err)
+		}
+		keys[version] = key
+	}
+	for version, key := range keys {
+		if _, err := readLeakRulesCache(key, version); err != nil {
+			t.Errorf("the rules of %s are gone: %v", version, err)
+		}
+		dir, err := leakRulesCacheDir(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "source-files"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte(version)) {
+			t.Errorf("the sources kept for %s were read by another version", version)
+		}
+	}
+}
+
+func TestLeakRulesOfAnUnusedVersionAreRemoved(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	rules, err := leaks.Load(leaks.Options{MinNameLength: 1, Allow: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("a", 64)
+	kept := map[string]bool{"unused": false, "recent": true, "current": true}
+	dirs := map[string]string{}
+	for _, version := range []string{"unused", "recent"} {
+		if err := writeLeakRulesCache(key, version, rules); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for version := range kept {
+		if dirs[version], err = leakRulesCacheDir(version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What a graft before the separate folders left lies beside them.
+	shared := filepath.Join(filepath.Dir(dirs["unused"]), "source-files")
+	if err := os.WriteFile(shared, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-leakRulesCacheKeep - time.Hour)
+	for _, path := range []string{shared, dirs["unused"]} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeLeakRulesCache(key, "current", rules); err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range kept {
+		if _, err := os.Stat(dirs[version]); (err == nil) != want {
+			t.Errorf("rules of the %s version: %v, want kept %v", version, err, want)
+		}
+	}
+	if _, err := os.Stat(shared); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old shared file is still there: %v", err)
+	}
+}
+
 func TestLeakRulesCacheUsesPrivatePermissions(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -232,7 +318,7 @@ func TestLeakRulesCacheUsesPrivatePermissions(t *testing.T) {
 	if err := writeLeakRulesCache("permission-check", "test-version", rules); err != nil {
 		t.Fatal(err)
 	}
-	path, err := leakRulesCachePath("permission-check")
+	path, err := leakRulesCachePath("permission-check", "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +652,7 @@ func TestLeakRulesCacheCorruptionRebuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	key += "-corpus-" + corpusKey
-	path, err := leakRulesCachePath(key)
+	path, err := leakRulesCachePath(key, version)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +986,7 @@ func TestLeakRulesCacheWriteWaitsForWriteLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := strings.Repeat("e", 64)
-	path, err := leakRulesCachePath(key)
+	path, err := leakRulesCachePath(key, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}

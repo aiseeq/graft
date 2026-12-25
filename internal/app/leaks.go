@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/checks"
@@ -42,6 +43,10 @@ func leakSettings() (*userconfig.Leaks, bool, error) {
 var leakCorpusMu sync.Mutex
 
 const leakRulesCacheFormat = 3
+
+// leakRulesCacheKeep is how long the rules of a graft version stay after
+// their last write.
+const leakRulesCacheKeep = 7 * 24 * time.Hour
 const leakRulesCacheDirMode = 0o700
 const leakRulesCacheFileMode = 0o600
 
@@ -120,7 +125,7 @@ func leakRuleInputs(l *userconfig.Leaks, version string) (string, *leaks.RuleInp
 	for _, entry := range l.Allow {
 		allow[entry.Term] = entry.Reason
 	}
-	cacheDir, err := leakRulesCacheDir()
+	cacheDir, err := leakRulesCacheDir(version)
 	if err != nil {
 		return "", nil, err
 	}
@@ -144,24 +149,28 @@ func leakRuleInputs(l *userconfig.Leaks, version string) (string, *leaks.RuleInp
 	return leakRulesChecksum(keyInputs), inputs, nil
 }
 
-func leakRulesCachePath(key string) (string, error) {
-	dir, err := leakRulesCacheDir()
+func leakRulesCachePath(key, version string) (string, error) {
+	dir, err := leakRulesCacheDir(version)
 	if err != nil {
 		return "", fmt.Errorf("finding leak rules cache directory: %w", err)
 	}
 	return filepath.Join(dir, key+".json"), nil
 }
 
-func leakRulesCacheDir() (string, error) {
+// leakRulesCacheDir is where the given graft version keeps the leak rules.
+// Every version has its own: an installed graft and one run from a tree take
+// turns, and in a shared place each would make the other read every private
+// source again.
+func leakRulesCacheDir(version string) (string, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("finding user cache directory: %w", err)
 	}
-	return filepath.Join(cacheDir, "graft", "leak-rules"), nil
+	return filepath.Join(cacheDir, "graft", "leak-rules", leakRulesChecksum([]byte(version))[:16]), nil
 }
 
 func readLeakRulesCache(key, version string) (*leaks.Rules, error) {
-	path, err := leakRulesCachePath(key)
+	path, err := leakRulesCachePath(key, version)
 	if err != nil {
 		return nil, fmt.Errorf("finding leak rules cache path: %w", err)
 	}
@@ -177,7 +186,7 @@ func readLeakRulesCache(key, version string) (*leaks.Rules, error) {
 }
 
 func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error) {
-	path, err := leakRulesCachePath(key)
+	path, err := leakRulesCachePath(key, version)
 	if err != nil {
 		return err
 	}
@@ -212,6 +221,32 @@ func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error)
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("removing stale leak rules cache: %w", err)
+		}
+	}
+	return dropOldLeakRules(dir)
+}
+
+// dropOldLeakRules removes what other graft versions left beside dir and have
+// not written for leakRulesCacheKeep.
+func dropOldLeakRules(dir string) error {
+	root := filepath.Dir(dir)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("listing leak rules of other versions: %w", err)
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading leak rules of another version: %w", err)
+		}
+		if entry.Name() == filepath.Base(dir) || time.Since(info.ModTime()) < leakRulesCacheKeep {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+			return fmt.Errorf("removing leak rules of another version: %w", err)
 		}
 	}
 	return nil
