@@ -4416,8 +4416,12 @@ func (r *Runner) checkRunWords(report *testreport.GoTest, cmd *exec.Cmd, words [
 			goflags[i] = field + "=true"
 		}
 	}
+	at := goTestAt(words)
+	if at < 0 {
+		return // a wrapper's own words are no go test flags
+	}
 	line := append([]string{"go", "test"}, goflags...)
-	report.CheckRunWords(append(line, words[2:]...))
+	report.CheckRunWords(append(line, words[at+1:]...))
 }
 
 // stepGoflags is the GOFLAGS go reads for the step. On the remote_heavy host it
@@ -4434,38 +4438,44 @@ func (r *Runner) stepGoflags(cmd *exec.Cmd, words []string) (string, error) {
 		}
 		return "", nil
 	}
+	_, chdir := goSubcommand(words)
 	goenv := exec.Command("go", "env", "GOFLAGS")
-	goenv.Env, goenv.Dir = asksGo(cmd.Environ()), cmd.Dir
+	goenv.Env, goenv.Dir = asksGo(cmd.Environ()), goDir(cmd.Dir, chdir)
 	out, err := goenv.Output()
 	return string(out), err
 }
 
+// goTestAt is the place of the word test in argv, a go test command by its
+// own words, go -C dir test included; -1 for any other command.
+func goTestAt(argv []string) int {
+	if at, _ := goSubcommand(argv); at > 0 && argv[at] == "test" {
+		return at
+	}
+	return -1
+}
+
 func isDirectGoTest(argv []string) bool {
-	if len(argv) >= 2 && argv[0] == "go" && argv[1] == "test" {
-		return true
-	}
-	calls, err := shellcmd.Calls(envs.QuoteArgs(argv))
-	if err != nil {
-		return false
-	}
-	return callsIncludeGoTest(calls)
+	return runsGoTest(argv, envs.QuoteArgs(argv))
 }
 
 func isDirectGoTestText(text string) bool {
-	if words := strings.Fields(text); len(words) >= 2 && words[0] == "go" && words[1] == "test" {
+	return runsGoTest(strings.Fields(text), text)
+}
+
+// runsGoTest tells whether a command is a go test: by its words, or by its text
+// when a wrapper or a shell runs it.
+func runsGoTest(words []string, text string) bool {
+	if goTestAt(words) > 0 {
 		return true
 	}
 	calls, err := shellcmd.Calls(text)
-	if err != nil {
-		return false
-	}
-	return callsIncludeGoTest(calls)
+	return err == nil && callsIncludeGoTest(calls)
 }
 
 func callsIncludeGoTest(calls []shellcmd.Call) bool {
 	for i := range calls {
 		call := &calls[i]
-		if call.Name == "go" && len(call.Args) > 0 && call.Args[0] == "test" {
+		if goTestAt(append([]string{call.Name}, call.Args...)) > 0 {
 			return true
 		}
 	}

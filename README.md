@@ -180,10 +180,11 @@ of this holds:
   writeback memory is below `max_dirty_mb`;
 - memory pressure is not above `max_mem_some` while the machine swaps more than
   `max_swap_kbs` over `swap_window`. Swap in use alone does not block;
-- the running heavy tasks are not short of the memory they share: their slice
-  is less than 95% full, or reads back less than 1% of its ceiling a second of
-  what it evicted. A slice full of file cache alone does not block. The wait
-  names the largest tasks;
+- the memory that the task will share with the running ones, that of their slice,
+  is not short. It is when 95% of it is in use and cannot be evicted, or when it
+  is 95% full, half of that cannot be evicted, and the tasks read back 64 MiB/s
+  or more of what was. The wait names the largest tasks, also when the disk is
+  busy with such reads of a slice the task does not go to;
 - quiet mode is off. `busy --quiet-until TIME` or `busy --quiet DURATION` turns
   it on, `busy --quiet-off` ends it;
 - `load.interval` has passed since the last admission, or the task admitted last
@@ -1945,7 +1946,7 @@ Time and waits:
   included and overlapping ones counted once. A step has it for its wait on the
   host and for the waits of grafts it started.
 - `wait_why`: `wait_s` by reason.
-  - the queue: `queue` (behind other tasks), `load`, `io`, `writeback`, `swap`,
+  - the queue: `queue` (behind other tasks), `load`, `io`, `writeback`, `swap`, `memory`,
     `settle` (the interval between admissions), `quiet` (quiet mode), `output`
     (nobody reads the task's messages), `host` (the queue on the host);
   - others: `lock`, `sudo`, `deploy` and `install` (an install that waits for

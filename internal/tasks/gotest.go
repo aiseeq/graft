@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/execx"
+	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
 // ownPackages drops the packages a go test step names itself (./... after
@@ -18,16 +20,16 @@ import (
 // ./cmd/x runs ./cmd/x alone, as go test ./cmd/x would. It returns the step
 // unchanged otherwise; dropped tells what went.
 func ownPackages(argv, args []string) (out, dropped []string) {
-	if len(argv) < 2 || argv[0] != "go" || argv[1] != "test" ||
-		len(goPackages(args)) == 0 || !slices.Contains(argv, config.ArgsPlaceholder) {
+	at := goTestAt(argv)
+	if at < 0 || len(goPackages(args)) == 0 || !slices.Contains(argv, config.ArgsPlaceholder) {
 		return argv, nil
 	}
-	own := goPackages(argv)
+	own := goPackages(argv[at+1:])
 	if len(own) == 0 {
 		return argv, nil
 	}
 	for i, w := range argv {
-		if slices.Contains(own, i) {
+		if slices.Contains(own, i-at-1) {
 			dropped = append(dropped, w)
 			continue
 		}
@@ -156,21 +158,40 @@ func WithoutGoP(flags string) (string, error) {
 // result shows paths from this tree (builtinTrimmedStep). Ordinary go fix,
 // which rewrites files, is not changed.
 func addTrimPath(argv, flags []string, commands []string) []string {
-	if len(argv) < 2 || argv[0] != "go" || !slices.Contains(commands, argv[1]) {
+	at, _ := goSubcommand(argv)
+	if at < 0 || !slices.Contains(commands, argv[at]) {
 		return argv
 	}
 	if named, _ := trimPathFlag(argv, flags); named {
 		return argv
 	}
-	return slices.Concat(argv[:2], []string{"-trimpath"}, argv[2:])
+	return slices.Concat(argv[:at+1], []string{"-trimpath"}, argv[at+1:])
+}
+
+// goSubcommand is proc.GoSubcommand of argv when its program is go, -1
+// otherwise.
+func goSubcommand(argv []string) (at int, chdir string) {
+	if len(argv) == 0 || argv[0] != "go" {
+		return -1, ""
+	}
+	return proc.GoSubcommand(argv)
+}
+
+// goDir is the directory a go command started in dir works in, given its -C.
+func goDir(dir, chdir string) string {
+	if filepath.IsAbs(chdir) {
+		return chdir
+	}
+	return filepath.Join(dir, chdir)
 }
 
 // trimPathFlag tells whether GOFLAGS or the go command's own flags name
 // -trimpath, and whether the last of them, the one Go obeys, turns it on.
 func trimPathFlag(argv, flags []string) (named, on bool) {
 	words := slices.Clone(flags)
-	for _, w := range argv[2:] {
-		if w == "-args" || w == "--args" || (argv[1] == "run" && !strings.HasPrefix(w, "-")) {
+	at, _ := goSubcommand(argv)
+	for _, w := range argv[at+1:] {
+		if w == "-args" || w == "--args" || (argv[at] == "run" && !strings.HasPrefix(w, "-")) {
 			break
 		}
 		words = append(words, w)
@@ -193,22 +214,23 @@ func trimPathFlag(argv, flags []string) (named, on bool) {
 // remote_heavy, which gets none of this environment, go run and go test go
 // without -trimpath: the GOROOT found here is no answer there.
 func trimRun(ctx context.Context, dir string, argv, env []string, remote bool) ([]string, []string, error) {
-	if len(argv) < 2 || argv[0] != "go" || !slices.Contains(trimBuilds, argv[1]) {
+	at, chdir := goSubcommand(argv)
+	if at < 0 || !slices.Contains(trimBuilds, argv[at]) {
 		return argv, env, nil
 	}
 	if remote {
-		if argv[1] == "build" || argv[1] == "install" {
+		if argv[at] == "build" || argv[at] == "install" {
 			flags, _ := lookupEnv(env, "GOFLAGS")
 			return addTrimPath(argv, strings.Fields(flags), trimBuilds), env, nil
 		}
 		return argv, env, nil
 	}
-	needRoot := (argv[1] == "run" || argv[1] == "test") && lookupEnvValue(env, "GOROOT") == ""
+	needRoot := (argv[at] == "run" || argv[at] == "test") && lookupEnvValue(env, "GOROOT") == ""
 	query := []string{"GOFLAGS"}
 	if needRoot {
 		query = []string{"-json", "GOFLAGS", "GOROOT"}
 	}
-	out, err := goEnvOutput(ctx, dir, env, query...)
+	out, err := goEnvOutput(ctx, goDir(dir, chdir), env, query...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("go env %s for -trimpath: %w", strings.Join(query, " "), err)
 	}

@@ -152,6 +152,13 @@ func TestOwnPackagesKeepsOtherSteps(t *testing.T) {
 	}
 }
 
+func TestOwnPackagesGiveWayAfterGoChdir(t *testing.T) {
+	got, dropped := ownPackages([]string{"go", "-C", "sub", "test", "{args}", "-p", "4", "./..."}, []string{"./cmd/x"})
+	if want := []string{"go", "-C", "sub", "test", "{args}", "-p", "4"}; !slices.Equal(got, want) || !slices.Equal(dropped, []string{"./..."}) {
+		t.Errorf("ownPackages = %q, dropped %q, want %q without ./...", got, dropped, want)
+	}
+}
+
 func TestTrimPaths(t *testing.T) {
 	for _, c := range []struct {
 		argv, env, want []string
@@ -163,6 +170,9 @@ func TestTrimPaths(t *testing.T) {
 		{[]string{"go", "run", "."}, []string{"GOFLAGS=-trimpath", "GOFLAGS=-p=2"}, []string{"go", "run", "-trimpath", "."}},
 		{[]string{"go", "test", "-args", "-trimpath"}, nil, []string{"go", "test", "-trimpath", "-args", "-trimpath"}},
 		{[]string{"gotest", "test"}, nil, []string{"gotest", "test"}},
+		{[]string{"go", "-C", "sub", "test", "./..."}, nil, []string{"go", "-C", "sub", "test", "-trimpath", "./..."}},
+		{[]string{"go", "-C=sub", "build", "-trimpath=false", "."}, nil, []string{"go", "-C=sub", "build", "-trimpath=false", "."}},
+		{[]string{"go", "-C", "test"}, nil, []string{"go", "-C", "test"}},
 	} {
 		if got := trimForTest(t, c.argv, c.env, trimBuilds); !slices.Equal(got, c.want) {
 			t.Errorf("addTrimPath build(%q, %q) = %q, want %q", c.argv, c.env, got, c.want)
