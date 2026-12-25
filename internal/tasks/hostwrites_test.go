@@ -204,7 +204,7 @@ func TestRemoteStatusOKExecHostWriteRunsHere(t *testing.T) {
 	if p.callCount(t) != 1 || p.admitted != 1 || readTestFile(t, filepath.Join(p.root, "result.txt")) != "xx" {
 		t.Fatalf("host calls=%d admissions=%d result=%q; want host run and local rerun\n%s", p.callCount(t), p.admitted, readTestFile(t, filepath.Join(p.root, "result.txt")), stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "graft: exec: hostA exited 0 and wrote files there: result.txt, running here") {
+	if !strings.Contains(stderr.String(), "graft: exec: hostA exited 0 and wrote files there: result.txt, running here\n") || strings.Contains(stderr.String(), "a task of its own") {
 		t.Fatalf("missing host-write retry line:\n%s", stderr.String())
 	}
 }
@@ -222,7 +222,7 @@ func TestRemoteStatusOKTaskHostWriteRunsHere(t *testing.T) {
 	if p.callCount(t) != 1 || p.admitted != 1 || readTestFile(t, filepath.Join(p.root, "task.txt")) != "tt" {
 		t.Fatalf("host calls=%d admissions=%d task.txt=%q; want host run and local rerun\n%s", p.callCount(t), p.admitted, readTestFile(t, filepath.Join(p.root, "task.txt")), stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "graft: gen: hostA exited 0 and wrote files there: task.txt, running here") {
+	if !strings.Contains(stderr.String(), "graft: gen: hostA exited 0 and wrote files there: task.txt, running here\ngraft: gen: if only a part of it writes, a task of its own with remote: false for that part keeps the rest on hostA\n") {
 		t.Fatalf("missing host-write retry line:\n%s", stderr.String())
 	}
 }

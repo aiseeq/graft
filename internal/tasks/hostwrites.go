@@ -730,7 +730,8 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 }
 
 // takeHostWrote is the step that wrote files on the host, cleared (no why
-// when none did), and the line that says it runs here.
+// when none did), and what says it runs here; for a task, also how to keep the
+// part that writes nothing on the host.
 func (r *Runner) takeHostWrote(name string) (hostWrote, string) {
 	hw := r.hostWrote
 	r.hostWrote = hostWrote{}
@@ -738,7 +739,11 @@ func (r *Runner) takeHostWrote(name string) (hostWrote, string) {
 	if hw.group {
 		next = "running its go checks again one by one"
 	}
-	return hw, fmt.Sprintf("graft: %s: %s exited %d and %s, %s", name, r.remoteHeavy.Host, hw.code, strings.Replace(hw.why, "wrote files on the host: ", "wrote files there: ", 1), next)
+	line := fmt.Sprintf("graft: %s: %s exited %d and %s, %s", name, r.remoteHeavy.Host, hw.code, strings.Replace(hw.why, "wrote files on the host: ", "wrote files there: ", 1), next)
+	if strings.HasPrefix(hw.why, WhyHostWrote) && !hw.group && name != ExecTask && name != stats.GateTask {
+		line += fmt.Sprintf("\ngraft: %s: if only a part of it writes, a task of its own with remote: false for that part keeps the rest on %s", name, r.remoteHeavy.Host)
+	}
+	return hw, line
 }
 
 // hostWroteKey includes the unfilled step source, where the caller still has
