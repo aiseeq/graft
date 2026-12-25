@@ -2172,7 +2172,9 @@ A task with `test_db: true` gets the address of the database in `dsn_var`:
 - If the variable is already set, as in CI, graft uses that server as it is,
   without `migrate`. The DSN must be a `postgres://` URL that names `database`
   or the database of the current migrations, so a DSN of real work never
-  reaches the tests.
+  reaches the tests. A DSN that a graft above gave its step does not count as
+  set: `graft exec --test-db` in such a step migrates the same server from the
+  tree as it is by then.
 - Otherwise graft creates or starts the container, waits for it and runs
   `migrate`. If `.env` exists, graft keeps `dsn_var` in it up to date, for tests
   started from an IDE. `ready_timeout` is not a deadline: graft waits as long as

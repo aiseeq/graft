@@ -442,3 +442,20 @@ func TestTestDBGateStepBringsServerUp(t *testing.T) {
 		})
 	}
 }
+
+// TestStepTellsTheDSNGraftGave: a step gets the DSN graft brought up in
+// TestDBDSNEnv too, and one set from outside only in dsn_var.
+func TestStepTellsTheDSNGraftGave(t *testing.T) {
+	const dsn = "postgres://here/projecta_test"
+	for given, want := range map[bool]string{false: dsn, true: ""} {
+		r := &Runner{Config: &config.Config{TestDB: &config.TestDB{DSNVar: "TEST_DB_DSN"}}}
+		r.TestDB = func(context.Context) (TestDB, error) { return TestDB{DSN: dsn, Given: given}, nil }
+		vars := map[string]string{}
+		if err := r.testDBVar(t.Context(), vars); err != nil {
+			t.Fatal(err)
+		}
+		if vars["TEST_DB_DSN"] != dsn || vars[TestDBDSNEnv] != want {
+			t.Errorf("given %v: the step gets %v", given, vars)
+		}
+	}
+}

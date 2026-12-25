@@ -15,11 +15,8 @@ import (
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
-// TestHostTestDBLeavesDotEnv: a graft on remote_heavy's host takes the
-// server remote_heavy.test_db brought up on the port it is given and leaves
-// the .env there as it is: the tree is a copy, a write would count as the
-// step's.
-func TestHostTestDBLeavesDotEnv(t *testing.T) {
+func testPGSocket(t *testing.T) (*url.URL, string, int, string) {
+	t.Helper()
 	dsn := os.Getenv("GRAFT_TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
@@ -34,6 +31,15 @@ func TestHostTestDBLeavesDotEnv(t *testing.T) {
 	}
 	port := forwardToSocket(t, filepath.Join(socketDir, ".s.PGSQL.5432"))
 	password, _ := u.User.Password()
+	return u, socketDir, port, password
+}
+
+// TestHostTestDBLeavesDotEnv: a graft on remote_heavy's host takes the
+// server remote_heavy.test_db brought up on the port it is given and leaves
+// the .env there as it is: the tree is a copy, a write would count as the
+// step's.
+func TestHostTestDBLeavesDotEnv(t *testing.T) {
+	u, socketDir, port, password := testPGSocket(t)
 	cfg := &config.Config{DotEnv: ".env", Lock: config.Lock{Timeout: time.Minute}, TestDB: &config.TestDB{
 		Container: "graft-test-pg", Port: 5432, User: u.User.Username(), Password: password, Database: strings.TrimPrefix(u.Path, "/"),
 		Settings: config.DefaultTestDBSettings, DSNVar: "PROJECTA_TEST_DSN", ReadyTimeout: 10 * time.Second}}

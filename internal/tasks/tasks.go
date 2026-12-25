@@ -422,6 +422,8 @@ type frame struct {
 // TestDB is the test database of test_db tasks.
 type TestDB struct {
 	DSN string
+	// Given is set for a DSN taken from the environment as it was.
+	Given bool
 	// Cgroup is the container's cgroup when graft runs the container and
 	// can see it; CgroupErr tells why it could not be found, empty both
 	// when there is nothing to follow (a DSN from the environment, docker
@@ -5995,6 +5997,9 @@ func (r *Runner) testDBVar(ctx context.Context, vars map[string]string) error {
 		r.testDB = &db
 	}
 	vars[r.Config.TestDB.DSNVar] = r.testDB.DSN
+	if !r.testDB.Given {
+		vars[TestDBDSNEnv] = r.testDB.DSN
+	}
 	r.watchDB()
 	return nil
 }

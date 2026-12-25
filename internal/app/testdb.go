@@ -218,19 +218,20 @@ func (a *App) syncDotEnvDSN(root string, cfg *config.Config, dsn string) error {
 
 // testDB is the database a test_db task gets. A DSN already in the
 // environment (a CI service container) is used as is once it is shown to
-// name the test database; otherwise the local container is brought up and
-// migrated, and its cgroup found for the stats. On remote_heavy's host the
+// name the test database, unless a graft above gave it (TestDBDSNEnv): the
+// tree may have other migrations by now. Otherwise the local container is
+// brought up and migrated, and its cgroup found for the stats. On remote_heavy's host the
 // .env there is not kept in step: it is a copy whose changes stay there.
 func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (tasks.TestDB, error) {
 	source, err := testdb.SourceFor(cfg.TestDB, root)
 	if err != nil {
 		return tasks.TestDB{}, err
 	}
-	if dsn, ok := os.LookupEnv(cfg.TestDB.DSNVar); ok {
+	if dsn, ok := os.LookupEnv(cfg.TestDB.DSNVar); ok && (dsn == "" || dsn != os.Getenv(tasks.TestDBDSNEnv)) {
 		if err := testdb.CheckDSN(dsn, cfg.TestDB, source); err != nil {
 			return tasks.TestDB{}, err
 		}
-		return tasks.TestDB{DSN: dsn}, nil
+		return tasks.TestDB{DSN: dsn, Given: true}, nil
 	}
 	db := testdb.New(cfg.TestDB, a.Stderr, source, root)
 	db.HoldInterval = cfg.Lock.Timeout
