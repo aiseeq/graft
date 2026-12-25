@@ -144,6 +144,10 @@ func plainWord(parts []syntax.WordPart) string {
 // loadsGoWork reports whether words are a Go command that loads go.work.
 func loadsGoWork(words []string) bool {
 	command := stripCommandPrefixes(words)
+	// A group of mut of akit runs go test here, once for each mutant.
+	if len(command) > 1 && filepath.Base(command[0]) == "mut" && slices.Contains(command, "--group") {
+		return !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--chdir") })
+	}
 	if len(command) < 2 || filepath.Base(command[0]) != "go" || !proc.GoLoadsPackages(command[1]) {
 		return false
 	}

@@ -446,8 +446,8 @@ SIGTERM to that command alone and, once it ends, kills what is left at once.
 `graft exec --heavy -- <command> [args]` runs a command that is no task through
 the same queue, in the current directory. Without `--heavy` a light command
 starts at once and is only recorded; graft refuses one it takes for heavy.
-A Go command in a copy of the project without a directory its `go.work` uses is
-refused at once: `graft worktree add <branch>` makes a worktree with its
+A Go command, or a group of `mut`, in a copy of the project without a directory
+its `go.work` uses is refused at once: `graft worktree add <branch>` makes a worktree with its
 neighbours.
 `graft stats --task exec` lists both.
 
