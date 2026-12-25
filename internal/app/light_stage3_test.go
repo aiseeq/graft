@@ -22,6 +22,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/message"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
@@ -41,7 +42,7 @@ func TestLightPushWaitsAfterWarning(t *testing.T) {
 	old := pushSlowAfter
 	pushSlowAfter = 25 * time.Millisecond
 	t.Cleanup(func() { pushSlowAfter = old })
-	var stderr safeAppBuffer
+	var stderr testutil.SyncBuffer
 	a := &App{Stdout: io.Discard, Stderr: &stderr}
 	done := make(chan error, 1)
 	go func() { done <- a.push(&gitx.Repo{Root: root}, []string{"origin"}, []string{"HEAD"}, false, false) }()
@@ -110,7 +111,7 @@ func TestLightCommitWaitsForSlowPushAndFinishes(t *testing.T) {
 	pushSlowAfter = 25 * time.Millisecond
 	t.Cleanup(func() { pushSlowAfter = old })
 	var stdout bytes.Buffer
-	var stderr safeAppBuffer
+	var stderr testutil.SyncBuffer
 	app := &App{Dir: root, Stdout: &stdout, Stderr: &stderr, Command: "commit"}
 	done := make(chan error, 1)
 	go func() {

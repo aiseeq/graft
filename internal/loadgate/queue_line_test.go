@@ -13,6 +13,7 @@ import (
 	"github.com/aiseeq/akit/v2/pressure"
 
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // linesFrom are the lines of log that begin with prefix.
@@ -61,7 +62,7 @@ func TestLongQueueWaitSaysTheQueueOnceAndItsLength(t *testing.T) {
 		for i := range 5 {
 			ahead = append(ahead, joinLoadQueue(t, path, fmt.Sprintf("other %d", i), false))
 		}
-		log := &testWriter{}
+		log := &testutil.SyncBuffer{}
 		started := time.Now()
 		done := startWait(t.Context(), "own", nil, path, "", log)
 		for _, ticket := range ahead[:3] {
@@ -119,9 +120,9 @@ func TestQueueIsSaidOncePerAdmission(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		run  func(t *testing.T, path string, log *testWriter, setRunnable func(int))
+		run  func(t *testing.T, path string, log *testutil.SyncBuffer, setRunnable func(int))
 	}{
-		{"a priority ticket goes ahead of the head during its pause", func(t *testing.T, path string, log *testWriter, setRunnable func(int)) {
+		{"a priority ticket goes ahead of the head during its pause", func(t *testing.T, path string, log *testutil.SyncBuffer, setRunnable func(int)) {
 			setRunnable(40)
 			first := joinLoadQueue(t, path, "first", false)
 			done := startWait(t.Context(), "own", nil, path, "", log)
@@ -137,7 +138,7 @@ func TestQueueIsSaidOncePerAdmission(t *testing.T) {
 			leaveQueue(t, priority)
 			admitted(t, done)
 		}},
-		{"the rush mode begins", func(t *testing.T, path string, log *testWriter, setRunnable func(int)) {
+		{"the rush mode begins", func(t *testing.T, path string, log *testutil.SyncBuffer, setRunnable func(int)) {
 			resetRush(t, time.Second)
 			var rush pressure.RushDecision // guarded by rushReads
 			oldRead := readRush
@@ -156,7 +157,7 @@ func TestQueueIsSaidOncePerAdmission(t *testing.T) {
 			leaveQueue(t, first)
 			admitted(t, done)
 		}},
-		{"the budget of the deploy runs out", func(t *testing.T, path string, log *testWriter, setRunnable func(int)) {
+		{"the budget of the deploy runs out", func(t *testing.T, path string, log *testutil.SyncBuffer, setRunnable func(int)) {
 			first := joinLoadQueue(t, path, "first", true)
 			p := &Priority{For: "projectA deploy", Budget: newBudget(t, long)}
 			done := startWait(t.Context(), "own", p, path, "", log)
@@ -167,7 +168,7 @@ func TestQueueIsSaidOncePerAdmission(t *testing.T) {
 			leaveQueue(t, first)
 			admitted(t, done)
 		}},
-		{"the place of the rerun expires", func(t *testing.T, path string, log *testWriter, setRunnable func(int)) {
+		{"the place of the rerun expires", func(t *testing.T, path string, log *testutil.SyncBuffer, setRunnable func(int)) {
 			first := joinLoadQueue(t, path, "first", true)
 			place, err := TryRerun(path, "projectA:own")
 			if err != nil {
@@ -180,7 +181,7 @@ func TestQueueIsSaidOncePerAdmission(t *testing.T) {
 			leaveQueue(t, first)
 			admitted(t, done)
 		}},
-		{"the step waits a second time", func(t *testing.T, path string, log *testWriter, setRunnable func(int)) {
+		{"the step waits a second time", func(t *testing.T, path string, log *testutil.SyncBuffer, setRunnable func(int)) {
 			first := joinLoadQueue(t, path, "first", false)
 			deferred := DeferVerdict()
 			ctx, cancel := context.WithTimeout(t.Context(), long)
@@ -200,7 +201,7 @@ func TestQueueIsSaidOncePerAdmission(t *testing.T) {
 			noDiskSource(t)
 			setRunnable(1)
 			synctest.Test(t, func(t *testing.T) {
-				log := &testWriter{}
+				log := &testutil.SyncBuffer{}
 				tc.run(t, filepath.Join(t.TempDir(), "load.lock"), log, setRunnable)
 				if lines := linesFrom(log.String(), queueLine); len(lines) != 1 || !strings.Contains(lines[0], " behind first, pid ") {
 					t.Errorf("lines about the queue = %q, want one that names the first ticket", lines)

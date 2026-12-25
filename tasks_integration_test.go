@@ -291,7 +291,7 @@ func TestTaskLocks(t *testing.T) {
 	writeFile(t, release, "")
 	for _, run := range []struct {
 		cmd *exec.Cmd
-		out *syncBuffer
+		out *testutil.SyncBuffer
 	}{{first, firstOut}, {second, secondOut}} {
 		if err := run.cmd.Wait(); err != nil {
 			t.Fatalf("slow: %v\n%s", err, run.out.String())

@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 const splitGateConfig = "schema: 1\nversion: {mode: none}\n" +
@@ -19,7 +20,7 @@ const splitGateConfig = "schema: 1\nversion: {mode: none}\n" +
 	"  unit:\n    heavy: true\n    remote: true\n    run: [[go, test, -count=1, ./...]]\n" +
 	"  script:\n    run: [[sh, -c, 'echo here >> out']]\n"
 
-func startNestedGate(t *testing.T, f *fixture, state, nested string) (*exec.Cmd, *syncBuffer) {
+func startNestedGate(t *testing.T, f *fixture, state, nested string) (*exec.Cmd, *testutil.SyncBuffer) {
 	t.Helper()
 	ready := filepath.Join(state, "parent-ready")
 	trigger := filepath.Join(state, "start-nested")

@@ -180,6 +180,10 @@ of this holds:
   writeback memory is below `max_dirty_mb`;
 - memory pressure is not above `max_mem_some` while the machine swaps more than
   `max_swap_kbs` over `swap_window`. Swap in use alone does not block;
+- the running heavy tasks are not short of the memory they share: their slice
+  is less than 95% full, or reads back less than 1% of its ceiling a second of
+  what it evicted. A slice full of file cache alone does not block. The wait
+  names the largest tasks;
 - quiet mode is off. `busy --quiet-until TIME` or `busy --quiet DURATION` turns
   it on, `busy --quiet-off` ends it;
 - `load.interval` has passed since the last admission, or the task admitted last
@@ -424,7 +428,11 @@ On Linux every local command of a task and of `graft exec`, and
 `test_db.migrate`, runs under a reaper (`graft-reap` in `ps`). When the command
 ends, processes it left in its session get SIGTERM after 0.5 seconds and SIGKILL
 2 seconds later. A server that must outlive its step has to leave the session
-(`setsid`) or run under systemd.
+(`setsid`) or run under systemd. A process that is already ending as the command
+ends, such as the pid 1 of a `bwrap` sandbox, is waited for, up to 2 seconds, so
+that its CPU time is counted. The CPU time of a sandbox stopped by a signal or a
+time limit is not, nor that of processes still running in one when its command
+ends.
 `graft reap -- <command> [args]` does the same for any command, but passes
 SIGTERM to that command alone and, once it ends, kills what is left at once.
 
@@ -454,6 +462,12 @@ says 255. `--cores <n>` is accepted for compatibility and changes nothing.
 `graft exec --heavy -- graft <task>` queues the inner task once, as heavy, even
 if `.graft.yaml` does not mark it so. Other graft commands started this way run
 without an admission; `gate` takes its own.
+
+A wrapper on `PATH`, such as a script named `go` that runs `graft exec --heavy --
+go "$@"`, gets each command queued once. A command it hands back while graft is
+already running it, and what graft or the program of `remote_heavy` asks `go`
+itself, go at once to the next `go` on `PATH`. If there is none, `graft exec`
+exits 125 and names the wrapper.
 
 ## remote_heavy
 
@@ -2066,6 +2080,7 @@ task waited. A light gate never enters the queue and has no line.
 | `short_window` | the readings of an admission without a full `load.settle` |
 | `blocked`, `io_some`, `io_full` | tasks in D state, and IO pressure in percent |
 | `dirty_mb`, `dirty_limit_mb` | data waiting to be written, and its limit |
+| `slice_reread_mbs` | MiB/s the heavy tasks read again after eviction, while their slice is full |
 | `capped`, `open`, `open_capped` | from the disk state source: the IO wait comes from an `io.max` cap, a freeze is still open, and that freeze comes from a cap |
 | `disk_fault` | why the disk state source gave no reading |
 | `priority`, `rerun`, `past_load` | a priority entry, a priority rerun, the reason of `--past-load` |

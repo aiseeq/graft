@@ -103,6 +103,17 @@ var (
 	orphanPoll   = 50 * time.Millisecond
 )
 
+// dyingWait is how long the reaper waits for a child on its way out: the kernel
+// has yet to free its memory and the files of its mounts, a tenth of a second
+// for hundreds of megabytes. Under a stop, whose caller counts the reaper's
+// time (reaperSettle), it is dyingStopWait.
+var (
+	dyingWait     = 2 * time.Second
+	dyingStopWait = 500 * time.Millisecond
+)
+
+var isDying = dying
+
 // ExitReaper is the reaper's own failure: it could not become a subreaper.
 const ExitReaper = 125
 
@@ -205,7 +216,11 @@ func RunReaper(path string, argv []string) int {
 	}
 	// The signals stay caught to the end: one that ended the reaper now
 	// would lose the command's status and leave its orphans behind.
-	if err := errors.Join(r.endOrphans(sigs), r.removeBuildDirs()); err != nil {
+	err = r.endOrphans(sigs)
+	if err == nil {
+		err = r.reapDying(sigs)
+	}
+	if err := errors.Join(err, r.removeBuildDirs()); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 	}
 	if r.status.Signaled() {
@@ -371,6 +386,47 @@ func (r *reaper) reapAll() error {
 		}
 		if pid == r.child {
 			r.done, r.status = true, ws
+		}
+	}
+}
+
+// reapDying waits for the children that are ending already, whatever their
+// session: only a process waited for adds its CPU time to its parent's, and
+// graft reads what a command took from its reaper. bwrap exits without waiting
+// for its pid 1, which holds the usage of what ended in the sandbox by itself.
+// The kernel drops the usage of what it kills there along with pid 1, so a
+// sandbox stopped by a signal or a time limit still counts next to nothing. A
+// daemon is not ending and holds nothing up.
+func (r *reaper) reapDying(sigs <-chan os.Signal) error {
+	start := time.Now()
+	for {
+		if err := r.reapAll(); err != nil || r.childless {
+			return err
+		}
+		kids, err := Children(os.Getpid())
+		if err != nil {
+			return err
+		}
+		ending := false
+		for _, pid := range kids {
+			one, err := isDying(pid)
+			if err != nil {
+				return err
+			}
+			ending = ending || one
+		}
+		limit := dyingWait
+		if r.stop {
+			limit = dyingStopWait
+		}
+		left := time.Until(start.Add(limit))
+		if !ending || left <= 0 {
+			return nil
+		}
+		select {
+		case sig := <-sigs:
+			r.note(sig)
+		case <-time.After(min(orphanPoll, left)):
 		}
 	}
 }

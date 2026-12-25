@@ -54,14 +54,16 @@ type admissionRecord struct {
 	Blocked       *int     `json:"blocked,omitempty"`
 	IOSome        *float64 `json:"io_some,omitempty"`
 	IOFull        *float64 `json:"io_full,omitempty"`
-	Capped        *bool    `json:"capped,omitempty"`
-	Open          *bool    `json:"open,omitempty"`
-	OpenCapped    *bool    `json:"open_capped,omitempty"`
-	Limit         *float64 `json:"limit,omitempty"`
-	SinceLastS    *float64 `json:"since_last_s,omitempty"`
-	ShortWindow   string   `json:"short_window,omitempty"`
-	GraftCPUS     *float64 `json:"graft_cpu_s,omitempty"`
-	GraftCPUSet   string   `json:"graft_cpu_set,omitempty"`
+	// SliceRereadMBs is given while the heavy tasks' slice is full.
+	SliceRereadMBs *float64 `json:"slice_reread_mbs,omitempty"`
+	Capped         *bool    `json:"capped,omitempty"`
+	Open           *bool    `json:"open,omitempty"`
+	OpenCapped     *bool    `json:"open_capped,omitempty"`
+	Limit          *float64 `json:"limit,omitempty"`
+	SinceLastS     *float64 `json:"since_last_s,omitempty"`
+	ShortWindow    string   `json:"short_window,omitempty"`
+	GraftCPUS      *float64 `json:"graft_cpu_s,omitempty"`
+	GraftCPUSet    string   `json:"graft_cpu_set,omitempty"`
 }
 
 const repeatedWaitKeyInterval = time.Minute
@@ -168,6 +170,7 @@ func (m *machine) addLoadView(rec *admissionRecord) {
 	} else if load.Disk != nil {
 		rec.IOFull = &load.IOFull
 	}
+	rec.SliceRereadMBs = m.sliceReread
 	if load.Disk != nil {
 		if load.Disk.Five.Capped != nil {
 			capped := load.Disk.Five.Capped.Capped

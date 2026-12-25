@@ -15,6 +15,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // fakeMachine makes dir the /proc that graft measures the machine by: 22
@@ -305,7 +306,7 @@ func TestHeavyParentAdmissionCoversNestedHeavyTask(t *testing.T) {
 	cmd := exec.Command(graftBin, "outer")
 	cmd.Dir = f.work
 	cmd.Env = append(slices.Clone(testEnv), f.env...)
-	log := &syncBuffer{}
+	log := &testutil.SyncBuffer{}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -376,7 +377,7 @@ func TestDeployPriorityWaitsInQueue(t *testing.T) {
 	}
 	priority.Env = append(slices.Clone(testEnv), append(f.env, "GRAFT_LOAD_PRIORITY=graft deploy prod",
 		"GRAFT_LOAD_BUDGET="+budget, "GRAFT_LOAD_THEN=start")...)
-	var out syncBuffer
+	var out testutil.SyncBuffer
 	priority.Stdout, priority.Stderr = &out, &out
 	if err := priority.Start(); err != nil {
 		t.Fatal(err)

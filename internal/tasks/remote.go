@@ -1211,7 +1211,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if statusPath != "" || controlled {
 		r.setRemoteStatusPath(remote, statusPath)
 	}
-	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
+	remote.Dir, remote.Env = r.Root, append(asksGo(cmd.Environ()), key)
 	for _, name := range flagged {
 		// The name as given: FOO and foo are two variables here.
 		remote.Env = append(slices.DeleteFunc(remote.Env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name+"="+os.Getenv(name))

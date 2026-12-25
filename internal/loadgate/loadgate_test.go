@@ -22,6 +22,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
@@ -1586,7 +1587,7 @@ func TestQueueFirstRushPassesLoad(t *testing.T) {
 		t.Fatalf("queue priority = %+v, %t, %v", p, ok, err)
 	}
 	path := filepath.Join(t.TempDir(), "load.lock")
-	var log testWriter
+	var log testutil.SyncBuffer
 	out := receiveOutcome(t, startWait(t.Context(), "rush-step", &p, path, "", &log), 5*time.Second, "rush ticket over CPU threshold")
 	if out.err != nil {
 		t.Fatal(out.err)

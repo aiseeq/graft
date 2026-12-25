@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestNestedGraftWaitCountsInParent(t *testing.T) {
@@ -35,7 +37,7 @@ func TestNestedGraftWaitCountsInParent(t *testing.T) {
 	cmd := exec.Command(graftBin, "outer")
 	cmd.Dir = f.work
 	cmd.Env = append(slices.Clone(testEnv), f.env...)
-	log := &syncBuffer{}
+	log := &testutil.SyncBuffer{}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -129,7 +131,7 @@ func TestParallelNestedGraftWaitUnion(t *testing.T) {
 // holdWhileOuterRuns keeps the machine busy for d so the waits that already
 // started go on together, and fails if the outer graft ends meanwhile: with
 // runnable still high, none of the graft processes may leave its wait.
-func holdWhileOuterRuns(t *testing.T, done <-chan error, d time.Duration, log *syncBuffer) {
+func holdWhileOuterRuns(t *testing.T, done <-chan error, d time.Duration, log *testutil.SyncBuffer) {
 	t.Helper()
 	select {
 	case err := <-done:

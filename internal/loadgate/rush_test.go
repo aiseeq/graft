@@ -1,7 +1,6 @@
 package loadgate
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // rushProject is projectA in or out of the rush mode, until its ticket
@@ -129,24 +129,6 @@ func startIn(ctx context.Context, dir, name, path, pastLoad string, log io.Write
 		done <- out
 	}()
 	return done
-}
-
-// testWriter is a log several goroutines write.
-type testWriter struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (w *testWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.Write(p)
-}
-
-func (w *testWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
 }
 
 // awaitPriorityTickets waits until n priority tickets stand in the queue.
@@ -349,7 +331,7 @@ func TestRushTicketThatCannotMoveKeepsItsTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	s := &seat{holder: "own", log: log, loadPath: path, loadTicket: ticket, rush: &rushWatch{dir: r.dir, log: log}}
 	defer func() {
 		if err := s.close(); err != nil {
@@ -447,7 +429,7 @@ func TestRushUnmeasuredAdmissionDoesNotHoldNextOwn(t *testing.T) {
 		t.Fatal(first.err)
 	}
 	defer releaseOutcome(t, first)
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	second := receiveOutcome(t, startIn(t.Context(), r.dir, "second", path, "", log), 5*time.Second, "the second task")
 	if second.err != nil {
 		t.Fatal(second.err)
@@ -658,7 +640,7 @@ func TestRushBrokenStateWarnsOnce(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	r.broken()
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	w := &rushWatch{dir: r.dir, log: log}
 	for range 2 {
 		if state := w.fresh(); state.decision != pressure.RushInactive {
@@ -873,7 +855,7 @@ func TestRushAdmissionsRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "load.lock")
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	admit := func(name string) admissionRecord {
 		t.Helper()
 		out := receiveOutcome(t, startIn(t.Context(), r.dir, name, path, pastLoadReason, log), 5*time.Second, name)
@@ -925,7 +907,7 @@ func TestRushQueuedAfterEntryAdmittedDuringRush(t *testing.T) {
 		t.Fatal(err)
 	}
 	reading, finish := blockRushQueueMeasure(t, ctx)
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	foreign := startIn(ctx, dir, "foreign", load, "", log, InRush(dir, &run))
 	awaitSignal(t, reading, "projectB measuring after entry")
 	rush.on()

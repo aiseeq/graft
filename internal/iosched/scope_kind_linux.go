@@ -6,10 +6,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 )
+
+func scopeKindDir(runtimeDir string) string { return filepath.Join(runtimeDir, "graft", "heavy") }
+
+// scopeKind is what recordScopeKind kept of a scope, or the scope's name.
+func scopeKind(scope string) string {
+	if runtimeDir := os.Getenv("XDG_RUNTIME_DIR"); runtimeDir != "" {
+		if kind, err := os.ReadFile(filepath.Join(scopeKindDir(runtimeDir), scope)); err == nil {
+			return strings.TrimSpace(string(kind))
+		}
+	}
+	return scope
+}
 
 func recordScopeKind(scope, kind string) {
 	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
@@ -17,7 +30,7 @@ func recordScopeKind(scope, kind string) {
 		fmt.Fprintf(os.Stderr, "graft: heavy scope kind not recorded: XDG_RUNTIME_DIR is not set\n")
 		return
 	}
-	dir := filepath.Join(runtimeDir, "graft", "heavy")
+	dir := scopeKindDir(runtimeDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: heavy scope kind not recorded: %v\n", err)
 		return

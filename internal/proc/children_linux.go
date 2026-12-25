@@ -67,3 +67,43 @@ func descendants(pid int) ([]int, error) {
 	}
 	return all, nil
 }
+
+// dying tells whether pid is killed or ending and not gone yet: every one of
+// its threads is on its way out. A process that lost only its main thread is
+// not, nor is one whose threads cannot be listed.
+func dying(pid int) (bool, error) {
+	tasks, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*", pid))
+	if err != nil {
+		return false, fmt.Errorf("process %d threads: %w", pid, err)
+	}
+	for _, task := range tasks {
+		tid, err := strconv.Atoi(filepath.Base(task))
+		if err != nil {
+			return false, fmt.Errorf("process %d threads: %w", pid, err)
+		}
+		// The signal is read before the flags: a thread that takes it in
+		// between is in its exit by the second reading.
+		status, err := os.ReadFile(filepath.Join(task, "status"))
+		var stat ProcessStat
+		if err == nil {
+			stat, err = ReadProcessStat(tid)
+		}
+		if Gone(err) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("thread %d of process %d: %w", tid, pid, err)
+		}
+		if !threadEnds(status, stat) {
+			return false, nil
+		}
+	}
+	return len(tasks) > 0, nil
+}
+
+// threadEnds tells whether a thread has a SIGKILL to take or is in the
+// kernel's exit already.
+func threadEnds(status []byte, stat ProcessStat) bool {
+	const exiting = 0x4 // PF_EXITING
+	return hasSignal(status, "SigPnd", syscall.SIGKILL) || hasSignal(status, "ShdPnd", syscall.SIGKILL) || stat.Flags&exiting != 0
+}

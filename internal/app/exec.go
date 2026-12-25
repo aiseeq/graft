@@ -106,6 +106,18 @@ type ExecOptions struct {
 
 func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	heavy := opts.Heavy
+	path, env, err := tasks.PassedExec(a.Dir, argv)
+	if err != nil {
+		return fmt.Errorf("exec: %s: %w", shorten(strings.Join(argv, " ")), err)
+	}
+	if path != "" {
+		return fmt.Errorf("exec: %s: %w", path, syscall.Exec(path, argv, env))
+	}
+	undo, err := tasks.AskGo()
+	if err != nil {
+		return err
+	}
+	defer undo()
 	root, cfg, repo, err := a.execProject(opts)
 	if err != nil {
 		return err

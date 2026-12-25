@@ -17,6 +17,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 const rushTicketStamp = "20260101-1000"
@@ -104,7 +105,7 @@ func nameRushProjectB(t *testing.T, f *fixture) {
 
 type rushCommand struct {
 	cmd  *exec.Cmd
-	out  *syncBuffer
+	out  *testutil.SyncBuffer
 	done chan struct{}
 	err  error
 }
@@ -115,7 +116,7 @@ func (r *rushFixture) start(f *fixture, args ...string) *rushCommand {
 	return r.watch(cmd, out)
 }
 
-func (r *rushFixture) watch(cmd *exec.Cmd, out *syncBuffer) *rushCommand {
+func (r *rushFixture) watch(cmd *exec.Cmd, out *testutil.SyncBuffer) *rushCommand {
 	r.t.Helper()
 	run := &rushCommand{cmd: cmd, out: out, done: make(chan struct{})}
 	go func() {
