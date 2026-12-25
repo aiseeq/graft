@@ -358,7 +358,7 @@ func goBuildOf(pid int) (dir string, since time.Time, err error) {
 // or argv names another build directory too.
 func goOutputDir(goArgv, argv []string) string {
 	at, _ := GoSubcommand(goArgv)
-	if at < 0 || !slices.Contains([]string{"build", "fix", "install", "list", "run", "test", "vet"}, goArgv[at]) {
+	if at < 0 || !GoLoadsPackages(goArgv[at]) {
 		return ""
 	}
 	dir, output := "", false
