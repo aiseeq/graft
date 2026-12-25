@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -108,6 +111,11 @@ type ExecOptions struct {
 
 func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	heavy := opts.Heavy
+	leave, err := enterExec(a.Dir, argv)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	root, cfg, repo, err := a.execProject(opts)
 	if err != nil {
 		return err
@@ -132,6 +140,38 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 		return err
 	}
 	return r.Exec(ctx, a.Dir, argv, heavy, opts.TestDB)
+}
+
+// ExecChainEnv holds the digests of the graft exec commands this process runs
+// under. A command that comes to graft exec again below itself never ends.
+const ExecChainEnv = "GRAFT_EXEC_CHAIN"
+
+// enterExec refuses argv in dir when a graft exec above runs the same, and
+// adds it to the chain of everything graft starts until leave: go env, which
+// graft and the program of remote_heavy ask, meets a wrapper on PATH too.
+func enterExec(dir string, argv []string) (leave func(), err error) {
+	sum := sha256.Sum256([]byte(dir + "\x00" + strings.Join(argv, "\x00")))
+	link := hex.EncodeToString(sum[:8])
+	chain, set := os.LookupEnv(ExecChainEnv)
+	// On the host graft itself starts the command again, with --test-db.
+	if os.Getenv(tasks.HeavyOriginEnv) != "host" && slices.Contains(strings.Fields(chain), link) {
+		program := argv[0]
+		if path, err := exec.LookPath(program); err == nil {
+			program = path
+		}
+		return nil, fmt.Errorf("exec: %s: already runs under this same graft exec, which would go on without end: "+
+			"%s, or what it starts, passes the command back to graft; let it start the real program by its full path", shorten(strings.Join(argv, " ")), program)
+	}
+	if err := os.Setenv(ExecChainEnv, strings.TrimSpace(chain+" "+link)); err != nil {
+		return nil, fmt.Errorf("exec: %s: %w", ExecChainEnv, err)
+	}
+	return func() {
+		if set {
+			_ = os.Setenv(ExecChainEnv, chain)
+		} else {
+			_ = os.Unsetenv(ExecChainEnv)
+		}
+	}, nil
 }
 
 func (a *App) execProject(opts ExecOptions) (string, *config.Config, *gitx.Repo, error) {
