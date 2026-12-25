@@ -42,6 +42,9 @@ func octopusRepo(t *testing.T, oneByOne bool, public []string, remotes ...string
 	}
 	octopusUserConfig(f, "leaks:\n  public_remotes: ["+strings.Join(prefixes, ", ")+"]\n  terms_file: "+yamlQuote(terms)+"\n")
 	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
+	// The leak check takes the names of the public modules of this cache as
+	// common: with the user's own it would read every module there.
+	setFixtureEnv(f, "GOMODCACHE="+filepath.Join(f.base, "no-modules"))
 	// The global config the hook is in replaces the tests' one with its author.
 	f.git("config", "user.name", "T")
 	f.git("config", "user.email", "t@example.com")
