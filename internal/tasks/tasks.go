@@ -5998,7 +5998,7 @@ func (r *Runner) testDBVar(ctx context.Context, vars map[string]string) error {
 	}
 	vars[r.Config.TestDB.DSNVar] = r.testDB.DSN
 	if !r.testDB.Given {
-		vars[TestDBDSNEnv] = r.testDB.DSN
+		vars[TestDBDSNEnv] = GivenDSN(r.Config.TestDB, r.testDB.DSN)
 	}
 	r.watchDB()
 	return nil

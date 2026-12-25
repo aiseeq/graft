@@ -903,10 +903,15 @@ const TestDBPortEnv = "GRAFT_TESTDB_PORT"
 // TestDBSocketEnv carries a host socket directory to a test_db step.
 const TestDBSocketEnv = "GRAFT_TESTDB_SOCKET"
 
-// TestDBDSNEnv repeats to a step the DSN graft itself gives it in dsn_var. A
-// graft under the step that finds the same DSN in both knows that no person
-// and no CI set it, and brings up and migrates the database of its own tree.
+// TestDBDSNEnv repeats to a step the DSN graft itself gives it in dsn_var,
+// after the name of the container. A graft under the step that finds the same
+// DSN in both knows that no person and no CI set it, and brings up and migrates
+// the database of its own tree. In a repository with another container the DSN
+// stays one set from outside.
 const TestDBDSNEnv = "GRAFT_TESTDB_DSN"
+
+// GivenDSN is the value of TestDBDSNEnv for dsn of the test database t.
+func GivenDSN(t *config.TestDB, dsn string) string { return t.Container + " " + dsn }
 
 // hostDB is what remote_heavy.test_db answered: the port of the server, or
 // why it did not bring one up.

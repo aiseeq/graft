@@ -227,7 +227,7 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 	if err != nil {
 		return tasks.TestDB{}, err
 	}
-	if dsn, ok := os.LookupEnv(cfg.TestDB.DSNVar); ok && (dsn == "" || dsn != os.Getenv(tasks.TestDBDSNEnv)) {
+	if dsn, ok := os.LookupEnv(cfg.TestDB.DSNVar); ok && (dsn == "" || os.Getenv(tasks.TestDBDSNEnv) != tasks.GivenDSN(cfg.TestDB, dsn)) {
 		if err := testdb.CheckDSN(dsn, cfg.TestDB, source); err != nil {
 			return tasks.TestDB{}, err
 		}

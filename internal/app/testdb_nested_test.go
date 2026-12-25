@@ -54,7 +54,7 @@ func TestTestDBUnderAnotherGraftFollowsItsTree(t *testing.T) {
 			outer := call("one")
 			// What the graft above sets for its step.
 			t.Setenv(cfg.TestDB.DSNVar, outer)
-			t.Setenv(tasks.TestDBDSNEnv, outer)
+			t.Setenv(tasks.TestDBDSNEnv, tasks.GivenDSN(cfg.TestDB, outer))
 			same, changed, back := call("one"), call("two"), call("one")
 			if same != outer || back != outer {
 				t.Errorf("the same migrations got other databases: %q, then %q, want %q", same, back, outer)
@@ -70,10 +70,12 @@ func TestTestDBUnderAnotherGraftFollowsItsTree(t *testing.T) {
 }
 
 // TestTestDBGivenByAPersonStays: a DSN other than the one a graft above gave
-// is taken as it is, with no migrate, and so is one with no graft above.
+// is taken as it is, with no migrate, and so is one with no graft above, one
+// given for the database of another repository, and one in a dsn_var that is
+// named as TestDBDSNEnv.
 func TestTestDBGivenByAPersonStays(t *testing.T) {
 	const dsn = "postgres://user@ci-host/app_test"
-	for _, above := range []string{"", "postgres://user@127.0.0.1:5432/app_test"} {
+	for _, above := range []string{"", "projecta-test postgres://user@127.0.0.1:5432/app_test", "projectb-test " + dsn, dsn} {
 		t.Run("above "+above, func(t *testing.T) {
 			root := t.TempDir()
 			cfg := &config.Config{TestDB: &config.TestDB{Container: "projecta-test", Port: 5432, Database: "app_test", User: "user",
