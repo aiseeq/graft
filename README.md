@@ -605,7 +605,8 @@ not the earlier ones:
 `pc exited 0 and wrote files there: a.txt, running here`. For 3 days after that
 the step starts here at once, in every work tree of the repository, then the
 host is tried again. So the first time an effect outside the tree happens twice:
-give such a task, and one whose files are needed here, `remote: false`.
+give such a task, and one whose files are needed here, `remote: false`. If only a
+part of the task writes, make that part a task of its own.
 
 - A file that the step changed and put back as it was is no write: up to 1000
   regular files and 256 MiB are compared by type, permissions, size and SHA-256.
