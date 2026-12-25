@@ -693,6 +693,9 @@ func (s *mergeState) prepareWorktree() error {
 	if err != nil {
 		return err
 	}
+	// The tree takes memory where TMPDIR is a tmpfs, also while the gate queues.
+	// One kept on disk between merges was tried: it took a lock, a reset and a
+	// recovery of its own and made no gate faster. TMPDIR moves a large one.
 	s.tmp, err = os.MkdirTemp("", "graft-merge-*")
 	if err != nil {
 		return fmt.Errorf("creating merge temporary directory: %w", err)
