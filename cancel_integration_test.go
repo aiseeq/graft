@@ -257,8 +257,11 @@ func TestSignalEndsGraftWithUnreadOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
+	// Full before the command starts, as the kernel gives a user with many pipes
+	// small ones and what a command may write ahead of the reader varies.
+	fillPipe(t, w)
 	done := filepath.Join(t.TempDir(), "done")
-	cmd := exec.Command(graftBin, "exec", "--", "sh", "-c", `head -c 120000 /dev/zero; echo > "$1"`, "sh", done)
+	cmd := exec.Command(graftBin, "exec", "--", "sh", "-c", `echo unread; echo > "$1"`, "sh", done)
 	cmd.Dir, cmd.Env = t.TempDir(), testEnv
 	cmd.Stdout, cmd.Stderr = w, w
 	if err := cmd.Start(); err != nil {
@@ -277,5 +280,25 @@ func TestSignalEndsGraftWithUnreadOutput(t *testing.T) {
 	var exitErr *exec.ExitError
 	if err := waitProcess(t, cmd); !errors.As(err, &exitErr) || exitErr.ExitCode() != 125 {
 		t.Errorf("graft exit = %v, want 125", err)
+	}
+}
+
+// fillPipe writes to w until it takes no more.
+func fillPipe(t *testing.T, w *os.File) {
+	t.Helper()
+	if err := w.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{4096, 1} {
+		var err error
+		for err == nil {
+			_, err = w.Write(make([]byte, size))
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal(err)
+		}
+	}
+	if err := w.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
 	}
 }
