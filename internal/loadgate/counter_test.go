@@ -100,7 +100,8 @@ func after(t *testing.T, gap time.Duration, work float64, change func(k *kernelW
 
 // The kernel counted the load while no head sampled it. A head goes by that
 // when the limit holds even if all of it came in the last ten seconds, and
-// otherwise fills the window as before.
+// otherwise fills the window as before. A gap shorter than the window goes into
+// the window itself as the mean the kernel counted.
 func TestKernelCountersCoverTheGap(t *testing.T) {
 	const full = 10 * time.Second
 	rewrite := func(f func(*kernelWork)) func(*kernelWork, string, time.Time) {
@@ -119,13 +120,23 @@ func TestKernelCountersCoverTheGap(t *testing.T) {
 		work   float64
 		change func(*kernelWork, string, time.Time)
 		want   time.Duration
+		// kept: the counters fill the gap in the window itself.
+		kept bool
 	}{
 		{name: "under the limit", gap: 12 * time.Second, work: 159},
 		{name: "at the limit", gap: 12 * time.Second, work: 160, want: full},
 		{name: "long calm gap", gap: 50 * time.Second, work: 100},
 		{name: "calm, then thirty for ten seconds", gap: 40 * time.Second, work: 30*2 + 10*30, want: full},
-		{name: "gap shorter than the window", gap: 7 * time.Second, work: 50, want: 3 * time.Second},
-		{name: "short gap over the limit", gap: 7 * time.Second, work: 160, want: full},
+		{name: "gap shorter than the window", gap: 7 * time.Second, work: 50, kept: true},
+		{name: "gap no longer than the interval", gap: 2 * time.Second, work: 14, want: 3 * time.Second, kept: true},
+		// Three seconds of one and seven of thirty: the mean falls below
+		// sixteen as the head samples one more of its own.
+		{name: "short gap over the limit", gap: 7 * time.Second, work: 210, want: 5 * time.Second, kept: true},
+		{name: "short gap, a CPU gone", gap: 7 * time.Second, work: 1, want: full, change: rewrite(func(k *kernelWork) { k.cpus = 1 })},
+		{name: "asleep in a short gap", gap: 7 * time.Second, work: 1, want: full, change: func(k *kernelWork, _ string, _ time.Time) {
+			setLoadavg(t, 13)
+			k.asleep = 5 * time.Second
+		}},
 		{name: "another format", gap: 12 * time.Second, work: 1, want: full, change: rewrite(func(k *kernelWork) { k.version = 18 })},
 		{name: "a CPU gone", gap: 12 * time.Second, work: 1, want: full, change: rewrite(func(k *kernelWork) { k.cpus = 1 })},
 		{name: "a CPU added", gap: 12 * time.Second, work: 1, want: full, change: rewrite(func(k *kernelWork) { k.cpus = 3 })},
@@ -180,7 +191,8 @@ func TestKernelCountersCoverTheGap(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, rec, log := after(t, tc.gap, tc.work, tc.change)
-			if got != tc.want || rec.Verdict != "admitted" || strings.HasPrefix(rec.ShortWindow, "kernel counters: ") != (tc.want != full) {
+			got = got.Round(10 * time.Millisecond) // the clock steps between looks
+			if got != tc.want || rec.Verdict != "admitted" || strings.HasPrefix(rec.ShortWindow, "kernel counters: ") != (tc.want != full && !tc.kept) {
 				t.Fatalf("admitted after %s, want %s; grounds %q; log %q", got, tc.want, rec.ShortWindow, log)
 			}
 		})

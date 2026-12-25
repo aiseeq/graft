@@ -124,13 +124,16 @@ func (m *machine) capture(ctx context.Context, loadPath string, initial bool) (e
 	if initial && now.At-w.Updated >= m.l.Settle {
 		w = runnableWindow{BootID: w.BootID, Counter: w.Counter}
 	}
-	w.add(now, n, m.l.Settle)
 	// Without the counters the head samples the whole window, as ever.
 	counter, err := m.readCounter(now)
 	if err != nil && !m.counterTold {
 		m.counterTold = true
 		fmt.Fprintf(m.log, "graft: %s: kernel counters not read, sampling the runnable window instead: %v\n", m.name, err)
 	}
+	if counter != nil && !w.current(now) {
+		w.bridge(now, counter, m.l.Settle)
+	}
+	w.add(now, n, m.l.Settle)
 	w.Counter = counter
 	data, err := json.Marshal(w)
 	if err != nil {

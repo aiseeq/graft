@@ -198,7 +198,9 @@ file at its next measurement. graft refuses these keys under `load:`.
 
 The count covers the whole machine, containers included. When the last minute
 was clearly calm, one second of samples is enough instead of the whole
-`load.settle`. With the defaults, a steady queue below the limits starts up to
+`load.settle`. A pause between two queue heads is filled from the
+kernel's own counters (`/proc/schedstat`), so the next head does not start its
+window anew. With the defaults, a steady queue below the limits starts up to
 12 tasks a minute. A task that starts using CPU late can still push the machine
 over a limit; the queue then delays the next ones. For wider spacing set
 `load.interval` to the value of `load.settle`.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -88,6 +89,33 @@ func (c *cpuCounter) since(base *cpuCounter) (float64, bool) {
 		work += n - from
 	}
 	return float64(work) / float64(time.Second), true
+}
+
+// gapReadings weighs a mean the kernel counted as this many readings, which
+// keep its hundredths in the whole numbers of a sample.
+const gapReadings = 100
+
+// bridge continues the window over the time since its last sample, in which
+// no head read the machine, by what the kernel counted there: the mean over
+// the window is then the one that sampling would have given, the load of a
+// task admitted since included. A gap of the whole window or longer leaves
+// nothing to continue, and without comparable counters the window is filled
+// anew.
+func (w *runnableWindow) bridge(now bootStamp, counter *cpuCounter, length time.Duration) {
+	gap := now.At - w.Updated
+	step := min(time.Second, length/3)
+	if w.BootID != now.BootID || len(w.Samples) == 0 || gap >= length || step <= 0 || w.Counter == nil || w.Counter.At != w.Updated {
+		return
+	}
+	work, ok := counter.since(w.Counter)
+	if !ok {
+		return
+	}
+	mean := int(math.Round(work / gap.Seconds() * gapReadings))
+	for at := w.Updated + step; at < now.At; at += step {
+		w.Samples = append(w.Samples, runnableSample{At: at, Sum: mean, Readings: gapReadings})
+	}
+	w.Updated = now.At
 }
 
 // counterGrounds says why the kernel counters stand in for a window that has
