@@ -26,14 +26,14 @@ func missingGoWorkNeighbour(dir string, argv []string) error {
 	if !needsGoWorkspace(argv) {
 		return nil
 	}
-	cmd := exec.Command("go", "env", "GOWORK")
+	cmd := exec.Command("go", "env", "GOWORK", "GO111MODULE")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil { //nolint:silent-error-handling // Go says what is wrong when the command itself runs.
 		return nil
 	}
-	path := strings.TrimSpace(string(out))
-	if path == "" || path == "off" {
+	path, modules, _ := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+	if path == "" || path == "off" || modules == "off" {
 		return nil
 	}
 	data, err := os.ReadFile(path)
@@ -59,20 +59,19 @@ func missingGoWorkNeighbour(dir string, argv []string) error {
 // needsGoWorkspace reports whether argv, or the script it gives a shell,
 // surely runs a Go command that loads go.work in the directory of argv.
 func needsGoWorkspace(argv []string) bool {
-	if slices.ContainsFunc(argv, func(word string) bool { return strings.Contains(word, "GOWORK") }) {
+	if slices.ContainsFunc(argv, func(word string) bool {
+		return strings.Contains(word, "GOWORK") || strings.Contains(word, "GO111MODULE")
+	}) {
 		return false
 	}
 	if loadsGoWork(argv) {
 		return true
 	}
-	const shellWords = 3 // sh -c script
-	if len(argv) < shellWords || !slices.Contains([]string{"sh", "bash"}, filepath.Base(argv[0])) || !slices.Contains([]string{"-c", "-lc"}, argv[1]) {
-		return false
-	}
-	if strings.Contains(argv[2], "`") || strings.Contains(argv[2], "$(") {
+	script, found := shellScript(argv)
+	if !found || strings.Contains(script, "`") || strings.Contains(script, "$(") {
 		return false // commands inside a word run before the one it belongs to
 	}
-	file, err := syntax.NewParser().Parse(strings.NewReader(argv[2]), "")
+	file, err := syntax.NewParser().Parse(strings.NewReader(script), "")
 	return err == nil && scriptLoadsGoWork(file.Stmts)
 }
 
@@ -94,15 +93,24 @@ func scriptLoadsGoWork(stmts []*syntax.Stmt) bool {
 }
 
 // simpleCommands are the commands stmt joins with &&, || and |, in order. One
-// graft cannot read is nil.
+// that graft cannot read, writes a file or may not run is nil.
 func simpleCommands(stmt *syntax.Stmt) [][]string {
 	switch cmd := stmt.Cmd.(type) {
 	case *syntax.BinaryCmd:
+		if cmd.Op == syntax.OrStmt {
+			return append(simpleCommands(cmd.X), nil)
+		}
 		return append(simpleCommands(cmd.X), simpleCommands(cmd.Y)...)
 	case *syntax.CallExpr:
+		if len(cmd.Args) == 0 && len(stmt.Redirs) == 0 {
+			return nil // NAME=value alone
+		}
 		words := make([]string, 0, len(cmd.Args))
 		for _, arg := range cmd.Args {
 			words = append(words, plainWord(arg.Parts))
+		}
+		if len(stmt.Redirs) > 0 && !loadsGoWork(words) {
+			return [][]string{nil}
 		}
 		return [][]string{words}
 	default:

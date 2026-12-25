@@ -72,6 +72,23 @@ func TestExecGoWorkspacePreflightSkipsExplicitGOWORKOff(t *testing.T) {
 	}
 }
 
+// Without modules go does not load go.work, whatever go env GOWORK says.
+func TestMissingGoWorkNeighbourWithoutModules(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.work"), []byte("go 1.26.0\n\nuse ../neighbour\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := []string{"go", "list", "."}
+	t.Setenv("GOWORK", "")
+	if err := missingGoWorkNeighbour(dir, command); err == nil {
+		t.Error("a missing neighbour passes")
+	}
+	t.Setenv("GO111MODULE", "off")
+	if err := missingGoWorkNeighbour(dir, command); err != nil {
+		t.Errorf("GO111MODULE=off: %v", err)
+	}
+}
+
 func TestExecGoWorkspacePreflightSkipsPresentNeighbour(t *testing.T) {
 	t.Parallel()
 	f := newRepo(t, map[string]string{"go.work": "go 1.26.0\n\nuse ../neighbour\n"})
@@ -124,6 +141,15 @@ func TestNeedsGoWorkspace(t *testing.T) {
 		{sh("go() { true; }; go test ./..."), false},
 		{sh("echo $(mkdir ../x); go test ./..."), false},
 		{sh("go test ./... $(./prepare.sh)"), false},
+		{sh("true || go test ./..."), false},
+		{sh("go test ./... || echo failed"), true},
+		{sh("printf 'go 1.26.0' > go.work; go test ./..."), false},
+		{sh("GO111MODULE=off go test ./..."), false},
+		{sh("N=1; go test ./..."), true},
+		{[]string{"bash", "-ec", "go test ./..."}, true},
+		{[]string{"bash", "-e", "-o", "pipefail", "-c", "go test ./... | tail"}, true},
+		{[]string{"bash", "-c"}, false},
+		{[]string{"bash", "script.sh", "-c", "go test ./..."}, false},
 		{sh("go test ("), false},
 	} {
 		if got := needsGoWorkspace(tc.argv); got != tc.want {
