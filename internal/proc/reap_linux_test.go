@@ -624,7 +624,7 @@ func TestDying(t *testing.T) {
 		}
 	}
 	// Not waited for yet, the killed process stays in /proc.
-	if err := daemon.Process.Kill(); err != nil {
+	if err := daemon.Process.Kill(); err != nil { //nolint:raw-process-kill // a child of the test, which must stay unreaped here
 		t.Fatal(err)
 	}
 	waitZombie(t, daemon.Process.Pid)

@@ -10,7 +10,7 @@ import (
 // The mark a deploy leaves in the environment outlives it: a later deploy of
 // the same project and target is not the one the run is inside.
 func TestRunIsInsideOnlyTheDeployThatStartedIt(t *testing.T) {
-	run := graftRun{
+	run := &graftRun{
 		args:     []string{"exec", "--", "sleep", "60"},
 		env:      map[string]string{deploystate.Env: deploystate.ChildIdentity(deploystate.Identity("/src/projectB", "test"), "/src/projectA", "box")},
 		duration: time.Minute,

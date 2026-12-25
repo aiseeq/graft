@@ -41,8 +41,8 @@ type graftRun struct {
 // errNoRun is a pid that runs something else.
 var errNoRun = errors.New("not a running command of graft")
 
-func readGraftRun(pid int) (graftRun, error) {
-	run := graftRun{pid: pid}
+func readGraftRun(pid int) (*graftRun, error) {
+	run := &graftRun{pid: pid}
 	argv, err := proc.Cmdline(pid)
 	if err != nil {
 		return run, err
@@ -87,7 +87,7 @@ func commandName(args []string) string {
 // owner says who started the run, "" for the caller: the run of the same
 // agent session, or, called outside one, a run outside any session from the
 // same terminal or the same parent process.
-func (run graftRun) owner() (string, error) {
+func (run *graftRun) owner() (string, error) {
 	if run.envErr != nil {
 		return "another user", nil
 	}
@@ -125,12 +125,12 @@ func adoptsOrphans(pid int) bool {
 }
 
 // graftRuns are the commands of graft on this machine, but this one.
-func graftRuns() ([]graftRun, error) {
+func graftRuns() ([]*graftRun, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, fmt.Errorf("listing processes: %w", err)
 	}
-	var runs []graftRun
+	var runs []*graftRun
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid == os.Getpid() {
@@ -152,7 +152,7 @@ func graftRuns() ([]graftRun, error) {
 // "" when it would not: it is one, one of runs below it is, or it runs inside
 // one: below it, or with the mark of one of live in its environment, which
 // stays when the process that started it is gone.
-func (run graftRun) deployment(runs []graftRun, live []deploystate.Deployment) (string, error) {
+func (run *graftRun) deployment(runs []*graftRun, live []deploystate.Deployment) (string, error) {
 	if commandName(run.args) == "deploy" {
 		return "it is a deploy", nil
 	}
@@ -183,7 +183,7 @@ func shorten(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func (run graftRun) String() string {
+func (run *graftRun) String() string {
 	state := "running"
 	if run.waiting {
 		state = "waiting"
@@ -294,7 +294,7 @@ func (a *App) listOwnRuns(ctx context.Context) error {
 			waiting[m[1]] = true
 		}
 	}
-	var runs []graftRun
+	var runs []*graftRun
 	own, kept := map[int]bool{}, map[int]string{}
 	for _, run := range all {
 		owner, err := run.owner()
@@ -315,7 +315,7 @@ func (a *App) listOwnRuns(ctx context.Context) error {
 			kept[run.pid] = "; not to be cancelled: " + why
 		}
 	}
-	var listed []graftRun
+	var listed []*graftRun
 	for _, run := range runs {
 		nested, err := startedBy(run.stat.Parent, own)
 		if err != nil {
@@ -328,7 +328,7 @@ func (a *App) listOwnRuns(ctx context.Context) error {
 	if len(listed) == 0 {
 		a.printf("nothing of yours runs or waits")
 	}
-	slices.SortFunc(listed, func(x, y graftRun) int { return int(y.duration - x.duration) })
+	slices.SortFunc(listed, func(x, y *graftRun) int { return int(y.duration - x.duration) })
 	for _, run := range listed {
 		a.printf("%s%s", run, kept[run.pid])
 	}
