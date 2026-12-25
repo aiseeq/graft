@@ -1,7 +1,10 @@
 // Package proc starts, probes and stops local processes portably.
 package proc
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // The exit statuses of a command that could not start, as env and a shell
 // give them.
@@ -29,4 +32,10 @@ func GoSubcommand(argv []string) (at int, chdir string) {
 		return -1, chdir
 	}
 	return at, chdir
+}
+
+// GoLoadsPackages reports whether the subcommand of go loads packages, and
+// go.work with them.
+func GoLoadsPackages(subcommand string) bool {
+	return slices.Contains([]string{"build", "fix", "install", "list", "run", "test", "vet"}, subcommand)
 }

@@ -1391,6 +1391,11 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 		return err
 	}
 	opts.Class, opts.Form = execFormWithHistory(args[1:])
+	if opts.Heavy {
+		if err := missingGoWorkNeighbour(a.Dir, args[1:]); err != nil {
+			return err
+		}
+	}
 	return a.Exec(ctx, args[1:], opts)
 }
 
