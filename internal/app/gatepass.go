@@ -659,12 +659,19 @@ func (a *App) runAndKeep(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 // red.
 func (a *App) runDropping(ctx context.Context, state gatePassState, run func() error) error {
 	err := run()
-	if err != nil && ctx.Err() == nil && !errors.Is(err, errGatePassRestart) {
-		if dropErr := dropCommitPasses(state); dropErr != nil {
-			a.passNotUsed(dropErr)
-		}
-	}
+	a.dropAfterRed(ctx, state, err)
 	return err
+}
+
+// dropAfterRed takes the passes of the commit back when its gate ended with
+// err: a cancelled gate and one to begin again say nothing about the commit.
+func (a *App) dropAfterRed(ctx context.Context, state gatePassState, err error) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, errGatePassRestart) {
+		return
+	}
+	if err := dropCommitPasses(state); err != nil {
+		a.passNotUsed(err)
+	}
 }
 
 func removeGatePass(dir, key string) error {

@@ -124,6 +124,7 @@ func TestNeedsGoWorkspace(t *testing.T) {
 		{[]string{"echo", "a; go test"}, false},
 		{[]string{"make", "test"}, false},
 		{[]string{"mut", "--test-db", "--group", "H4sI"}, true},
+		{[]string{"mut", "--group=H4sI"}, true},
 		{[]string{"env", "-C", "dir", "mut", "--group", "H4sI"}, false},
 		{[]string{"mut", "-F", "spec", "--", "-C", "dir", "test"}, false},
 		{[]string{"sh", "script.sh"}, false},

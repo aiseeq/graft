@@ -1536,6 +1536,7 @@ func (a *App) gate(ctx context.Context, use gateUse) error {
 		runner := a.runner(repo, cfg)
 		base, note := gateBase(repo, cfg, "")
 		runner.GateBase = base
+		var state gatePassState
 		run := func() error {
 			waited, err := runner.WaitGateRush(ctx)
 			if err != nil {
@@ -1558,6 +1559,12 @@ func (a *App) gate(ctx context.Context, use gateUse) error {
 				fmt.Fprintln(a.Stdout, note)
 			}
 			a.warnStaleWorktreeLinks(repo, cfg)
+			if attempt == 2 { // of the commit the gate runs on, after the wait
+				state, err = prepareGatePass(ctx, repo, cfg, runner, base, repo.Root)
+				if err != nil && !errors.Is(err, errGatePassIneligible) {
+					a.passNotUsed(err)
+				}
+			}
 			if err := runner.Gate(ctx); err != nil {
 				return err
 			}
@@ -1566,11 +1573,8 @@ func (a *App) gate(ctx context.Context, use gateUse) error {
 		}
 		if attempt == 2 {
 			// The checkout keeps changing: no pass of it is taken or kept.
-			state, stateErr := prepareGatePass(ctx, repo, cfg, runner, base, repo.Root)
-			if stateErr != nil && !errors.Is(stateErr, errGatePassIneligible) {
-				a.passNotUsed(stateErr)
-			}
-			err = a.runDropping(ctx, state, run)
+			err = run()
+			a.dropAfterRed(ctx, state, err)
 		} else {
 			err = a.cachedGate(ctx, repo, cfg, runner, base, use, run)
 		}
