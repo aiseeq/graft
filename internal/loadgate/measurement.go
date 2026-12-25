@@ -101,8 +101,10 @@ type lastAdmission struct {
 	bootStamp
 	Admitted string `json:"admitted,omitempty"`
 	// UnseenCoreS is the work, by its forecast, of this admission and of those
-	// it followed without the interval. Zero is unknown.
+	// it followed without the interval, BeforeCoreS that of the latter alone.
+	// Zero is unknown.
 	UnseenCoreS float64 `json:"unseen_core_s,omitempty"`
+	BeforeCoreS float64 `json:"before_core_s,omitempty"`
 }
 
 func writeStamp(path string, stamp bootStamp) error {
@@ -157,7 +159,7 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	m.decision.SinceLastS = new(elapsed.Seconds())
 	m.lastAdmittedAt = last.At
 	m.lastEnded = lastEnded(path, last.Admitted)
-	if m.heldByInterval(elapsed, last.UnseenCoreS) {
+	if m.heldByInterval(elapsed, last) {
 		if b.why == "" {
 			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
 		}
@@ -169,14 +171,19 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 }
 
 // heldByInterval tells whether the load of the tasks admitted elapsed ago may
-// not show yet and is worth waiting for, unseen being their work.
-func (m *machine) heldByInterval(elapsed time.Duration, unseen float64) bool {
+// not show yet and is worth waiting for. One that has ended takes its own work
+// with it, not that of the tasks before it.
+func (m *machine) heldByInterval(elapsed time.Duration, last lastAdmission) bool {
 	m.unseen = 0
-	if elapsed >= m.l.Interval || m.lastEnded {
+	if elapsed >= m.l.Interval {
 		return false
 	}
-	m.unseen = unseen
-	return unseen <= 0 || unseen >= m.runnableLimit
+	if m.lastEnded {
+		m.unseen = last.BeforeCoreS
+		return m.unseen > 0 && m.unseen >= m.runnableLimit
+	}
+	m.unseen = last.UnseenCoreS
+	return m.unseen <= 0 || m.unseen >= m.runnableLimit
 }
 
 // lastEnded reports whether the marker of the last admission is known to be
@@ -314,7 +321,7 @@ func (m *machine) publishAdmission(path string, at time.Time) (func() error, err
 	}
 	stamp, err := m.bootNow()
 	if err == nil {
-		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker), UnseenCoreS: m.unseenWith(m.forecast)})
+		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker), UnseenCoreS: m.unseenWith(m.forecast), BeforeCoreS: m.unseen})
 	}
 	if err != nil {
 		return nil, errors.Join(err, release())

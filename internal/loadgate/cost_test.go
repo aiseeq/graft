@@ -119,3 +119,38 @@ func TestCheapTasksDoNotPause(t *testing.T) {
 		})
 	}
 }
+
+// The end of the task admitted last takes only its own work off: those before
+// it still run unseen.
+func TestCheapTasksPauseBesideEndedOnes(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnableLimit(t, 16)
+	setRunnable(1)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	now := time.Unix(1_800_000_000, 0)
+	start := now
+	r3Seed(t, path, "synthetic", now, 1)
+	var running, pausedAt int
+	for n := 1; pausedAt == 0 && n <= 20; n++ {
+		m := measuredMachine(t, &now, path)
+		ByCost(stats.CostForecast{CoreS: 4, By: "class"})(m)
+		adm, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if adm.AdmittedAt.After(start) {
+			pausedAt = running
+		}
+		if n%2 == 0 {
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		running++
+		defer release()
+	}
+	if pausedAt != 4 {
+		t.Fatalf("the first pause came beside %d running tasks of 4 core seconds, want 4 under the limit 16", pausedAt)
+	}
+}
