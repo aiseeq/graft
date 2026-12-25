@@ -106,7 +106,7 @@ type ExecOptions struct {
 
 func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	heavy := opts.Heavy
-	path, env, err := tasks.PassedExec(a.Dir, argv)
+	path, env, err := tasks.PassedExec(a.Dir, argv, heavy)
 	if err != nil {
 		return fmt.Errorf("exec: %s: %w", shorten(strings.Join(argv, " ")), err)
 	}

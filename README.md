@@ -468,7 +468,9 @@ A wrapper on `PATH`, such as a script named `go` that runs `graft exec --heavy -
 go "$@"`, gets each command queued once. A command it hands back while graft is
 already running it, and what graft or the program of `remote_heavy` asks `go`
 itself, go at once to the next `go` on `PATH`. If there is none, `graft exec`
-exits 125 and names the wrapper.
+exits 125 and names the wrapper. It also exits so when ten `graft exec` commands
+run one under another: a wrapper that adds a flag makes a new command each time.
+Such a wrapper must start the real program by its full path.
 
 ## remote_heavy
 

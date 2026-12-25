@@ -28,19 +28,13 @@ func TestExecPassesAWrapperOnPath(t *testing.T) {
 		{name: "on the host", config: remote + `PATH="$REAL" exec "$@"', run]}`, args: []string{"go", "test", "./..."}, want: "test ./...", asked: []string{"env GOWORK", "mod graph"}},
 		{name: "back from the host", config: remote + `exit 75', run]}`, args: []string{"go", "test", "./..."}, want: "test -trimpath ./...", asked: []string{"env GOWORK", "mod graph", "env -json GOFLAGS GOROOT"}},
 		{name: "no other go", local: true, args: []string{"go", "test", "./..."}, noReal: true},
-		{name: "a script by its path", local: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := statsRepo(t, tc.config+"\n")
 			dir := t.TempDir()
 			wrapped, real, calls := filepath.Join(dir, "wrap", "go"), filepath.Join(dir, "real", "go"), filepath.Join(dir, "calls")
 			script := "#!/bin/sh\necho \"wrapper $*\" >> '" + calls + "'\n[ \"$(grep -c wrapper '" + calls + "')\" -lt 20 ] || exit 9\nexec '" + graftBin + "' exec --heavy -- "
-			command := "go"
-			if tc.args == nil {
-				command = wrapped
-				tc.args = []string{wrapped}
-			}
-			writeProgram(t, wrapped, script+command+" \"$@\"\n")
+			writeProgram(t, wrapped, script+"go \"$@\"\n")
 			writeProgram(t, real, "#!/bin/sh\necho \"real $*\" >> '"+calls+"'\ncase \"$*\" in 'env -json'*) echo '{\"GOFLAGS\":\"\",\"GOROOT\":\"\"}';; test*) exit 3;; esac\n")
 			system := "/usr/bin" + string(os.PathListSeparator) + "/bin"
 			if tc.noReal {
@@ -100,6 +94,81 @@ func TestExecPassesAWrapperOnPath(t *testing.T) {
 	}
 }
 
+// TestExecWrapperForms has wrappers that change the command, PATH or the way
+// to the real program, and programs that are no wrappers but come to graft exec
+// again. $1 of the wrapper's body is go's own word; $GRAFT is graft.
+func TestExecWrapperForms(t *testing.T) {
+	const remote = "remote_heavy: {host: hosta, up: [sh, -c, 'true'], threads: 4, broken_exit: 75, run: [sh, -c, '"
+	heavyTest := []string{"--heavy", "--local", "--", "go", "test", "./..."}
+	for _, tc := range []struct {
+		name, body, config string
+		args               []string
+		real, second       string // the script of each go on PATH; "binary" makes a program that is none
+		code               int
+		want, not          string // in the output with the calls
+	}{
+		{name: "it adds a flag", body: `case $1 in test) shift; exec "$GRAFT" exec --heavy -- go test -p=2 "$@";; esac; exec "$GRAFT" exec --heavy -- go "$@"`, args: heavyTest, code: 125, want: "without end; let it"},
+		{name: "it names nice", body: `exec "$GRAFT" exec --heavy -- nice go "$@"`, args: heavyTest, code: 125, want: "WRAPPER hands commands back"},
+		{name: "it leaves PATH", body: `PATH=${PATH#*:} exec "$GRAFT" exec --heavy -- go "$@"`, args: heavyTest, code: 3, want: "real test", not: "second "},
+		{name: "it leaves PATH, the only other go", body: `PATH=${PATH#*:} exec "$GRAFT" exec --heavy -- go "$@"`, args: heavyTest, second: "none", code: 3, want: "real test"},
+		{name: "it names the real go", body: `exec "$GRAFT" exec --heavy -- "$REAL" "$@"`, args: heavyTest, code: 3, want: "real test -trimpath ./..."},
+		{name: "two of them", body: `exec "$GRAFT" exec --heavy -- go "$@"`, args: heavyTest, real: `exec "$GRAFT" exec --heavy -- go "$@"`, code: 0, want: "second test -trimpath ./..."},
+		{name: "light all the way", body: `exec "$GRAFT" exec -- go "$@"`, args: []string{"--", "go", "version"}, code: 0, want: "real version", not: "second "},
+		{name: "a wrapper on the host", body: `exec "$GRAFT" exec --heavy -- go "$@"`, config: remote + `exec "$@"', run]}`, args: []string{"--heavy", "--", "go", "test", "./..."}, code: 3, want: "real test"},
+		{name: "the program of remote_heavy asks through graft exec", body: "none", config: remote + `"$GRAFT" exec -- go env GOWORK >&2; echo "asked $?" >&2; exec "$@"', run]}`, args: []string{"--heavy", "--", "go", "test", "./..."}, real: "binary", want: "asked 0", not: "second "},
+		{name: "a script that asks for admission itself", body: "none", args: []string{"--", "check.sh"}, code: 0, want: "check-ran"},
+		{name: "light under heavy", body: `exec "$GRAFT" exec -- go "$@"`, args: []string{"--heavy", "--", "go", "version"}, code: 0, want: "real version", not: "second "},
+		{name: "the host starts afresh", body: "none", config: remote + `exec "$@"', run]}`, args: []string{"--heavy", "--", "sh", "-c", "echo chain=[$GRAFT_EXEC_CHAIN]"}, code: 0, want: "chain=[]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, _ := statsRepo(t, tc.config+"\n")
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			if err := os.WriteFile(calls, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			answers := `case "$*" in 'env -json'*) echo '{"GOFLAGS":"","GOROOT":""}';; test*) exit 3;; esac`
+			paths := make([]string, 0, 4)
+			for _, p := range [][2]string{{"wrap", tc.body}, {"real", tc.real}, {"second", tc.second}} {
+				path, body := filepath.Join(dir, p[0], "go"), p[1]
+				switch {
+				case body == "none":
+					continue
+				case body == "binary":
+					copyProgram(t, "/usr/bin/true", path)
+				case body == "" && p[0] == "second":
+					body = strings.Replace(answers, "exit 3", "exit 0", 1)
+				case body == "":
+					body = answers
+				}
+				if body != "binary" {
+					writeProgram(t, path, "#!/bin/sh\necho \""+p[0]+" $*\" >> '"+calls+"'\n[ \"$(wc -l < '"+calls+"')\" -lt 60 ] || { echo GUARD >> '"+calls+"'; exit 9; }\n"+body+"\n")
+				}
+				paths = append(paths, filepath.Dir(path))
+			}
+			writeProgram(t, filepath.Join(dir, "real", "check.sh"), "#!/bin/sh\n[ -n \"$GRAFT_THREADS\" ] || exec \"$GRAFT\" exec --heavy -- check.sh\necho check-ran\n")
+			paths = append(paths, programsWithoutGo(t))
+			f.env = append(f.env, "PATH="+strings.Join(paths, string(os.PathListSeparator)), "GRAFT="+graftBin, "REAL="+filepath.Join(dir, "real", "go"))
+			out, code := f.graft("", append([]string{"exec"}, tc.args...)...)
+			out += readFile(t, calls)
+			want := strings.ReplaceAll(tc.want, "WRAPPER", filepath.Join(dir, "wrap", "go"))
+			if code != tc.code || !strings.Contains(out, want) || tc.not != "" && strings.Contains(out, tc.not) || strings.Contains(out, "GUARD") {
+				t.Errorf("exit %d, want %d and %q without %q\n%s", code, tc.code, want, tc.not, out)
+			}
+		})
+	}
+}
+
+func copyProgram(t *testing.T, from, to string) {
+	t.Helper()
+	data, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProgram(t, to, string(data))
+}
+
 // TestExecInAStepIsAdmitted: a wrapper is told by what comes back, not by a
 // graft exec inside another.
 func TestExecInAStepIsAdmitted(t *testing.T) {
@@ -126,7 +195,7 @@ func writeProgram(t *testing.T, path, script string) {
 func programsWithoutGo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"sh", "git", "grep", "env"} {
+	for _, name := range []string{"sh", "git", "grep", "env", "nice", "wc", "cat"} {
 		if err := os.Symlink(filepath.Join("/usr/bin", name), filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
