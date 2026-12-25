@@ -5996,10 +5996,11 @@ func (r *Runner) testDBVar(ctx context.Context, vars map[string]string) error {
 		}
 		r.testDB = &db
 	}
-	vars[r.Config.TestDB.DSNVar] = r.testDB.DSN
 	if !r.testDB.Given {
 		vars[TestDBDSNEnv] = GivenDSN(r.Config.TestDB, r.testDB.DSN)
 	}
+	// Last: a dsn_var may have the name of the mark.
+	vars[r.Config.TestDB.DSNVar] = r.testDB.DSN
 	r.watchDB()
 	return nil
 }

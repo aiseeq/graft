@@ -458,4 +458,11 @@ func TestStepTellsTheDSNGraftGave(t *testing.T) {
 			t.Errorf("given %v: the step gets %v", given, vars)
 		}
 	}
+	// A dsn_var named as the mark is the DSN, not the mark.
+	r := &Runner{Config: &config.Config{TestDB: &config.TestDB{Container: "projecta-test", DSNVar: TestDBDSNEnv}}}
+	r.TestDB = func(context.Context) (TestDB, error) { return TestDB{DSN: dsn}, nil }
+	vars := map[string]string{}
+	if err := r.testDBVar(t.Context(), vars); err != nil || vars[TestDBDSNEnv] != dsn {
+		t.Errorf("a dsn_var with the mark's name: %v, %v", vars, err)
+	}
 }

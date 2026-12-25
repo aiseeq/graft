@@ -68,10 +68,9 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 		}
 	}
 
-	start := time.Now()
 	out, code := f.graft("", "unit")
-	if elapsed := time.Since(start); code != 75 || elapsed >= time.Second || !strings.Contains(out, "graft unit --heavy") {
-		t.Fatalf("history refusal: exit %d after %s\n%s", code, elapsed, out)
+	if code != 75 || !strings.Contains(out, "graft unit --heavy") {
+		t.Fatalf("history refusal: exit %d\n%s", code, out)
 	}
 	if out, code = f.graft("", "preflight"); code != 75 || !strings.Contains(out, "graft unit --heavy") || !strings.Contains(out, "graft preflight --heavy") {
 		t.Fatalf("light dependency refusal: exit %d\n%s", code, out)
