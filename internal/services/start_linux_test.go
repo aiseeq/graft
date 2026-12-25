@@ -189,13 +189,13 @@ func TestStopWarnsWhenSessionLeaderExitedBeforeStop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m.Log = &syncLog{}
+	m.Log = &testutil.SyncBuffer{}
 	err = m.stop(t.Context(), "svc")
 	if err == nil || !strings.Contains(err.Error(), "remaining session processes were not stopped") {
 		t.Fatalf("stop error = %v, want warning that session members remain", err)
 	}
-	if !strings.Contains(m.Log.(*syncLog).String(), "remaining session processes were not stopped") {
-		t.Fatalf("stop log lacks orphan warning: %s", m.Log.(*syncLog).String())
+	if !strings.Contains(m.Log.(*testutil.SyncBuffer).String(), "remaining session processes were not stopped") {
+		t.Fatalf("stop log lacks orphan warning: %s", m.Log.(*testutil.SyncBuffer).String())
 	}
 	if !serviceTestRunning(worker) {
 		t.Fatal("test worker unexpectedly stopped")
@@ -230,7 +230,7 @@ func TestStopOfAServiceThatLeftNothing(t *testing.T) {
 				pid, start = cmd.Process.Pid, stat.Start+"0"
 			}
 			s := &config.Service{PIDFile: "service.pid", StopTimeout: time.Second}
-			log := &syncLog{}
+			log := &testutil.SyncBuffer{}
 			m := New(t.TempDir(), &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, log)
 			if err := writePID(m.path(s.PIDFile), pid, start); err != nil {
 				t.Fatal(err)
@@ -269,14 +269,14 @@ func TestStopFinishesSessionAfterLeaderExits(t *testing.T) {
 	}
 	leader, worker := serviceTestPID(t, leaderFile), serviceTestPID(t, workerFile)
 	stopServiceTestProcess(t, worker)
-	m.Log = &syncLog{}
+	m.Log = &testutil.SyncBuffer{}
 	if err := m.stop(t.Context(), "svc"); err != nil {
-		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*syncLog).String())
+		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*testutil.SyncBuffer).String())
 	}
 	// SIGKILL is delivered by the time stop returns, the exit may lag a little.
 	for deadline := time.Now().Add(2 * time.Second); serviceTestRunning(worker); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("worker %d of leader %d still runs after the stop; log: %s", worker, leader, m.Log.(*syncLog).String())
+			t.Fatalf("worker %d of leader %d still runs after the stop; log: %s", worker, leader, m.Log.(*testutil.SyncBuffer).String())
 		}
 	}
 }
@@ -310,9 +310,9 @@ func TestStopCommandStopsServiceWithoutSignals(t *testing.T) {
 	worker := serviceTestPID(t, workerFile)
 	stopServiceTestProcess(t, pid)
 	stopServiceTestProcess(t, worker)
-	m.Log = &syncLog{}
+	m.Log = &testutil.SyncBuffer{}
 	if err := m.stop(t.Context(), "svc"); err != nil {
-		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*syncLog).String())
+		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*testutil.SyncBuffer).String())
 	}
 	if got, err := os.ReadFile(signalFile); err != nil || len(got) != 0 {
 		t.Fatalf("received signals = %q, %v", got, err)
@@ -345,11 +345,11 @@ func TestStopCommandFallsBackToSignals(t *testing.T) {
 	}
 	pid := serviceTestPID(t, m.path(s.PIDFile))
 	stopServiceTestProcess(t, pid)
-	m.Log = &syncLog{}
+	m.Log = &testutil.SyncBuffer{}
 	if err := m.stop(t.Context(), "svc"); err != nil {
-		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*syncLog).String())
+		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*testutil.SyncBuffer).String())
 	}
-	if got := m.Log.(*syncLog).String(); !strings.Contains(got, "stop command did not stop the service") {
+	if got := m.Log.(*testutil.SyncBuffer).String(); !strings.Contains(got, "stop command did not stop the service") {
 		t.Fatalf("stop log lacks fallback message: %s", got)
 	}
 	if got, err := os.ReadFile(signalFile); err != nil || !strings.Contains(string(got), "TERM") {
@@ -544,7 +544,7 @@ func TestStopCommandEndedAloneSucceedsPastDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopServiceTestProcess(t, serviceTestPID(t, m.path(s.PIDFile)))
-	var log syncLog
+	var log testutil.SyncBuffer
 	m.Log = &log
 	// The deadline starts once the reaper took its name for a command that
 	// ended alone: the orphan, which ignores SIGTERM, then outlives it.
@@ -640,7 +640,7 @@ func TestStopServiceAfterExec(t *testing.T) {
 		Run:  config.Command{Argv: []string{"sh", "-c", "exec sleep 30"}},
 		Stop: "touch stop-ran", Log: "service.log", PIDFile: "service.pid", StopTimeout: 200 * time.Millisecond,
 	}
-	var log syncLog
+	var log testutil.SyncBuffer
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, &log)
 	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
@@ -678,7 +678,7 @@ func TestStopServiceWithLegacyStartRecord(t *testing.T) {
 		Run:  config.Command{Argv: []string{"sh", "-c", "exec sleep 30"}},
 		Stop: "touch stop-ran", Log: "service.log", PIDFile: "service.pid", StopTimeout: 200 * time.Millisecond,
 	}
-	var log syncLog
+	var log testutil.SyncBuffer
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, &log)
 	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
@@ -867,17 +867,17 @@ func TestStopTimeoutCoversCommandAndServiceWaitTogether(t *testing.T) {
 	}
 	servicePID := serviceTestPID(t, m.path(s.PIDFile))
 	stopServiceTestProcess(t, servicePID)
-	m.Log = &syncLog{}
+	m.Log = &testutil.SyncBuffer{}
 	if err := m.stop(t.Context(), "svc"); err != nil {
-		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*syncLog).String())
+		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*testutil.SyncBuffer).String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "stop-started")); err != nil {
-		t.Fatalf("stop command did not start: %v; log: %s", err, m.Log.(*syncLog).String())
+		t.Fatalf("stop command did not start: %v; log: %s", err, m.Log.(*testutil.SyncBuffer).String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "stop-finished")); err != nil {
 		t.Fatalf("stop command did not finish: %v", err)
 	}
-	if got := m.Log.(*syncLog).String(); !strings.Contains(got, "stop command did not stop the service in 3s") {
+	if got := m.Log.(*testutil.SyncBuffer).String(); !strings.Contains(got, "stop command did not stop the service in 3s") {
 		t.Fatalf("stop log lacks shared-deadline fallback: %s", got)
 	}
 	if got, err := os.ReadFile(signalFile); err != nil || !strings.Contains(string(got), "TERM") {
@@ -900,7 +900,7 @@ func TestStopCommandReapsOrphansAfterLeaderExits(t *testing.T) {
 			pid := serviceTestPID(t, m.path(s.PIDFile))
 			stopServiceTestProcess(t, pid)
 			var logFile *os.File
-			var pipeLog syncLog
+			var pipeLog testutil.SyncBuffer
 			if logMode == "pipe" {
 				m.Log = &pipeLog
 			} else {
@@ -962,11 +962,11 @@ func TestStopCommandFailureFallsBackToStopSession(t *testing.T) {
 	}
 	servicePID := serviceTestPID(t, m.path(s.PIDFile))
 	stopServiceTestProcess(t, servicePID)
-	m.Log = &syncLog{}
+	m.Log = &testutil.SyncBuffer{}
 	if err := m.stop(t.Context(), "svc"); err != nil {
-		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*syncLog).String())
+		t.Fatalf("stop error = %v, log: %s", err, m.Log.(*testutil.SyncBuffer).String())
 	}
-	got := m.Log.(*syncLog).String()
+	got := m.Log.(*testutil.SyncBuffer).String()
 	if !strings.Contains(got, "stop command did not succeed") {
 		t.Fatalf("stop log lacks command failure: %s", got)
 	}
@@ -1200,7 +1200,7 @@ func TestStartWithProcReportsExitedService(t *testing.T) {
 	dir := t.TempDir()
 	s := &config.Service{Run: config.Command{Argv: []string{"sh", "-c", "exit 42"}}, Log: "service.log", PIDFile: "service.pid", StartTimeout: time.Second}
 	cfg := &config.Config{Services: map[string]*config.Service{"svc": s}}
-	log := &syncLog{}
+	log := &testutil.SyncBuffer{}
 	m := New(dir, cfg, nil, log)
 	if err := m.start(t.Context(), "svc", true); err == nil || !strings.Contains(err.Error(), "exited at start") {
 		t.Fatalf("start error = %v, want exited-at-start error", err)
@@ -1312,7 +1312,7 @@ func TestWaitStartedContinuesPastReportIntervalUntilReady(t *testing.T) {
 	if err := reservation.Close(); err != nil {
 		t.Fatal(err)
 	}
-	log := &syncLog{}
+	log := &testutil.SyncBuffer{}
 	m := &Manager{Log: log}
 	s := &config.Service{StartTimeout: 20 * time.Millisecond}
 	ready := make(chan net.Listener, 1)
@@ -1357,13 +1357,13 @@ func TestOldPIDWithoutStartWarnsForRemainingSessionMembers(t *testing.T) {
 	if err := os.WriteFile(m.path("service.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m.Log = &syncLog{}
+	m.Log = &testutil.SyncBuffer{}
 	err := m.stop(t.Context(), "svc")
 	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(worker)) {
 		t.Fatalf("stop error = %v, want remaining worker PID %d", err, worker)
 	}
-	if !strings.Contains(m.Log.(*syncLog).String(), "remaining session processes were not stopped") {
-		t.Fatalf("stop log lacks warning for old PID file: %s", m.Log.(*syncLog).String())
+	if !strings.Contains(m.Log.(*testutil.SyncBuffer).String(), "remaining session processes were not stopped") {
+		t.Fatalf("stop log lacks warning for old PID file: %s", m.Log.(*testutil.SyncBuffer).String())
 	}
 	if _, err := os.Stat(m.path("service.pid")); err != nil {
 		t.Fatalf("stop removed PID file for live session member: %v", err)
@@ -1426,25 +1426,6 @@ func TestWritePIDPublishesStartBeforePID(t *testing.T) {
 	if err != nil || string(data) != "123 456\n" {
 		t.Fatalf("start record = %q, %v; want PID and start time", data, err)
 	}
-}
-
-// syncLog is a test log that the exit report of a started service may write
-// while the test reads it.
-type syncLog struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (l *syncLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *syncLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
 }
 
 // The kernel shows a process whose main thread has ended as a zombie while its

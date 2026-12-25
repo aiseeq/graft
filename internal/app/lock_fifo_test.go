@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestWithLockTakesTicketsInOrder(t *testing.T) {
@@ -114,7 +115,7 @@ func TestWithLockFIFOStillWaitingNamesQueueAndHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Leave()
-	var output safeAppBuffer
+	var output testutil.SyncBuffer
 	cfg := &config.Config{Lock: config.Lock{Timeout: 20 * time.Millisecond}}
 	bDone := make(chan error, 1)
 	go func() {
@@ -265,22 +266,4 @@ func waitForAppTickets(t *testing.T, path string, want int) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("did not observe %d tickets for %s", want, path)
-}
-
-type safeAppBuffer struct {
-	mu   sync.Mutex
-	data []byte
-}
-
-func (b *safeAppBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.data = append(b.data, p...)
-	return len(p), nil
-}
-
-func (b *safeAppBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return string(b.data)
 }

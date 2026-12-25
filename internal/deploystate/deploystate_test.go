@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // TestOthersBefore: outside a deploy an install waits for every deployment;
@@ -303,7 +305,7 @@ func TestInstallWaitsForADeploymentOnceConfirmed(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	var output safeBuffer
+	var output testutil.SyncBuffer
 	result := make(chan error, 1)
 	go func() {
 		replacing, err := WaitForOthers(context.Background(), time.Minute, &output, "/bin/tool", nil)
@@ -383,7 +385,7 @@ func TestConfirmationEndingDuringTheInstallScan(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { afterReplacementMark = func() {} })
-	var output safeBuffer
+	var output testutil.SyncBuffer
 	steps := make(chan string, 2)
 	go func() {
 		if err := <-done; err != nil {
@@ -568,7 +570,7 @@ func TestInstallWaitsForAParentWhileItsChildrenAsk(t *testing.T) {
 	}
 	asking.Wait()
 	firstStep := readBinaries(t, bin)
-	var output safeBuffer
+	var output testutil.SyncBuffer
 	result := make(chan error, 1)
 	go func() {
 		replacing, err := WaitForOthers(context.Background(), time.Minute, &output, "/bin/tool", nil)
@@ -641,21 +643,4 @@ func TestFailedConfirmationLeavesNoMark(t *testing.T) {
 	if marks, err := confirmations(dir); err != nil || len(marks) != 0 {
 		t.Errorf("confirmations after the refusal = %+v, %v; want none", marks, err)
 	}
-}
-
-type safeBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *safeBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *safeBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }

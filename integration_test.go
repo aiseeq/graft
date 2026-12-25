@@ -704,12 +704,12 @@ func (f *fixture) exec(dir, stdin, name string, args ...string) (string, int) {
 
 // start runs graft in dir in the background; its output gathers in the
 // buffer while it runs.
-func (f *fixture) start(dir string, args ...string) (*exec.Cmd, *syncBuffer) {
+func (f *fixture) start(dir string, args ...string) (*exec.Cmd, *testutil.SyncBuffer) {
 	f.t.Helper()
 	cmd := exec.Command(graftBin, args...)
 	cmd.Dir = dir
 	cmd.Env = append(slices.Clone(testEnv), f.env...)
-	out := &syncBuffer{}
+	out := &testutil.SyncBuffer{}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		f.t.Fatal(err)
@@ -727,7 +727,7 @@ const graftOutputTailLimit = 32 << 10
 // runningGraft is a graft a test started in the background.
 type runningGraft struct {
 	args []string
-	out  *syncBuffer
+	out  *testutil.SyncBuffer
 	cmd  *exec.Cmd
 	done chan error
 }

@@ -17,13 +17,15 @@ import (
 
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/gofrs/flock"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestAcquireWaitsForHolder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "graft.lock")
 	release := externalLockHolder(t, path, Exclusive, "first")
 
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	done := make(chan error, 1)
 	go func() {
 		second, err := Acquire(context.Background(), path, 100*time.Millisecond, "second", &log)
@@ -173,7 +175,7 @@ func TestWaiterReleaseFailureDoesNotLeakLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	go func() {
 		lk, err := AcquireMode(t.Context(), path, Exclusive, time.Second, "waiter", &log)
 		if lk != nil {
@@ -244,7 +246,7 @@ func TestUnreadableForeignWaiterDoesNotBlockWaiting(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	_, err := AcquireMode(ctx, path, Exclusive, time.Second, "waiter", &log)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("waiting error = %v, want context deadline", err)
@@ -264,7 +266,7 @@ func TestWaiterAncestryWarningIsEmittedOnce(t *testing.T) {
 	if err := holder.Lock(); err != nil {
 		t.Fatal(err)
 	}
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	done := make(chan error, 1)
 	go func() {
 		lk, err := Acquire(t.Context(), path, time.Second, "waiter", &log)
@@ -395,7 +397,7 @@ func TestWaiterReleaseFailureStillReturnsLock(t *testing.T) {
 		<-continueRelease
 	}
 	t.Cleanup(func() { beforeWaiterRelease = oldBeforeRelease })
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	type result struct {
 		lk  *Lock
 		err error
@@ -498,7 +500,7 @@ func TestAcquireModeReportsSameProcessHolderByName(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	waiter := make(chan error, 1)
 	go func() {
 		_, err := AcquireMode(ctx, path, Exclusive, 25*time.Millisecond, "waiting goroutine", &log)
@@ -889,7 +891,7 @@ func TestAcquireFIFO(t *testing.T) {
 	go func() { firstDone <- cmd.Wait() }()
 	waitForTickets(t, path, 1)
 	results := make(chan fifoResult, 1)
-	var secondLog safeBuffer
+	var secondLog testutil.SyncBuffer
 	go func() {
 		lk, err := AcquireFIFO(context.Background(), path, 5*time.Second, "late", &secondLog)
 		results <- fifoResult{lk, err}
@@ -939,7 +941,7 @@ func TestAcquireFIFOWaitReportsTicketAheadAtShortIntervals(t *testing.T) {
 	defer first.Leave()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	done := make(chan error, 1)
 	go func() {
 		_, err := AcquireFIFO(ctx, path, 20*time.Millisecond, "later ticket", &log)
@@ -981,7 +983,7 @@ func TestFIFOReportsSameProcessHolderByName(t *testing.T) {
 	defer ticket.Leave()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Millisecond)
 	defer cancel()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	_, _, err = ticket.Acquire(ctx, 25*time.Millisecond, &log, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("same-process FIFO wait error = %v", err)
@@ -1195,7 +1197,7 @@ func TestAcquireFIFODropsDeadTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	results := make(chan fifoResult, 1)
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	go func() {
 		lk, err := AcquireFIFO(context.Background(), path, 5*time.Second, "live", &log)
 		results <- fifoResult{lock: lk, err: err}
@@ -1246,24 +1248,6 @@ func waitForTickets(t *testing.T, path string, want int) {
 type fifoResult struct {
 	lock *Lock
 	err  error
-}
-
-type safeBuffer struct {
-	mu   sync.Mutex
-	data []byte
-}
-
-func (b *safeBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.data = append(b.data, p...)
-	return len(p), nil
-}
-
-func (b *safeBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return string(b.data)
 }
 
 func receiveLock(t *testing.T, results <-chan fifoResult) fifoResult {
@@ -1333,7 +1317,7 @@ func TestAcquireWaitsPastMessageIntervalAndReportsHolder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.lock")
 	releaseHolder := externalLockHolder(t, path, Exclusive, "holder command")
 	defer releaseHolder()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	done := make(chan error, 1)
 	go func() {
 		lk, err := Acquire(context.Background(), path, 200*time.Millisecond, "waiter", &log)
@@ -1388,7 +1372,7 @@ func TestAcquireWaitHonorsContextCancellation(t *testing.T) {
 	defer releaseHolder()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	done := make(chan error, 1)
 	go func() {
 		_, err := Acquire(ctx, path, time.Second, "waiter", &log)
@@ -1440,7 +1424,7 @@ func TestAcquireRefusesAncestorHolder(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("same-process holder did not acquire lock")
 	}
-	var waitLog safeBuffer
+	var waitLog testutil.SyncBuffer
 	result := make(chan error, 1)
 	go func() {
 		lk, err := Acquire(context.Background(), path, 25*time.Millisecond, "parallel task", &waitLog)
@@ -1695,7 +1679,7 @@ func TestTicketAcquireWaitsForAncestorThatHoldsBriefly(t *testing.T) {
 			}
 			cmd := exec.Command(exe, "-test.run=^TestTicketAcquireWaitsForAncestorThatHoldsBriefly$")
 			cmd.Env = append(os.Environ(), "GRAFT_TEST_BRIEF_ANCESTOR_LOCK="+path)
-			var out safeBuffer
+			var out testutil.SyncBuffer
 			cmd.Stdout, cmd.Stderr = &out, &out
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -1749,7 +1733,7 @@ func TestTicketAcquireRechecksAncestorHolder(t *testing.T) {
 	}
 	cmd := exec.Command(exe, "-test.run=^TestTicketAcquireRechecksAncestorHolder$")
 	cmd.Env = append(os.Environ(), "GRAFT_TEST_LATE_FIFO_ANCESTOR_PATH="+path)
-	var output safeBuffer
+	var output testutil.SyncBuffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -1861,7 +1845,7 @@ func TestAcquireRechecksAncestorHolder(t *testing.T) {
 	cmd := exec.Command(exe, "-test.run=^TestAcquireRechecksAncestorHolder$")
 	cmd.Env = append(os.Environ(), "GRAFT_TEST_LATE_ANCESTOR_LOCK="+path)
 	done := make(chan error, 1)
-	var output safeBuffer
+	var output testutil.SyncBuffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -1928,7 +1912,7 @@ func TestHeldByAncestorIncludesPID1(t *testing.T) {
 
 func TestAncestorStatReadErrorWaitsAndWarnsOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unreadable-ancestor.lock")
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	warn := warnAncestryOnce(&log)
 	lookup := func(path string) (ancestorIdentity, bool, error) {
 		holder, err := ancestorHolderWithWarning(path, os.Getpid(), func(pid int) (uint64, int, error) {
@@ -1954,7 +1938,7 @@ func TestAcquireRecordsHolderWhenProcSelfIsUnreadable(t *testing.T) {
 		holderProcessInfo, holderPIDNamespace = oldProcessInfo, oldPIDNamespace
 	})
 	path := filepath.Join(t.TempDir(), "unreadable-self.lock")
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	lk, err := Acquire(context.Background(), path, time.Second, "unreadable self", &log)
 	if err != nil {
 		t.Fatalf("acquire with unreadable /proc/self: %v", err)
@@ -1986,7 +1970,7 @@ func TestQueueGuardReportsWhoHoldsAndHowLong(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Millisecond)
 	defer cancel()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	_, err = JoinFIFOWithTimeout(ctx, path, "queue joiner", false, 25*time.Millisecond, &log)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("queue guard wait error = %v", err)
@@ -2007,7 +1991,7 @@ func TestQueueGuardReportsWhoHoldsAndHowLong(t *testing.T) {
 
 func TestTicketHeadUsesTicketQueueGuardReporter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "head-reporter.lock")
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	ticket, err := JoinFIFOWithTimeout(context.Background(), path, "head caller", false, 20*time.Millisecond, &log)
 	if err != nil {
 		t.Fatal(err)
@@ -2164,7 +2148,7 @@ func TestQueueGuardBriefContentionIsSilent(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		_ = other.Unlock()
 	}()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	g, err := queueGuardWithReport(t.Context(), path, queueWaitReporter{interval: time.Minute, log: &log})
 	if err != nil {
 		t.Fatal(err)

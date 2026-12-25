@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestTicketQueueStateSurvivesRepeatedAcquireAndUpdatesOnlyOnChange(t *testing.T) {
@@ -411,7 +413,7 @@ func TestTicketAcquireWaitsPastMessageInterval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Leave()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	type result struct {
 		lk  *Lock
 		err error
@@ -513,7 +515,7 @@ func TestTicketNamesItsHolderPidAndQueueTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = next.Leave() }()
-	var log safeBuffer
+	var log testutil.SyncBuffer
 	waitCtx, cancel := context.WithCancel(ctx)
 	type result struct {
 		wait FIFOWait

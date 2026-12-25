@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // queueLines are the lines of log about who stands ahead in the queue.
@@ -46,7 +48,7 @@ func TestQueueIsSaidOnceWhileItMoves(t *testing.T) {
 				for i := range 5 {
 					ahead = append(ahead, joinTestQueue(t, path, fmt.Sprintf("other %d", i), false))
 				}
-				log := &safeBuffer{}
+				log := &testutil.SyncBuffer{}
 				results := make(chan fifoResult, 1)
 				go func() {
 					lk, err := acquire(t.Context(), path, log)
@@ -92,7 +94,7 @@ func TestQueueIsSaidOnceAcrossTheWaitsOfATicket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.lock")
 	synctest.Test(t, func(t *testing.T) {
 		ticket := joinTestQueue(t, path, "waiter", false)
-		log := &safeBuffer{}
+		log := &testutil.SyncBuffer{}
 		lk, _, err := ticket.Acquire(t.Context(), time.Hour, log, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -130,13 +132,13 @@ func TestQueueIsSaidOnceAcrossTheWaitsOfATicket(t *testing.T) {
 
 // heldLog is a log whose reader comes when open is closed.
 type heldLog struct {
-	safeBuffer
+	testutil.SyncBuffer
 	open chan struct{}
 }
 
 func (l *heldLog) Write(p []byte) (int, error) {
 	<-l.open
-	return l.safeBuffer.Write(p)
+	return l.SyncBuffer.Write(p)
 }
 
 // TestQueueIsSaidOnceByAWaiterThatGaveItsTurnAway: a waiter back in the queue

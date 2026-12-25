@@ -15,6 +15,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,7 +27,7 @@ func TestRushEntryPassesQuietWithoutRush(t *testing.T) {
 	var run RushRun
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	if spans, err := run.Wait(ctx, dir, "commit", log, nil); err != nil || len(spans) != 0 {
 		t.Fatalf("quiet alone delayed the commit entry: waits %v, error %v, log %q", spans, err, log)
 	}
@@ -49,7 +50,7 @@ func TestRushForeignEntryDoesNotWait(t *testing.T) {
 	var run RushRun
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	if spans, err := run.Wait(ctx, dir, "commit", log, nil); err != nil || len(spans) != 0 || log.String() != "" {
 		t.Fatalf("rush of projectA delayed projectB's entry: waits %v, error %v, log %q", spans, err, log)
 	}
@@ -78,7 +79,7 @@ func TestRushHoldLineOncePerMinute(t *testing.T) {
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
 	dir := r.dir
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	realRead := readRush
@@ -158,7 +159,7 @@ func TestRushQuietThenClosedTicket(t *testing.T) {
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
 	dir := r.dir
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -240,7 +241,7 @@ func assertLiveRushMarker(t *testing.T) {
 	}
 }
 
-func awaitRushLog(t *testing.T, log *testWriter, want string) {
+func awaitRushLog(t *testing.T, log *testutil.SyncBuffer, want string) {
 	t.Helper()
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if strings.Contains(log.String(), want) {
@@ -275,7 +276,7 @@ func TestRushOffStillWaitsForQuiet(t *testing.T) {
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
 	dir := r.dir
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	type outcome struct {
@@ -338,7 +339,7 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	log := &testWriter{}
+	log := &testutil.SyncBuffer{}
 	polls := make(chan chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
 	realRead := readRush

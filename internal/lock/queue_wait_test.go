@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // setQueueLook sets how often a waiter behind the head reads the whole queue.
@@ -40,7 +42,7 @@ func acquireInBackground(ctx context.Context, ticket *Ticket, log io.Writer) cha
 	return results
 }
 
-func waitForLog(t *testing.T, log *safeBuffer, want string) {
+func waitForLog(t *testing.T, log *testutil.SyncBuffer, want string) {
 	t.Helper()
 	for range 500 {
 		if strings.Contains(log.String(), want) {
@@ -61,7 +63,7 @@ func TestQueuedWaiterLeavesTheQueueAlone(t *testing.T) {
 	joinTestQueue(t, path, "first", false)
 	second := joinTestQueue(t, path, "second", false)
 	ctx, cancel := context.WithCancel(t.Context())
-	log := &safeBuffer{}
+	log := &testutil.SyncBuffer{}
 	results := acquireInBackground(ctx, second, log)
 	waitForLog(t, log, "behind first")
 	before := dirChanged(t, path)
@@ -95,7 +97,7 @@ func TestQueuedWaiterGoesOnWhenTheTicketAheadGoes(t *testing.T) {
 			setQueueLook(t, time.Hour)
 			path := filepath.Join(t.TempDir(), "load.lock")
 			first := joinTestQueue(t, path, "first", false)
-			log := &safeBuffer{}
+			log := &testutil.SyncBuffer{}
 			results := acquireInBackground(t.Context(), joinTestQueue(t, path, "second", false), log)
 			waitForLog(t, log, "behind first")
 			if err := gone(first); err != nil {
@@ -118,7 +120,7 @@ func TestQueuedWaiterStaysBehindAPriorityTicket(t *testing.T) {
 	setQueueLook(t, time.Hour)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	first := joinTestQueue(t, path, "first", false)
-	log := &safeBuffer{}
+	log := &testutil.SyncBuffer{}
 	results := acquireInBackground(t.Context(), joinTestQueue(t, path, "second", false), log)
 	waitForLog(t, log, "behind first")
 	priority := joinTestQueue(t, path, "priority", true)
@@ -150,7 +152,7 @@ func TestQueuedWaiterLooksAtTheQueueAgain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	joinTestQueue(t, path, "first", false)
 	second := joinTestQueue(t, path, "second", false)
-	log := &safeBuffer{}
+	log := &testutil.SyncBuffer{}
 	results := acquireInBackground(t.Context(), second, log)
 	waitForLog(t, log, "behind first")
 	if err := second.Leave(); err != nil {
@@ -170,7 +172,7 @@ func TestQueueHeadRetriesABusyLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := &safeBuffer{}
+	log := &testutil.SyncBuffer{}
 	results := acquireInBackground(t.Context(), joinTestQueue(t, path, "first", false), log)
 	waitForLog(t, log, "waiting for the write lock")
 	if err := held.Release(); err != nil {
@@ -218,7 +220,7 @@ func TestTicketAcquireReportsGuardWaitsOfTheFirstPollOnly(t *testing.T) {
 	}
 	defer ticket.Leave()
 	waits = nil // the join may have waited too
-	var out safeBuffer
+	var out testutil.SyncBuffer
 	said := func(text string, n int) {
 		t.Helper()
 		for deadline := time.Now().Add(10 * time.Second); strings.Count(out.String(), text) < n; time.Sleep(time.Millisecond) {

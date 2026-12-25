@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestGateCommitUsesRunnerSnapshot(t *testing.T) {
@@ -864,31 +864,14 @@ func TestGatePassAppGateCacheMechanismErrorsRunGate(t *testing.T) {
 	})
 }
 
-type gatePassTestBuffer struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (b *gatePassTestBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Write(p)
-}
-
-func (b *gatePassTestBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.String()
-}
-
 type gatePassTestApp struct {
 	*App
-	stdout *gatePassTestBuffer
-	stderr *gatePassTestBuffer
+	stdout *testutil.SyncBuffer
+	stderr *testutil.SyncBuffer
 }
 
 func newGatePassAppForRoot(root string) *gatePassTestApp {
-	stdout, stderr := &gatePassTestBuffer{}, &gatePassTestBuffer{}
+	stdout, stderr := &testutil.SyncBuffer{}, &testutil.SyncBuffer{}
 	rush := &loadgate.RushRun{}
 	rush.Start()
 	return &gatePassTestApp{App: &App{Dir: root, ToolVersion: "1.0.0", Stdout: stdout, Stderr: stderr, Rush: rush}, stdout: stdout, stderr: stderr}
