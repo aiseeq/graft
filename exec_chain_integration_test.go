@@ -42,7 +42,9 @@ func TestExecPassesAWrapperOnPath(t *testing.T) {
 			} else {
 				system = filepath.Dir(real) + string(os.PathListSeparator) + system
 			}
-			f.env = append(f.env, "PATH="+filepath.Dir(wrapped)+string(os.PathListSeparator)+system, "REAL="+system)
+			// No GOROOT: a graft that runs these tests gives them one, and with
+			// it go is asked for GOFLAGS alone.
+			f.env = append(f.env, "PATH="+filepath.Dir(wrapped)+string(os.PathListSeparator)+system, "REAL="+system, "GOROOT=")
 			argv := []string{"exec", "--heavy"}
 			if tc.local {
 				argv = append(argv, "--local")
