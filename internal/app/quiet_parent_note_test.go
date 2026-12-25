@@ -21,8 +21,6 @@ type quietParentFixture struct {
 	issueGets     map[string]int
 	comments      map[string]int
 	transitions   map[string]int
-	fixUpdates    map[string]int
-	versionReads  int
 	failParentGet int
 	failChangelog bool
 	commentFail   string
@@ -34,7 +32,7 @@ func newQuietParentFixture(t *testing.T) *quietParentFixture {
 	f := &quietParentFixture{
 		parents:      map[string]string{"PROJ-123": "PROJ-200", "PROJ-124": "PROJ-200", "PROJ-125": "projectA-300"},
 		parentLabels: map[string][]string{}, doneIssues: map[string]bool{}, assigneeIDs: map[string]string{}, issueGets: map[string]int{}, comments: map[string]int{},
-		transitions: map[string]int{}, fixUpdates: map[string]int{},
+		transitions: map[string]int{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -50,11 +48,6 @@ func newQuietParentFixture(t *testing.T) *quietParentFixture {
 			key := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/api/3/issue/"), "/transitions")
 			f.transitions[key]++
 			w.WriteHeader(http.StatusNoContent)
-		case strings.HasSuffix(r.URL.Path, "/versions") && strings.Contains(r.URL.Path, "/project/"):
-			f.versionReads++
-			fmt.Fprint(w, `[{"id":"v1","name":"Release 2"}]`)
-		case strings.HasPrefix(r.URL.Path, "/rest/api/3/version/"):
-			fmt.Fprint(w, `{"id":"v1","approvers":[]}`)
 		case strings.HasSuffix(r.URL.Path, "/worklog"):
 			serveLoggedWork(w, r)
 		case strings.Contains(r.URL.Path, "/changelog"):
@@ -63,10 +56,6 @@ func newQuietParentFixture(t *testing.T) *quietParentFixture {
 				return
 			}
 			fmt.Fprint(w, `{"startAt":0,"total":0,"isLast":true,"values":[]}`)
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/rest/api/3/issue/"):
-			key := strings.TrimPrefix(r.URL.Path, "/rest/api/3/issue/")
-			f.fixUpdates[key]++
-			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/api/3/issue/"):
 			key := strings.TrimPrefix(r.URL.Path, "/rest/api/3/issue/")
 			key = strings.Split(key, "?")[0]
@@ -105,27 +94,24 @@ func newQuietParentFixture(t *testing.T) *quietParentFixture {
 	return f
 }
 
-func quietParentItems(t *testing.T, f *quietParentFixture, projectKeys, skipKeys []string, fixVersion bool) (*noteItems, *bytes.Buffer) {
+func quietParentItems(t *testing.T, f *quietParentFixture, projectKeys, skipKeys []string) (*noteItems, *bytes.Buffer) {
 	t.Helper()
 	notes := &config.JiraNotes{ProjectKeys: projectKeys, SkipKeys: skipKeys, Quiet: &config.QuietNotes{Subtasks: true, Labels: []string{"internal"}}}
 	cfg := &config.Config{ReleaseNotes: &config.ReleaseNotes{Jira: notes}}
 	targetNotes := &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Done"}}}
-	if fixVersion {
-		targetNotes.FixVersion = &config.FixVersion{Prefix: "Release"}
-	}
 	run := &deployRun{cfg: cfg, target: &config.DeployTarget{ReleaseNotes: targetNotes}}
 	var output bytes.Buffer
 	app := &App{Stdout: &output, Stderr: &output}
 	client := jira.New(jira.Credentials{BaseURL: f.server.URL})
 	mover := &noteMover{app: app, client: client, conf: targetNotes, me: "owner", glint: &glintCheck{}}
 	sub := idleTarget(t, &subtaskRun{mover: mover, notes: notes, reached: map[string]string{}})
-	items := &noteItems{app: app, run: run, client: client, me: "owner", text: "synthetic release note", fix: &fixVersionRun{app: app, conf: targetNotes.FixVersion, client: client}, mover: mover, sub: sub}
+	items := &noteItems{app: app, run: run, client: client, me: "owner", text: "synthetic release note", mover: mover, sub: sub}
 	return items, &output
 }
 
 func TestQuietSubtasksPostOneParentNote(t *testing.T) {
 	f := newQuietParentFixture(t)
-	items, _ := quietParentItems(t, f, []string{"PROJ", "projectA"}, nil, false)
+	items, _ := quietParentItems(t, f, []string{"PROJ", "projectA"}, nil)
 	for _, key := range []string{"PROJ-123", "PROJ-124", "PROJ-125"} {
 		items.post(t.Context(), key)
 	}
@@ -140,14 +126,14 @@ func TestQuietSubtasksPostOneParentNote(t *testing.T) {
 	if f.issueGets["PROJ-200"] != 1 {
 		t.Errorf("parent Jira reads = %d, want one despite sibling subtasks", f.issueGets["PROJ-200"])
 	}
-	if f.transitions["PROJ-200"] != 0 || f.fixUpdates["PROJ-200"] != 0 {
-		t.Errorf("uncommitted parent was modified: transitions=%v fix updates=%v", f.transitions, f.fixUpdates)
+	if f.transitions["PROJ-200"] != 0 {
+		t.Errorf("uncommitted parent was moved: transitions=%v", f.transitions)
 	}
 }
 
 func TestQuietSubtaskAndCommittedParentShareOneComment(t *testing.T) {
 	f := newQuietParentFixture(t)
-	items, _ := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items, _ := quietParentItems(t, f, []string{"PROJ"}, nil)
 	for _, key := range []string{"PROJ-123", "PROJ-200"} {
 		items.post(t.Context(), key)
 	}
@@ -159,7 +145,7 @@ func TestQuietSubtaskAndCommittedParentShareOneComment(t *testing.T) {
 func TestQuietSubtaskParentIssueFailureDoesNotSuppressCommittedParent(t *testing.T) {
 	f := newQuietParentFixture(t)
 	f.failParentGet = 1
-	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	items.post(t.Context(), "PROJ-123")
 	items.post(t.Context(), "PROJ-200")
 	if f.issueGets["PROJ-200"] != 2 || f.comments["PROJ-200"] != 1 {
@@ -176,7 +162,7 @@ func TestQuietSubtaskParentIssueFailureDoesNotSuppressCommittedParent(t *testing
 func TestQuietSubtaskParentCommentFailureIsWarnedAndUnsure(t *testing.T) {
 	f := newQuietParentFixture(t)
 	f.commentFail = "PROJ-200"
-	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	items.post(t.Context(), "PROJ-123")
 	if !slices.Contains(items.unsure, "PROJ-200") {
 		t.Fatalf("unsure keys = %v, want PROJ-200", items.unsure)
@@ -202,7 +188,7 @@ func TestQuietSubtaskParentHonorsProjectSkipAndQuiet(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newQuietParentFixture(t)
 			f.parentLabels["PROJ-200"] = tc.labels
-			items, output := quietParentItems(t, f, tc.projects, tc.skip, false)
+			items, output := quietParentItems(t, f, tc.projects, tc.skip)
 			childKey, parentKey := "PROJ-123", "PROJ-200"
 			if tc.name == "outside project keys" {
 				childKey, parentKey = "PROJ-125", "projectA-300"
@@ -254,7 +240,7 @@ func TestQuietParentDecisionPrintedOnceInEitherCommitOrder(t *testing.T) {
 			} else {
 				f.parentLabels["PROJ-200"] = []string{"internal"}
 			}
-			items, output := quietParentItems(t, f, []string{"PROJ"}, skipKeys, false)
+			items, output := quietParentItems(t, f, []string{"PROJ"}, skipKeys)
 			keys := []string{"PROJ-123", "PROJ-200"}
 			if tc.parentFirst {
 				keys[0], keys[1] = keys[1], keys[0]
@@ -269,27 +255,15 @@ func TestQuietParentDecisionPrintedOnceInEitherCommitOrder(t *testing.T) {
 	}
 }
 
-func TestQuietSubtaskParentDoesNotGetFixVersion(t *testing.T) {
-	f := newQuietParentFixture(t)
-	items, _ := quietParentItems(t, f, []string{"PROJ"}, nil, true)
-	items.post(t.Context(), "PROJ-123")
-	if f.fixUpdates["PROJ-200"] != 0 {
-		t.Fatalf("parent fix version updates = %v", f.fixUpdates)
-	}
-	if f.fixUpdates["PROJ-123"] != 1 {
-		t.Fatalf("subtask fix version updates = %v; output=%q version reads=%d", f.fixUpdates, f.server.URL, f.versionReads)
-	}
-}
-
-func TestDoneIssueNoteableFailureDoesNotFailFixVersion(t *testing.T) {
+func TestDoneIssueNoteableFailureIsWarnedAndUnsure(t *testing.T) {
 	f := newQuietParentFixture(t)
 	f.doneIssues["PROJ-123"] = true
 	f.assigneeIDs["PROJ-123"] = "someone-else"
 	f.failChangelog = true
-	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, true)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	items.post(t.Context(), "PROJ-123")
-	if slices.Contains(items.fix.unset, "PROJ-123") {
-		t.Fatalf("Done issue was marked fix-version unset: %v", items.fix.unset)
+	if !slices.Contains(items.unsure, "PROJ-123") {
+		t.Fatalf("unsure keys = %v, want PROJ-123", items.unsure)
 	}
 	if !strings.Contains(output.String(), "synthetic changelog failure") {
 		t.Fatalf("missing noteable warning: %q", output.String())
@@ -298,7 +272,7 @@ func TestDoneIssueNoteableFailureDoesNotFailFixVersion(t *testing.T) {
 
 func TestQuietSubtaskDormantParentStillGetsReleaseNote(t *testing.T) {
 	f := newQuietParentFixture(t)
-	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	approved := &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-200", Reason: "disabled parent", OutsideVersion: "2.0"}}}
 	items.run.target.ApprovedRelease = approved
 	items.post(t.Context(), "PROJ-123")
@@ -310,7 +284,7 @@ func TestQuietSubtaskDormantParentStillGetsReleaseNote(t *testing.T) {
 
 func TestDeployCheckNamesParentNoteFromQuietSubtask(t *testing.T) {
 	f := newQuietParentFixture(t)
-	runItems, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	runItems, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	m := runItems.mover
 	m.readOnly = true
 	m.previewed = map[string]bool{}
@@ -323,7 +297,7 @@ func TestDeployCheckNamesParentNoteFromQuietSubtask(t *testing.T) {
 
 func TestDeployCheckPreviewsDormantSubtaskTransition(t *testing.T) {
 	f := newQuietParentFixture(t)
-	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	items.run.target.ApprovedRelease = &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-200", Reason: "disabled parent"}}}
 	items.mover.conf.Subtasks = true
 	items.run.cfg.ReleaseNotes.Jira.Quiet = nil
@@ -337,7 +311,7 @@ func TestDeployCheckPreviewsDormantSubtaskTransition(t *testing.T) {
 
 func TestDormantItemStillRunsFollowSetup(t *testing.T) {
 	f := newQuietParentFixture(t)
-	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	items.run.target.ApprovedRelease = &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-123", Reason: "disabled"}}}
 	items.mover.conf.Subtasks = true
 	items.run.cfg.ReleaseNotes.Jira.Quiet = nil
@@ -352,7 +326,7 @@ func TestDormantItemStillRunsFollowSetup(t *testing.T) {
 
 func TestParentNoticeKeepsADifferentDecisionOnTheSameKey(t *testing.T) {
 	f := newQuietParentFixture(t)
-	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil)
 	items.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", "PROJ-200", "label internal")
 	items.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", "PROJ-200", "label internal")
 	items.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", "PROJ-200", "label noqa")

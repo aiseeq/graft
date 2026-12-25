@@ -1022,7 +1022,7 @@ func (a *App) runDeployScript(ctx context.Context, r *deployRun, args []string) 
 
 // recordDeployment writes the deployed commit and posts release notes. The
 // release is live by now, so a failure here is reported and the rest goes on;
-// only a fix version left unset makes the deploy exit non-zero.
+// only an assignee left unset makes the deploy exit non-zero.
 func (a *App) recordDeployment(ctx context.Context, r *deployRun) error {
 	journalErr := a.recordFreezeJournal(r)
 	if r.target.DeployedSHA == nil {
@@ -1061,23 +1061,16 @@ func (a *App) recordDeployment(ctx context.Context, r *deployRun) error {
 	}
 	// The release notes and the sweep move under the target's lock of its
 	// moves, taken last.
-	var unset notesUnset
+	var unassigned []string
 	if err := a.withMoves(ctx, r, func() error {
-		unset = a.releaseNotes(ctx, r)
+		unassigned = a.releaseNotes(ctx, r)
 		a.deploySweep(ctx, r)
 		return nil
 	}); err != nil {
 		return finish(errors.Join(withheldErr, fmt.Errorf("release notes skipped: %w", err)))
 	}
-	var missing []string
-	if len(unset.fixVersion) > 0 {
-		missing = append(missing, "the fix version is not set on "+strings.Join(unset.fixVersion, ", "))
-	}
-	if len(unset.assignee) > 0 {
-		missing = append(missing, "the assignee is not set on "+strings.Join(unset.assignee, ", "))
-	}
-	if len(missing) > 0 {
-		return finish(errors.Join(withheldErr, fmt.Errorf("deployed %s to %s, but %s (see above)", gitx.Short(r.head), r.name, strings.Join(missing, "; "))))
+	if len(unassigned) > 0 {
+		return finish(errors.Join(withheldErr, fmt.Errorf("deployed %s to %s, but the assignee is not set on %s (see above)", gitx.Short(r.head), r.name, strings.Join(unassigned, ", "))))
 	}
 	return finish(withheldErr)
 }
@@ -1200,24 +1193,19 @@ func noteText(r *deployRun) (string, error) {
 	return comment, nil
 }
 
-// notesUnset lists the keys of the items a deploy could not finish.
-type notesUnset struct {
-	fixVersion, assignee []string
-}
-
 // assignFailed reports, one line per item, an item moved but not handed over.
-func (a *App) assignFailed(unset *notesUnset, key string, err error) {
-	fmt.Fprintf(a.Stderr, "graft: %s: assignee NOT SET: %v\n", key, err)
-	unset.assignee = append(unset.assignee, key)
+func (m *noteMover) assignFailed(key string, err error) {
+	fmt.Fprintf(m.app.Stderr, "graft: %s: assignee NOT SET: %v\n", key, err)
+	m.unassigned = append(m.unassigned, key)
 }
 
 func (a *App) warn(format string, args ...any) {
 	fmt.Fprintf(a.Stderr, "graft: warning: "+format+"\n", args...)
 }
 
-// releaseNotes posts the notes and returns the keys of the items whose fix
-// version or assignee, when the target asks for them, is not set.
-func (a *App) releaseNotes(ctx context.Context, r *deployRun) notesUnset {
+// releaseNotes posts the notes and returns the keys of the items whose
+// assignee, when the target asks for one, is not set.
+func (a *App) releaseNotes(ctx context.Context, r *deployRun) []string {
 	notes := r.cfg.ReleaseNotes.Jira
 	keys := a.noteKeys(ctx, r)
 	held, err := readHeld(r)
@@ -1225,36 +1213,28 @@ func (a *App) releaseNotes(ctx context.Context, r *deployRun) notesUnset {
 		a.warn("%v", err)
 	}
 	if len(keys) == 0 && len(held) == 0 {
-		return notesUnset{}
-	}
-	fix := &fixVersionRun{app: a, conf: r.target.ReleaseNotes.FixVersion, outsideKeys: outsideDormantKeys(r.cfg)}
-	// skipAll reports notes that cannot be posted at all; the fix version of
-	// every delivered item is then unknown.
-	skipAll := func(format string, err error) notesUnset {
-		a.warn(format, err)
-		for _, key := range keys {
-			fix.failed(key, fmt.Errorf("release notes skipped: %w", err))
-		}
-		return notesUnset{fixVersion: fix.unset}
+		return nil
 	}
 	client, err := jiraClient()
 	if err != nil {
-		return skipAll("release notes skipped: %v", err)
+		a.warn("release notes skipped: %v", err)
+		return nil
 	}
-	fix.client = client
 	text := ""
 	if len(keys) > 0 {
 		if text, err = noteText(r); err != nil {
-			return skipAll("release notes skipped: %v", err)
+			a.warn("release notes skipped: %v", err)
+			return nil
 		}
 	}
 	me, err := client.Myself(ctx)
 	if err != nil {
-		return skipAll("release notes skipped: whose items are whose is unknown: %v", err)
+		a.warn("release notes skipped: whose items are whose is unknown: %v", err)
+		return nil
 	}
 	mover := &noteMover{app: a, client: client, cfg: r.cfg, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: r.glint, standing: notes.SkipKeys}
 	sub := &subtaskRun{mover: mover, notes: notes, me: me, reached: map[string]string{}, run: r, deployed: r.deploying, parents: a.heldParents(r, r.deploying)}
-	items := &noteItems{app: a, run: r, client: client, me: me, text: text, fix: fix, mover: mover, sub: sub, heldParents: map[string]bool{}}
+	items := &noteItems{app: a, run: r, client: client, me: me, text: text, mover: mover, sub: sub, heldParents: map[string]bool{}}
 	for _, h := range held {
 		if h.parent {
 			items.heldParents[h.key] = true
@@ -1272,7 +1252,7 @@ func (a *App) releaseNotes(ctx context.Context, r *deployRun) notesUnset {
 	if err := writeHeld(r, append(unread, mover.held...)); err != nil {
 		a.warn("%v", err)
 	}
-	return notesUnset{fixVersion: fix.unset, assignee: mover.unset.assignee}
+	return mover.unassigned
 }
 
 // noteItems posts the release note to the delivered items and moves them on.
@@ -1282,13 +1262,11 @@ type noteItems struct {
 	client *jira.Client
 	// me is the owner of the Jira token; text, the note.
 	me, text string
-	fix      *fixVersionRun
 	mover    *noteMover
 	sub      *subtaskRun
 	// unsure are the keys this deploy could not read or post to: one held
 	// before stays held, moved when it may be.
-	unsure           []string
-	fallbackReported map[string]bool
+	unsure []string
 	// heldParents are the parents the sweep held for their handover: their
 	// move waits for the handover's retry, which judges their work again.
 	heldParents map[string]bool
@@ -1378,19 +1356,7 @@ func (a *App) descriptionReminder(run *deployRun, key string, issue jira.Issue) 
 	}
 }
 
-// notifyFallback reports once per task that Jira refused notifyUsers=false.
-func (n *noteItems) notifyFallback(key string) {
-	if n.fallbackReported == nil {
-		n.fallbackReported = map[string]bool{}
-	}
-	if n.fallbackReported[key] {
-		return
-	}
-	n.fallbackReported[key] = true
-	n.app.printf("release note for %s: Jira rejected notifyUsers=false; retried with notifications enabled", key)
-}
-
-// post gives one delivered item its note, its fix version and its move.
+// post gives one delivered item its note and its move.
 func (n *noteItems) post(ctx context.Context, key string) {
 	a := n.app
 	var learns bool
@@ -1412,15 +1378,12 @@ func (n *noteItems) post(ctx context.Context, key string) {
 	}
 	if inspection.err != nil {
 		a.warn("release note for %s not posted: %v", key, inspection.err)
-		if !learns {
-			n.fix.failed(key, inspection.err)
-		}
 		n.unsure = append(n.unsure, key)
 		return
 	}
 	issue := inspection.issue
-	// A done item only learns what shipped: its status and versions stay,
-	// and its subtasks go by their own commits.
+	// A done item only learns what shipped: its status stays, and its
+	// subtasks go by their own commits.
 	quietReason := inspection.quietReason
 	posted := quietReason == ""
 	if posted {
@@ -1439,7 +1402,6 @@ func (n *noteItems) post(ctx context.Context, key string) {
 	if learns {
 		return
 	}
-	n.fix.add(ctx, issue, quietReason != "", func() { n.notifyFallback(key) })
 	if n.heldParents[key] {
 		// Its own commit is not all its work: the retry of the held
 		// items judges it as the sweep does.
@@ -1475,7 +1437,7 @@ func (n *noteItems) comment(ctx context.Context, issue jira.Issue) bool {
 }
 
 // noteQuietParent posts at most one note per parent and deliberately does not
-// run the parent's fix-version or transition handling.
+// run the parent's transition handling.
 func (n *noteItems) noteQuietParent(ctx context.Context, key string) {
 	if n.parentSeen != nil && n.parentSeen[key] {
 		return
@@ -1534,7 +1496,8 @@ type noteMover struct {
 	// me is the owner of the Jira token, whose comment require_comment
 	// asks for; target names the deploy target.
 	me, target string
-	unset      notesUnset
+	// unassigned are the items moved but not handed over.
+	unassigned []string
 	// held are the items left where they were for want of the comment or
 	// for the glint findings.
 	held []heldItem
@@ -1562,23 +1525,6 @@ type noteMover struct {
 var errHeld = errors.New("held")
 
 var errTypeNotAllowed = errors.New("transition does not allow this issue type")
-
-func outsideDormantKeys(cfg *config.Config) map[string]bool {
-	keys := map[string]bool{}
-	if cfg == nil || cfg.Deploy == nil {
-		return keys
-	}
-	for _, target := range cfg.Deploy.Targets {
-		if target != nil && target.ApprovedRelease != nil {
-			for _, item := range target.ApprovedRelease.Dormant {
-				if item.OutsideVersion != "" {
-					keys[item.Key] = true
-				}
-			}
-		}
-	}
-	return keys
-}
 
 func quietNoteReason(q *config.QuietNotes, issue jira.Issue) string {
 	if q == nil {
@@ -1688,9 +1634,9 @@ func (m *noteMover) move(ctx context.Context, issue jira.Issue, t *config.NoteTr
 	if err := m.client.Assign(ctx, issue.Key, t.Assign); err != nil {
 		if m.namedHandover[issue.Key] {
 			fmt.Fprintf(m.app.Stderr, "graft: %s: assignee NOT SET (%v)\n", issue.Key, err)
-			m.unset.assignee = append(m.unset.assignee, issue.Key)
+			m.unassigned = append(m.unassigned, issue.Key)
 		} else {
-			m.app.assignFailed(&m.unset, issue.Key, err)
+			m.assignFailed(issue.Key, err)
 		}
 		return nil
 	}
@@ -1860,99 +1806,6 @@ func (a *App) noteable(ctx context.Context, client *jira.Client, notes *config.J
 	}
 	a.warn("release note for %s not posted, %s left alone: %s and never assigned to the owner of the Jira token", key, key, whose)
 	return false, nil
-}
-
-// fixVersionRun gives the noted items of one deploy the next version of their
-// project, reading each project's versions once.
-type fixVersionRun struct {
-	app         *App
-	conf        *config.FixVersion
-	client      *jira.Client
-	next        map[string]fixChoice
-	unset       []string
-	outsideKeys map[string]bool
-}
-
-type fixChoice struct {
-	version jira.Version
-	err     error
-}
-
-// add sets the fix version of a noted item, unless it has it already.
-func (f *fixVersionRun) add(ctx context.Context, issue jira.Issue, quiet bool, fallback func()) {
-	if f.conf == nil {
-		return
-	}
-	if f.outsideKeys[issue.Key] {
-		f.app.printf("fix version left unchanged for %s: declared dormant outside a version", issue.Key)
-		return
-	}
-	project, _, _ := strings.Cut(issue.Key, "-")
-	choice, ok := f.next[project]
-	if !ok {
-		versions, err := f.client.ProjectVersions(ctx, project)
-		if err == nil {
-			err = f.freezeApproved(ctx, versions)
-		}
-		switch {
-		case err != nil:
-		case f.conf.Template != nil:
-			choice.version, err = jira.NextDatedVersion(project, versions, f.conf.Template)
-		default:
-			choice.version, err = jira.NextVersion(project, versions, f.conf.Prefix)
-		}
-		choice.err = err
-		if f.next == nil {
-			f.next = map[string]fixChoice{}
-		}
-		f.next[project] = choice
-	}
-	if choice.err != nil {
-		f.failed(issue.Key, choice.err)
-		return
-	}
-	v := choice.version
-	if slices.ContainsFunc(issue.FixVersions, func(have jira.Version) bool { return have.ID == v.ID }) {
-		f.app.printf("%s already has fix version %s", issue.Key, v.Name)
-		return
-	}
-	retried, err := f.client.AddFixVersionNotify(ctx, issue.Key, v.ID, quiet)
-	if retried && fallback != nil {
-		fallback()
-	}
-	if err != nil {
-		f.failed(issue.Key, err)
-		return
-	}
-	f.app.printf("fix version %s added to %s", v.Name, issue.Key)
-}
-
-// freezeApproved marks the candidate versions whose approval has begun: the
-// approved set of items is theirs, and a later deploy adds nothing to it.
-func (f *fixVersionRun) freezeApproved(ctx context.Context, versions []jira.Version) error {
-	for i, v := range versions {
-		if v.Released || v.Archived || !f.conf.Matches(v.Name) {
-			continue
-		}
-		approvers, err := f.client.VersionApprovers(ctx, v.ID)
-		if err != nil {
-			return err
-		}
-		if jira.ApprovalBegun(approvers) {
-			versions[i].Frozen = true
-			f.app.printf("%s is being approved: no item joins it", v.Name)
-		}
-	}
-	return nil
-}
-
-// failed reports, one line per item, a fix version that is not set.
-func (f *fixVersionRun) failed(key string, err error) {
-	if f.conf == nil {
-		return
-	}
-	fmt.Fprintf(f.app.Stderr, "graft: %s: fix version NOT SET: %v\n", key, err)
-	f.unset = append(f.unset, key)
 }
 
 // gateFailureLine formats an approved-release refusal and any withheld marker hint.

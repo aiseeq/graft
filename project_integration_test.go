@@ -237,9 +237,7 @@ func TestUsageErrorsAreOneLine(t *testing.T) {
 func TestUsageErrorsMatchHelpSyntax(t *testing.T) {
 	f := tasksRepo(t, `services:
   web:
-    run: [true]
-    pidfile: tmp/web.pid
-    log: tmp/web.log
+    systemd_unit: web.service
     build: build
 tasks:
   build:

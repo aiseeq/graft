@@ -1,7 +1,7 @@
 // Package jira posts release notes to Jira work items: a comment on every
 // open item a deploy delivered that is or was assigned to the token's user,
-// and optionally a fix version and a move to a status. Nothing here can undo
-// a deploy; the release is already live when it runs.
+// and optionally a move to a status. Nothing here can undo a deploy; the
+// release is already live when it runs.
 package jira
 
 import (
@@ -481,13 +481,6 @@ func (c *Client) Assign(ctx context.Context, key, accountID string) error {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, want int) ([]byte, error) {
-	return c.doQuery(ctx, method, path, body, want, "")
-}
-
-func (c *Client) doQuery(ctx context.Context, method, path string, body any, want int, query string) ([]byte, error) {
-	if query != "" {
-		path += "?" + query
-	}
 	var payload []byte
 	if body != nil {
 		var err error

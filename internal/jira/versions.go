@@ -15,16 +15,11 @@ import (
 
 // Version is a release of a Jira project, a value of an item's fix versions.
 type Version struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Released bool   `json:"released"`
-	Archived bool   `json:"archived"`
-	// ReleaseDate is YYYY-MM-DD, empty when the version has none.
-	ReleaseDate string `json:"releaseDate"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Released    bool   `json:"released"`
+	Archived    bool   `json:"archived"`
 	Description string `json:"description"`
-	// Frozen is set by the caller for a version whose approval has begun:
-	// NextVersion never adds items to it.
-	Frozen bool `json:"-"`
 }
 
 // Unreleased finds the unreleased version of the name.
@@ -45,12 +40,6 @@ type Approver struct {
 
 // ApprovedStatus is the status of an approver who approved the version.
 const ApprovedStatus = "APPROVED"
-
-// ApprovalBegun tells whether anybody has approved: from then on the
-// approved set of items is the version's and nothing joins it.
-func ApprovalBegun(approvers []Approver) bool {
-	return slices.ContainsFunc(approvers, func(a Approver) bool { return a.Status == ApprovedStatus })
-}
 
 // FullyApproved tells whether the version has approvers and every one of
 // them approved.
@@ -122,110 +111,11 @@ func (c *Client) ProjectVersions(ctx context.Context, project string) ([]Version
 // AddFixVersion adds a version to an item's fix versions and leaves the
 // others it has alone. Editing the item is all the permission it takes.
 func (c *Client) AddFixVersion(ctx context.Context, key, versionID string) error {
-	_, err := c.AddFixVersionNotify(ctx, key, versionID, false)
-	return err
-}
-
-// AddFixVersionNotify sets a fix version, optionally suppressing Jira notifications.
-// It goes again without notifyUsers when Jira answers 400 or 403, and an
-// error then names both answers.
-func (c *Client) AddFixVersionNotify(ctx context.Context, key, versionID string, quiet bool) (retried bool, retErr error) {
 	body := map[string]any{"update": map[string]any{
 		"fixVersions": []any{map[string]any{"add": map[string]string{"id": versionID}}},
 	}}
-	path := "/rest/api/3/issue/" + key
-	if quiet {
-		_, err := c.doQuery(ctx, http.MethodPut, path, body, http.StatusNoContent, "notifyUsers=false")
-		if err == nil {
-			return false, nil
-		}
-		if !notifyUsersRejected(err) {
-			return false, err
-		}
-		if _, again := c.do(ctx, http.MethodPut, path, body, http.StatusNoContent); again != nil {
-			return true, fmt.Errorf("%w; with notifyUsers=false before: %v", again, err)
-		}
-		return true, nil
-	}
-	_, err := c.do(ctx, http.MethodPut, path, body, http.StatusNoContent)
-	return false, err
-}
-
-// notifyUsersRejected tells a refusal the call without notifyUsers may not
-// get: Jira answers 403 when the token may not silence notifications, and its
-// text need not name the parameter.
-func notifyUsersRejected(err error) bool {
-	var apiErr *APIError
-	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusForbidden)
-}
-
-// NextVersion picks, among the versions of a project that are neither
-// released, archived nor frozen and whose names begin with prefix, the one with the
-// nearest (earliest) release date, an overdue one included; versions
-// without a date come after the dated ones.
-// It never guesses: no such version, two sharing the nearest date, or several
-// undated ones and no dated one are errors naming the candidates.
-func NextVersion(project string, versions []Version, prefix string) (Version, error) {
-	var open, frozen, dated, undated []Version
-	for _, v := range versions {
-		if v.Released || v.Archived {
-			continue
-		}
-		open = append(open, v)
-		if !strings.HasPrefix(v.Name, prefix) {
-			continue
-		}
-		if v.Frozen {
-			frozen = append(frozen, v)
-			continue
-		}
-		if v.ReleaseDate == "" {
-			undated = append(undated, v)
-			continue
-		}
-		if _, err := time.Parse(time.DateOnly, v.ReleaseDate); err != nil {
-			return Version{}, fmt.Errorf("%s: version %q has release date %q, not YYYY-MM-DD", project, v.Name, v.ReleaseDate)
-		}
-		dated = append(dated, v)
-	}
-	if len(dated) > 0 {
-		// ISO dates sort as strings.
-		slices.SortStableFunc(dated, func(a, b Version) int { return strings.Compare(a.ReleaseDate, b.ReleaseDate) })
-		nearest := dated[:1]
-		for _, v := range dated[1:] {
-			if v.ReleaseDate == dated[0].ReleaseDate {
-				nearest = append(nearest, v)
-			}
-		}
-		if len(nearest) > 1 {
-			return Version{}, fmt.Errorf("unreleased versions of %s starting with %q share the nearest release date %s: %s; release, archive or move one of them",
-				project, prefix, dated[0].ReleaseDate, names(nearest))
-		}
-		return dated[0], nil
-	}
-	switch len(undated) {
-	case 1:
-		return undated[0], nil
-	case 0:
-		if len(frozen) > 0 {
-			return Version{}, fmt.Errorf("every unreleased version of %s starting with %q is being approved, its items are fixed: %s; add the next version", project, prefix, names(frozen))
-		}
-		if len(open) == 0 {
-			return Version{}, fmt.Errorf("no unreleased version of %s starts with %q: %s has no unreleased versions", project, prefix, project)
-		}
-		return Version{}, fmt.Errorf("no unreleased version of %s starts with %q (unreleased: %s)", project, prefix, names(open))
-	default:
-		return Version{}, fmt.Errorf("unreleased versions of %s starting with %q: %s, none has a release date; give the next one a date", project, prefix, names(undated))
-	}
-}
-
-func names(versions []Version) string {
-	out := make([]string, len(versions))
-	for i, v := range versions {
-		out[i] = v.Name
-	}
-	slices.Sort(out)
-	return strings.Join(out, ", ")
+	_, err := c.do(ctx, http.MethodPut, "/rest/api/3/issue/"+key, body, http.StatusNoContent)
+	return err
 }
 
 // DayNames reads the window's day from version names: Date for a name that
@@ -250,29 +140,23 @@ func SlipsOf(versions []Version, names DayNames) error {
 	return nil
 }
 
-// NextDatedVersion picks, among the versions that are neither released,
-// archived nor frozen and follow the template, the one of the earliest day.
+// NextDatedVersion picks, among the versions that are neither released nor
+// archived and follow the template, the one of the earliest day.
 func NextDatedVersion(project string, versions []Version, names DayNames) (Version, error) {
 	if err := SlipsOf(versions, names); err != nil {
 		return Version{}, fmt.Errorf("%s: %w", project, err)
 	}
 	var best Version
 	var bestDay time.Time
-	frozen := 0
 	for _, v := range versions {
 		day, ok := names.Date(v.Name)
 		switch {
 		case !ok || v.Released || v.Archived:
-		case v.Frozen:
-			frozen++
 		case best.ID == "" || day.Before(bestDay):
 			best, bestDay = v, day
 		}
 	}
 	if best.ID == "" {
-		if frozen > 0 {
-			return Version{}, fmt.Errorf("every unreleased window version of %s is being approved, its items are fixed; add the next one", project)
-		}
 		return Version{}, fmt.Errorf("%s has no unreleased window version; the release adds the next one, or add it by hand", project)
 	}
 	return best, nil

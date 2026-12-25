@@ -164,23 +164,16 @@ func TestDecideBump(t *testing.T) {
 }
 
 func TestCheckCommitRequest(t *testing.T) {
-	const none = "version: {mode: none}\n"
 	for _, c := range []struct {
 		name, yaml string
-		user       bool
 		req        commitRequest
 		want       string
 	}{
-		{name: "any subject by default", yaml: none, req: commitRequest{message: "bad subject"}},
-		{name: "user config", yaml: none, user: true, req: commitRequest{message: "bad subject"}, want: `the subject "bad subject" is not Conventional Commits (user config commit.conventional)`},
-		{name: "project turns it on", yaml: none + "commit: {conventional: true}\n", req: commitRequest{message: "bad subject"}, want: `the subject "bad subject" is not Conventional Commits (project .graft.yaml commit.conventional)`},
-		{name: "project turns it off", yaml: none + "commit: {conventional: false}\n", user: true, req: commitRequest{message: "bad subject"}},
-		{name: "a conventional subject", yaml: none, user: true, req: commitRequest{message: "feat: add a"}},
 		{name: "level without a version file", yaml: "version: {mode: git-tag}\n", req: commitRequest{message: "feat: x", level: version.Minor}, want: "--minor needs version.mode file; with git-tag, versions come from graft release"},
 		{name: "level with a version file", yaml: "version: {mode: file}\n", req: commitRequest{message: "feat: x", level: version.Minor}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkCommitRequest(planConfig(t, c.yaml), c.user, c.req)
+			err := checkCommitRequest(planConfig(t, c.yaml), c.req)
 			if c.want == "" {
 				if err != nil {
 					t.Error(err)

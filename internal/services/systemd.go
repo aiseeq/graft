@@ -2,7 +2,6 @@ package services
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,8 +53,20 @@ func unitState(ctx context.Context, unit string) (int, string, error) {
 	return pid, state, nil
 }
 
+// startReport is how often a service that is starting still is reported.
+var startReport = 30 * time.Second
+
+var errServiceExitedBeforeReady = errors.New("service exited before readiness")
+
+type serviceExitedBeforeReadyError struct{ message string }
+
+func (e serviceExitedBeforeReadyError) Error() string { return e.message }
+func (e serviceExitedBeforeReadyError) Unwrap() error { return errServiceExitedBeforeReady }
+
+// startUnit starts a service unless it runs; build says whether its build
+// task has yet to run.
 func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service, build bool) error {
-	pid, state, err := m.serviceState(ctx, name, s)
+	pid, state, err := unitState(ctx, s.SystemdUnit)
 	if err != nil {
 		return err
 	}
@@ -74,8 +85,7 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service,
 		return fmt.Errorf("%s: %w (see graft logs %s)", name, err, name)
 	}
 	startedAt := time.Now()
-	report := cmp.Or(s.StartTimeout, config.DefaultStartTimeout)
-	nextReport := startedAt.Add(report)
+	nextReport := startedAt.Add(startReport)
 	lastErr := fmt.Errorf("%s is not ready", s.SystemdUnit)
 	for {
 		ready, stateErr := checkUnitReadiness(ctx, name, s.SystemdUnit, addr)
@@ -91,7 +101,7 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service,
 		}
 		if !time.Now().Before(nextReport) {
 			m.logf("graft: waiting for service readiness (%s): waited %s; last check: %v\n", s.SystemdUnit, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
-			nextReport = time.Now().Add(report)
+			nextReport = time.Now().Add(startReport)
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {

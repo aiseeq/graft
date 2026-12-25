@@ -119,6 +119,55 @@ esac
 	return calls
 }
 
+// runSystemd puts systemctl and journalctl on PATH that run units as
+// processes of this machine: units gives the helper's arguments by unit. The
+// pid and the log of web.service are tmp/web.service.pid and
+// tmp/web.service.log of the work tree. Stopping a unit with a file
+// tmp/<unit>.stuck fails.
+func runSystemd(t *testing.T, f *fixture, units map[string]string) {
+	t.Helper()
+	dir, state := t.TempDir(), f.path("tmp")
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for unit, args := range units {
+		writeFile(t, filepath.Join(dir, unit), "exec '"+helperBin+"' "+args+"\n")
+	}
+	header := "#!/bin/sh\nunits='" + dir + "'\ncd '" + state + "' || exit 1\n"
+	scripts := map[string]string{
+		"systemctl": header + `for unit; do :; done
+pid=$(cat "$unit.pid" 2>/dev/null)
+alive() { [ -n "$pid" ] && read -r _ _ s _ < "/proc/$pid/stat" && [ "$s" != Z ]; } 2>/dev/null
+case "$2" in
+show)
+  if [ "$3" = --property=NeedDaemonReload ]; then echo NeedDaemonReload=no
+  elif alive; then echo "MainPID=$pid"; echo ActiveState=active
+  elif [ -n "$pid" ]; then echo MainPID=0; echo ActiveState=failed
+  else echo MainPID=0; echo ActiveState=inactive
+  fi ;;
+start)
+  setsid sh "$units/$unit" < /dev/null >> "$unit.log" 2>&1 &
+  echo $! > "$unit.pid" ;;
+stop)
+  if [ -e "$unit.stuck" ]; then echo "$unit is stuck" >&2; exit 1; fi
+  kill "$pid"
+  while alive; do sleep 0.01; done
+  rm "$unit.pid" ;;
+esac
+`,
+		"journalctl": header + `[ "$7" = -f ] && exec tail -n "$5" -f "$3.log"
+exec tail -n "$5" "$3.log"
+`,
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.env = append(f.env, "PATH="+dir+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() { f.graft("", "stop") })
+}
+
 func TestSystemdServices(t *testing.T) {
 	f := tasksRepo(t, `services:
   web:
@@ -161,7 +210,6 @@ func TestSystemdServices(t *testing.T) {
 	g := tasksRepo(t, `services:
   web:
     systemd_unit: web.service
-    start_timeout: 2s
 `, nil)
 	fakeSystemd(t, g, "failed")
 	if out, code := g.graft("", "start"); code != 1 || !strings.Contains(out, "web.service failed (see graft logs web)") {
@@ -169,11 +217,10 @@ func TestSystemdServices(t *testing.T) {
 	}
 }
 
-func TestServiceLogsFromFile(t *testing.T) {
-	f, _ := serviceRepo(t, "fail", "")
+func TestServiceLogs(t *testing.T) {
+	f, _ := serviceRepo(t, "fail")
 	f.graft("", "start")
-	out := f.mustGraft("logs", "web", "--lines", "1")
-	if strings.TrimSpace(out) != "gatehelper: failing on purpose" {
+	if out := f.mustGraft("logs", "web", "--lines", "1"); strings.TrimSpace(out) != "gatehelper: failing on purpose" {
 		t.Errorf("logs:\n%s", out)
 	}
 	if res, code := f.graft("", "logs", "nosuch"); code != 1 || !strings.Contains(res, `unknown service "nosuch"`) {
@@ -219,7 +266,7 @@ func TestArgumentsAndKeysAreCheckedBeforeDeps(t *testing.T) {
 }
 
 func TestServiceSteps(t *testing.T) {
-	f, port := serviceRepo(t, "serve", "")
+	f, port := serviceRepo(t, "serve")
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "tasks:\n", "tasks:\n  up:\n    run: [{service: start web}]\n  down:\n    run: [{service: stop}]\n", 1))
 	f.mustGraft("up")
 	if !listeningOn(port) {
@@ -232,11 +279,11 @@ func TestServiceSteps(t *testing.T) {
 }
 
 func TestServiceLogsFollow(t *testing.T) {
-	f, _ := serviceRepo(t, "serve", "")
-	f.write("tmp/web.log", "old\n")
+	f, _ := serviceRepo(t, "serve")
+	f.write("tmp/web.service.log", "old\n")
 	cmd, out := f.start(f.work, "logs", "web", "-f", "--lines", "1")
 	waitFor(t, func() bool { return strings.Contains(out.String(), "old") })
-	logFile, err := os.OpenFile(f.path("tmp/web.log"), os.O_APPEND|os.O_WRONLY, 0o644)
+	logFile, err := os.OpenFile(f.path("tmp/web.service.log"), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}

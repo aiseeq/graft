@@ -527,12 +527,6 @@ deploy:
 	} else if s := cfg.Deploy.Targets["test"].ReleaseNotes.Sweep; s == nil || !slices.Equal(s.Dropped, []string{"Won't do"}) {
 		t.Errorf("sweep dropped = %+v", s)
 	}
-	cfg, err = Parse([]byte(notes(`{transitions: [{from: [In Progress], to: Testing}], fix_version: {prefix: "Product v"}}`)))
-	if err != nil {
-		t.Errorf("fix_version: %v", err)
-	} else if fv := cfg.Deploy.Targets["test"].ReleaseNotes.FixVersion; fv == nil || fv.Prefix != "Product v" {
-		t.Errorf("fix_version = %+v", fv)
-	}
 	cfg, err = Parse([]byte(strings.Replace(base, "release_notes: {}}", "release_notes: {}, approved_release: {prefix: Product v}}", 1)))
 	if err != nil {
 		t.Errorf("approved_release: %v", err)
@@ -634,10 +628,7 @@ deploy:
 		"comment in the note":           notes("{comment: 'Deployed to {target}, how to check: see above', transitions: [{from: [In Progress], to: Testing, assign: qa, require_comment: How to CHECK}]}"),
 		"comment in the filled note":    strings.Replace(notes("{comment: '{project} on {target}', transitions: [{from: [In Progress], to: Testing, assign: qa, require_comment: Widget}]}"), "{project_keys: [PROJ]}", "{project_keys: [PROJ], project: Widget}", 1),
 		"old from":                      notes("{from: [In Progress]}"),
-		"fix_version w/o pfx":           notes("{fix_version: {}}"),
 		"subtasks w/o move":             notes("{subtasks: true}"),
-		"fix_version blank":             notes("{fix_version: {prefix: '  '}}"),
-		"fix_version name":              notes("{fix_version: {name: Product v1}}"),
 		"approved w/o sha":              strings.Replace(base, "confirm: sudo}", "confirm: sudo, approved_release: {prefix: Product v}}", 1),
 		"approved w/o prefix":           strings.Replace(base, "release_notes: {}}", "release_notes: {}, approved_release: {}}", 1),
 		"approved blank label":          strings.Replace(base, "release_notes: {}}", "release_notes: {}, approved_release: {statuses: [Ready for release], label_statuses: {' ': [Done]}}}", 1),

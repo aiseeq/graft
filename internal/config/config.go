@@ -76,7 +76,6 @@ type Config struct {
 	Hooks       Hooks          `yaml:"hooks"`
 	Lock        Lock           `yaml:"lock"`
 	Limits      ProjectLimits  `yaml:"limits"`
-	Commit      CommitPolicy   `yaml:"commit"`
 	Merge       Merge          `yaml:"merge"`
 
 	Envs   map[string]*Env `yaml:"envs"`
@@ -84,7 +83,7 @@ type Config struct {
 	// DotEnvTemplate is copied to DotEnv by graft init when DotEnv does not
 	// exist yet.
 	DotEnvTemplate string `yaml:"dotenv_template"`
-	// DotEnvSets are named lists of .env keys tasks and services share.
+	// DotEnvSets are named lists of .env keys tasks share.
 	DotEnvSets map[string][]DotEnvKey `yaml:"dotenv_sets"`
 	Flags      *Flags                 `yaml:"flags"`
 
@@ -198,11 +197,6 @@ func (l *ProjectLimits) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	return nil
-}
-
-// CommitPolicy contains commit behavior configured for a project.
-type CommitPolicy struct {
-	Conventional *bool `yaml:"conventional"`
 }
 
 // Version describes where the project version lives.

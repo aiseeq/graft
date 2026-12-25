@@ -13,15 +13,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/testutil"
-	"golang.org/x/sys/unix"
 )
 
 // helperStep is a YAML flow list that runs the helper with args.
@@ -375,12 +372,14 @@ func listeningOn(port int) bool {
 	return true
 }
 
-func serviceRepo(t *testing.T, mode string, extra string) (*fixture, int) {
+// serviceRepo makes a project whose service web runs the helper in mode as
+// the unit web.service (runSystemd).
+func serviceRepo(t *testing.T, mode string) (*fixture, int) {
 	t.Helper()
-	return serviceRepoAtPort(t, mode, extra, freePort(t))
+	return serviceRepoAtPort(t, mode, freePort(t))
 }
 
-func serviceRepoAtPort(t *testing.T, mode, extra string, port int) (*fixture, int) {
+func serviceRepoAtPort(t *testing.T, mode string, port int) (*fixture, int) {
 	t.Helper()
 	f := tasksRepo(t, "", map[string]string{".env": fmt.Sprintf("PORT=%d\nSECRET=s\n", port)})
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -390,18 +389,15 @@ services:
   web:
     desc: the web server
     build: build
-    run: `+helperStep(mode, "127.0.0.1:${PORT}")+`
-    dotenv: [PORT]
+    systemd_unit: web.service
     addr: ':${PORT}'
-    pidfile: tmp/web.pid
-    log: tmp/web.log
-`+extra)
-	t.Cleanup(func() { f.graft("", "stop") })
+`)
+	runSystemd(t, f, map[string]string{"web.service": mode + " 127.0.0.1:" + strconv.Itoa(port)})
 	return f, port
 }
 
 func TestServiceStartStopRestart(t *testing.T) {
-	f, port := serviceRepo(t, "serve", "")
+	f, port := serviceRepo(t, "serve")
 	out := f.mustGraft("start")
 	if !strings.Contains(out, "started web") || !listeningOn(port) {
 		t.Fatalf("start:\n%s", out)
@@ -409,8 +405,8 @@ func TestServiceStartStopRestart(t *testing.T) {
 	if f.read("built.txt") != "built\n" {
 		t.Error("build task did not run")
 	}
-	pid := strings.TrimSpace(f.read("tmp/web.pid"))
-	if out := f.mustGraft("start", "web"); !strings.Contains(out, "already running (pid "+pid+")") {
+	pid := strings.TrimSpace(f.read("tmp/web.service.pid"))
+	if out := f.mustGraft("start", "web"); !strings.Contains(out, "already running (web.service, pid "+pid+")") {
 		t.Errorf("second start:\n%s", out)
 	}
 	status := f.mustGraft("status")
@@ -422,32 +418,29 @@ func TestServiceStartStopRestart(t *testing.T) {
 	}
 
 	f.mustGraft("restart", "web")
-	if newPID := strings.TrimSpace(f.read("tmp/web.pid")); newPID == pid || !listeningOn(port) {
+	if newPID := strings.TrimSpace(f.read("tmp/web.service.pid")); newPID == pid || !listeningOn(port) {
 		t.Errorf("restart kept pid %s or does not listen", newPID)
 	}
 	f.mustGraft("stop")
-	if _, err := os.Stat(f.path("tmp/web.pid")); !os.IsNotExist(err) || listeningOn(port) {
-		t.Errorf("after stop: pid file %v, listening %v", err, listeningOn(port))
+	if listeningOn(port) {
+		t.Error("the service listens after stop")
 	}
 	if out := f.mustGraft("stop"); !strings.Contains(out, "web is not running") {
 		t.Errorf("second stop:\n%s", out)
-	}
-	if !strings.Contains(f.read("tmp/web.log"), "listening on 127.0.0.1:"+strconv.Itoa(port)) {
-		t.Errorf("log:\n%s", f.read("tmp/web.log"))
 	}
 }
 
 // A service that runs stays up while its build waits or runs, and when the
 // build is refused or fails.
 func TestServiceRestartBuildsBeforeStop(t *testing.T) {
-	f, port := serviceRepo(t, "serve", "")
+	f, port := serviceRepo(t, "serve")
 	build := func(command string) {
 		cfg := f.read(".graft.yaml")
 		from := strings.Index(cfg, "  build:\n    run: ")
 		to := from + strings.Index(cfg[from:], "services:")
 		f.write(".graft.yaml", cfg[:from]+"  build:\n    run: [{sh: "+yamlQuote(command)+"}]\n"+cfg[to:])
 	}
-	pidOf := func() string { return strings.TrimSpace(f.read("tmp/web.pid")) }
+	pidOf := func() string { return strings.TrimSpace(f.read("tmp/web.service.pid")) }
 	f.mustGraft("start")
 	pid := pidOf()
 
@@ -462,7 +455,7 @@ func TestServiceRestartBuildsBeforeStop(t *testing.T) {
 		t.Errorf("the failed build does not say what runs now and what to do:\n%s", out)
 	}
 
-	build("cp tmp/web.pid during; kill -0 $(cat tmp/web.pid) && echo x >> builds")
+	build("cp tmp/web.service.pid during; kill -0 $(cat tmp/web.service.pid) && echo x >> builds")
 	f.mustGraft("restart", "web")
 	if got := pidOf(); got == pid || !listeningOn(port) {
 		t.Errorf("restart kept pid %s or does not listen", got)
@@ -482,7 +475,7 @@ func TestServiceRestartBuildsBeforeStop(t *testing.T) {
 // The restart whose own build makes the task heavy by its history goes on, and
 // the next one, refused for that, leaves the service up.
 func TestServiceRestartRefusedByHistoryKeepsService(t *testing.T) {
-	f, port := serviceRepo(t, "serve", "")
+	f, port := serviceRepo(t, "serve")
 	cfg, state := t.TempDir(), t.TempDir()
 	writeUserConfig(t, cfg, "limits: {light: 1ms}\n")
 	f.env = append(f.env, "XDG_CACHE_HOME="+filepath.Join(state, "cache"), "XDG_CONFIG_HOME="+cfg, fakeMachine(t, filepath.Join(state, "proc"), 1))
@@ -508,13 +501,10 @@ func TestServiceStartFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reservation.Close() })
-	f, port := serviceRepoAtPort(t, "fail", "", reservation.Port())
+	f, port := serviceRepoAtPort(t, "fail", reservation.Port())
 	out, code := f.graft("", "start")
-	if code != 1 || !strings.Contains(out, "exited before listening") || !strings.Contains(out, "failing on purpose") {
+	if code != 1 || !strings.Contains(out, "web.service failed (see graft logs web)") {
 		t.Errorf("dying service: exit %d\n%s", code, out)
-	}
-	if _, err := os.Stat(f.path("tmp/web.pid")); !os.IsNotExist(err) {
-		t.Errorf("pid file left behind: %v", err)
 	}
 
 	if err := reservation.Close(); err != nil {
@@ -530,204 +520,23 @@ func TestServiceStartFailures(t *testing.T) {
 	}
 }
 
-func TestServiceStubbornIsKilled(t *testing.T) {
-	f, port := serviceRepo(t, "stubborn", "    stop_timeout: 200ms\n")
-	f.mustGraft("start")
-	out := f.mustGraft("stop")
-	if !strings.Contains(out, "did not stop in 200ms, killing it") || listeningOn(port) {
-		t.Errorf("stop:\n%s", out)
-	}
-}
-
-func TestServiceStalePIDFile(t *testing.T) {
-	f, _ := serviceRepo(t, "serve", "")
-	// A live process with no start record cannot safely be identified.
-	f.write("tmp/web.pid", strconv.Itoa(os.Getpid())+"\n")
-	if out, code := f.graft("", "status"); code != 1 || !strings.Contains(out, "cannot confirm process "+strconv.Itoa(os.Getpid())+" is web: no start record") {
-		t.Fatalf("unconfirmed PID: exit %d\n%s", code, out)
-	}
-	if _, err := os.Stat(f.path("tmp/web.pid")); err != nil {
-		t.Fatalf("unconfirmed PID file removed: %v", err)
-	}
-	// A matching PID with a different start time proves it was reused.
-	f.write("tmp/web.pid.start", fmt.Sprintf("%d 0\n", os.Getpid()))
-	out := f.mustGraft("status")
-	if strings.Contains(out, "removing stale pid file") || !strings.Contains(out, "web: stopped") {
-		t.Errorf("status:\n%s", out)
-	}
-	if _, err := os.Stat(f.path("tmp/web.pid")); err != nil {
-		t.Fatalf("status removed stale pid file: %v", err)
-	}
-}
-
-func TestServiceStopReportsOrphanedSessionProcess(t *testing.T) {
-	f, _ := serviceRepo(t, "serve", "")
-	for _, withChild := range []bool{true, false} {
-		name := "without session processes"
-		if withChild {
-			name = "with live session process"
-		}
-		t.Run(name, func(t *testing.T) {
-			if err := os.MkdirAll(f.path("tmp"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			workerFile := f.path("tmp/worker.pid")
-			leader := exec.Command("sh", "-c", `if [ "$1" = child ]; then sleep 60 & echo $! > "$2"; wait; else exec sleep 60; fi`, "sh", map[bool]string{true: "child", false: "alone"}[withChild], workerFile)
-			leader.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-			if err := leader.Start(); err != nil {
-				t.Fatal(err)
-			}
-			childPID := 0
-			leaderWaited := false
-			reapTestOrphanAtCleanup(t, leader, &leaderWaited, &childPID)
-			if withChild {
-				deadline := time.Now().Add(2 * time.Second)
-				for childPID == 0 && time.Now().Before(deadline) {
-					data, _ := os.ReadFile(workerFile)
-					childPID, _ = strconv.Atoi(strings.TrimSpace(string(data)))
-					if childPID == 0 {
-						time.Sleep(10 * time.Millisecond)
-					}
-				}
-				if childPID == 0 {
-					t.Fatal("service session worker did not start")
-				}
-			}
-			if err := os.WriteFile(f.path("tmp/web.pid"), []byte(strconv.Itoa(leader.Process.Pid)+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := akitproc.SignalCmd(leader, syscall.SIGTERM); err != nil {
-				t.Fatal(err)
-			}
-			waitErr := leader.Wait()
-			leaderWaited = true
-			if waitErr != nil {
-				if _, ok := waitErr.(*exec.ExitError); !ok {
-					t.Fatal(waitErr)
-				}
-			}
-			out, code := f.graft("", "stop", "web")
-			pidFileErr := func() error { _, err := os.Stat(f.path("tmp/web.pid")); return err }()
-			if withChild {
-				if code == 0 || !strings.Contains(out, strconv.Itoa(childPID)) {
-					t.Errorf("stop with live process: exit %d, want nonzero and child PID %d:\n%s", code, childPID, out)
-				}
-				if pidFileErr != nil {
-					t.Errorf("stop removed PID file: %v", pidFileErr)
-				}
-			} else if code != 0 || !os.IsNotExist(pidFileErr) {
-				t.Errorf("stop without session processes: exit %d, PID file stat %v:\n%s", code, pidFileErr, out)
-			}
-		})
-	}
-}
-
-func reapTestOrphanAtCleanup(t *testing.T, leader *exec.Cmd, leaderWaited *bool, descendantPID *int) {
-	t.Helper()
-	t.Cleanup(func() {
-		if !*leaderWaited {
-			stopTestChild(leader)
-			_ = leader.Wait()
-			*leaderWaited = true
-		}
-		pid := *descendantPID
-		if pid == 0 {
-			return
-		}
-		if testProcessRunning(pid) {
-			if err := akitproc.SignalDescendant(pid, syscall.SIGKILL); err != nil && !akitproc.Gone(err) {
-				t.Errorf("stop test descendant %d: %v", pid, err)
-				return
-			}
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			var status unix.WaitStatus
-			reaped, err := unix.Wait4(pid, &status, unix.WNOHANG, nil)
-			if reaped == pid {
-				return
-			}
-			if err != nil {
-				t.Errorf("wait for test descendant %d: %v", pid, err)
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Errorf("test descendant %d was not reaped before cleanup deadline", pid)
-	})
-}
-
-func testProcessRunning(pid int) bool {
-	stat, err := akitproc.ReadStat("/proc", pid)
-	return err == nil && stat.State != "Z" && stat.State != "X"
-}
-
-func TestServiceStopAllContinuesAfterOrphanError(t *testing.T) {
+func TestServiceStopAllContinuesAfterError(t *testing.T) {
 	f := tasksRepo(t, `services:
-  a:
-    run: `+helperStep("sleep")+`
-    pidfile: tmp/a.pid
-    log: tmp/a.log
-  z:
-    run: `+helperStep("sleep")+`
-    pidfile: tmp/z.pid
-    log: tmp/z.log
+  a: {systemd_unit: a.service}
+  z: {systemd_unit: z.service}
 `, nil)
-	t.Cleanup(func() { f.graft("", "stop") })
-	if out, code := f.graft("", "start", "a"); code != 0 {
-		t.Fatalf("start service a: exit %d\n%s", code, out)
-	}
-	aPID, err := strconv.Atoi(strings.TrimSpace(f.read("tmp/a.pid")))
-	if err != nil {
-		t.Fatalf("read service a PID: %v", err)
-	}
-
-	workerFile := f.path("tmp/z-worker.pid")
-	leader := exec.Command("sh", "-c", `sleep 60 & echo $! > "$1"; wait`, "sh", workerFile)
-	leader.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := leader.Start(); err != nil {
-		t.Fatal(err)
-	}
-	workerPID := 0
-	leaderWaited := false
-	reapTestOrphanAtCleanup(t, leader, &leaderWaited, &workerPID)
-	for deadline := time.Now().Add(2 * time.Second); workerPID == 0 && time.Now().Before(deadline); {
-		data, _ := os.ReadFile(workerFile)
-		workerPID, _ = strconv.Atoi(strings.TrimSpace(string(data)))
-		if workerPID == 0 {
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if workerPID == 0 {
-		t.Fatal("service z worker did not start")
-	}
-	if err := os.WriteFile(f.path("tmp/z.pid"), []byte(strconv.Itoa(leader.Process.Pid)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := akitproc.SignalCmd(leader, syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	waitErr := leader.Wait()
-	leaderWaited = true
-	if waitErr != nil {
-		if _, ok := waitErr.(*exec.ExitError); !ok {
-			t.Fatal(waitErr)
-		}
-	}
-
+	runSystemd(t, f, map[string]string{"a.service": "sleep", "z.service": "sleep"})
+	f.mustGraft("start")
+	f.write("tmp/z.service.stuck", "")
 	out, code := f.graft("", "stop")
-	if code == 0 || !strings.Contains(out, strconv.Itoa(workerPID)) {
-		t.Fatalf("stop all services: exit %d, want orphan PID %d:\n%s", code, workerPID, out)
+	if code == 0 || !strings.Contains(out, "stopping service z: ") || !strings.Contains(out, "z.service is stuck") {
+		t.Errorf("stop all services: exit %d, want the error of z:\n%s", code, out)
 	}
-	if _, err := os.Stat(f.path("tmp/a.pid")); !os.IsNotExist(err) {
-		t.Errorf("service a PID file remains after stop all: %v", err)
+	if status := f.mustGraft("status"); !strings.Contains(status, "a: stopped") || !strings.Contains(status, "z: running") {
+		t.Errorf("status after stop all:\n%s", status)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for testProcessRunning(aPID) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if testProcessRunning(aPID) {
-		t.Errorf("service a is still running after stop all")
+	if err := os.Remove(f.path("tmp/z.service.stuck")); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -403,26 +403,16 @@ func TestRushServiceBuildDuringRush(t *testing.T) {
     lock: {name: launch, mode: write}
     run: [{service: restart}]
 services:
-  helper:
-    run: `+helperStep("await", "tmp/helper.events", "tmp/helper.stop")+`
-    stop: touch tmp/helper.stop
-    pidfile: tmp/helper.pid
-    log: tmp/helper.log
-  web:
-    build: build
-    lock: web-build
-    run: `+helperStep("await", "tmp/web.events", "tmp/web.stop")+`
-    stop: touch tmp/web.stop
-    pidfile: tmp/web.pid
-    log: tmp/web.log
+  helper: {systemd_unit: helper.service}
+  web: {build: build, systemd_unit: web.service}
 `)
+			runSystemd(t, f, map[string]string{"helper.service": "sleep", "web.service": "sleep"})
 			rush := newRushFixture(t, f)
-			t.Cleanup(func() { f.mustGraft("stop") })
 			rush.hold()
 			run := rush.start(f, entry.args...)
 			rush.awaitHeld(run.cmd.Process.Pid, run)
 
-			for _, name := range []string{"service-helper", "service-web", "web-build", "launch"} {
+			for _, name := range []string{"service-helper", "service-web", "launch"} {
 				path := f.path(".git/graft-locks/" + name + ".lock")
 				if holders, err := lock.Holders(path); err != nil || len(holders) > 0 {
 					t.Errorf("lock %s during the hold: %v, %v", name, holders, err)
@@ -431,7 +421,7 @@ services:
 					t.Errorf("tickets for %s during the hold: %v, %v", name, tickets, err)
 				}
 			}
-			for _, name := range []string{"built.txt", "prepared.txt", "tmp/helper.pid", "tmp/web.pid"} {
+			for _, name := range []string{"built.txt", "prepared.txt", "tmp/helper.service.pid", "tmp/web.service.pid"} {
 				if _, err := os.Stat(f.path(name)); !os.IsNotExist(err) {
 					t.Errorf("%s exists during the hold: %v", name, err)
 				}

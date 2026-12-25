@@ -63,7 +63,7 @@ func statsRepo(t *testing.T, config string) (*fixture, string) {
 }
 
 func TestLightStatsMarksCommitAndAmendAgainstCommitLimit(t *testing.T) {
-	f, _ := statsRepo(t, "limits: {commit: 1ns}\ncommit: {conventional: false}\n")
+	f, _ := statsRepo(t, "limits: {commit: 1ns}\n")
 	if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
 		t.Fatalf("commit: exit %d\n%s", code, out)
 	}
@@ -77,7 +77,7 @@ func TestLightStatsMarksCommitAndAmendAgainstCommitLimit(t *testing.T) {
 		t.Fatalf("stats did not mark commit and amend by limits.commit: exit %d\n%s", code, out)
 	}
 
-	f, _ = statsRepo(t, "commit: {conventional: false}\n")
+	f, _ = statsRepo(t, "")
 	configDir := t.TempDir()
 	writeUserConfig(t, configDir, "limits: {commit: 1ns}\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+configDir)

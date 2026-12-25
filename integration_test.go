@@ -1574,26 +1574,6 @@ func TestCommitWarnsAboutOutdatedHooks(t *testing.T) {
 	}
 }
 
-// TestCommitConventional: with commit.conventional in the user config a
-// subject that is not Conventional Commits is refused before the gate and
-// nothing is committed; without it any subject goes.
-func TestCommitConventional(t *testing.T) {
-	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
-	f.mustGraft("commit", "-m", "first commit, any subject")
-	cfgDir := t.TempDir()
-	writeUserConfig(t, cfgDir, "commit: {conventional: true}\n")
-	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
-	f.write("a.txt", "a\n")
-	before := f.gitIn(f.work, "rev-parse", "HEAD")
-	if out, code := f.graft("", "commit", "-m", "add a"); code == 0 || !strings.Contains(out, `the subject "add a" is not Conventional Commits (user config commit.conventional)`) {
-		t.Errorf("a plain subject: exit %d\n%s", code, out)
-	}
-	if got := f.gitIn(f.work, "rev-parse", "HEAD"); got != before {
-		t.Errorf("a refused message committed %s", got)
-	}
-	f.mustGraft("commit", "-m", "feat: add a")
-}
-
 // TestNoVerifyCommitIsRecordedAsBypass: a plain commit past the hook is listed
 // as bypass beside the refusals; graft's own commit, a merge and a branch of
 // commit.local_branches are not, with --no-verify too.

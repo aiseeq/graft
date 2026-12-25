@@ -94,7 +94,7 @@ func commitHowTo(cfg *config.Config) string {
 func (a *App) ProjectHelp(cfg *config.Config) error {
 	var b strings.Builder
 	if len(cfg.Services) > 0 || cfg.TestDB != nil {
-		b.WriteString("graft: service start_timeout and test_db ready_timeout set how often a long readiness wait is reported; a live process or container is awaited until ready, and only its exit or context cancellation fails the wait.\n")
+		b.WriteString("graft: a service and test_db are awaited until ready; a long wait is reported every 30 seconds for a service, every ready_timeout for test_db, and only the end of the unit or container or a canceled command fails it.\n")
 	}
 	var goTests []string
 	for _, name := range slices.Sorted(maps.Keys(cfg.Tasks)) {
@@ -128,11 +128,7 @@ func (a *App) ProjectHelp(cfg *config.Config) error {
 		var rows [][2]string
 		for _, name := range slices.Sorted(maps.Keys(cfg.Services)) {
 			s := cfg.Services[name]
-			desc := s.Desc
-			if s.SystemdUnit != "" {
-				desc = strings.TrimSpace(desc + " [systemd --user " + s.SystemdUnit + "]")
-			}
-			rows = append(rows, [2]string{name, desc})
+			rows = append(rows, [2]string{name, strings.TrimSpace(s.Desc + " [systemd --user " + s.SystemdUnit + "]")})
 		}
 		b.WriteString("\nServices (graft start|stop|restart [service]; graft status; graft logs <service> [-f]):\n")
 		writeRows(&b, "  ", rows)

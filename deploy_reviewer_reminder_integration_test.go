@@ -15,7 +15,6 @@ func reviewerReminderFixtureWithSubtasks(t *testing.T, subtasks bool) *deployFix
 	t.Helper()
 	return newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
-		cfg = strings.Replace(cfg, "      release_notes: {transitions: [{from: [In Progress], to: Testing}], fix_version: {prefix: \"Product v\"}}\n", "      release_notes: {transitions: [{from: [In Progress], to: Testing}]}\n", 1)
 		if subtasks {
 			old := "      deployed_sha: {path: " + q("uat-sha") + "}\n      release_notes: {transitions: [{from: [In Progress], to: Testing}]}\n"
 			new := "      deployed_sha: {path: " + q("uat-sha") + "}\n      release_notes: {transitions: [{from: [In Progress], to: Testing}], subtasks: true}\n"

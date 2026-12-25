@@ -18,7 +18,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/hooks"
 	"github.com/aiseeq/graft/v2/internal/message"
-	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
@@ -84,11 +83,7 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) (retErr error) {
 	if err != nil {
 		return err
 	}
-	uc, err := userconfig.CommitSettings()
-	if err != nil {
-		return err
-	}
-	if err := checkCommitRequest(cfg, uc.Conventional, commitRequest{message: msg, level: opts.Level}); err != nil {
+	if err := checkCommitRequest(cfg, commitRequest{message: msg, level: opts.Level}); err != nil {
 		return err
 	}
 	stale, err := hooks.Outdated(repo, cfg.Hooks.Dir)

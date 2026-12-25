@@ -40,18 +40,8 @@ type bumpFacts struct {
 	current func() (version.Semver, error)
 }
 
-// checkCommitRequest refuses a message or a level the settings do not allow;
-// userConventional is commit.conventional of the user config.
-func checkCommitRequest(cfg *config.Config, userConventional bool, req commitRequest) error {
-	conventional, source := userConventional, "user config commit.conventional"
-	if cfg.Commit.Conventional != nil {
-		conventional, source = *cfg.Commit.Conventional, "project .graft.yaml commit.conventional"
-	}
-	if conventional {
-		if err := message.CheckConventionalSource(req.message, source); err != nil {
-			return err
-		}
-	}
+// checkCommitRequest refuses a level the version settings do not allow.
+func checkCommitRequest(cfg *config.Config, req commitRequest) error {
 	if req.level != version.Patch && cfg.Version.Mode != config.ModeFile {
 		return fmt.Errorf("--%s needs version.mode %s; with %s, versions come from graft release", req.level, config.ModeFile, cfg.Version.Mode)
 	}

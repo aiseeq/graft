@@ -26,8 +26,7 @@ import (
 // belongs to the account "me"; assignees maps keys to other accounts ("" for
 // nobody), and a key missing there is assigned to "me". handedOver lists keys
 // whose history shows them handed over from "me". versions are the versions of
-// project PROJ, fixVersions the version ids each item has; failEdit lists keys
-// whose edit Jira refuses.
+// project PROJ, fixVersions the version ids each item has.
 type fakeJira struct {
 	mu           sync.Mutex
 	comments     map[string][]string
@@ -51,16 +50,11 @@ type fakeJira struct {
 	nonGET               []string
 	versions             []map[string]any
 	otherVersions        []map[string]any // of project OTHER
-	versionRequests      int
 	reviewSearchRequests int
 	reviewSearchJQL      []string
 	versionPageSize      int
 	fixVersions          map[string][]string
-	edits                []string
-	editRequests         []fakeIssueEditRequest
-	failEdit             []string
 	failTransitions      []string
-	failNotifyUsers      bool
 	failComments         []string
 	// approvers maps a version id to the statuses of its approvers.
 	approvers            map[string][]string
@@ -102,10 +96,6 @@ type fakeJira struct {
 }
 
 // fakeStatusMove is one status change in an item's history.
-type fakeIssueEditRequest struct {
-	key, notifyUsers string
-}
-
 type fakeStatusMove struct {
 	at         time.Time
 	from, to   string
@@ -158,7 +148,6 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/project/PROJ/versions" {
-		j.versionRequests++
 		_ = json.NewEncoder(w).Encode(j.versions)
 		return
 	}
@@ -408,12 +397,6 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // edit takes only an update that adds one fix version by id.
 func (j *fakeJira) edit(w http.ResponseWriter, r *http.Request, key string) {
-	notifyUsers := r.URL.Query().Get("notifyUsers")
-	j.editRequests = append(j.editRequests, fakeIssueEditRequest{key: key, notifyUsers: notifyUsers})
-	if notifyUsers == "false" && j.failNotifyUsers {
-		http.Error(w, `{"errorMessages":["You do not have permission to edit this issue"]}`, http.StatusForbidden)
-		return
-	}
 	var body struct {
 		Fields map[string]any                            `json:"fields"`
 		Update map[string][]map[string]map[string]string `json:"update"`
@@ -427,11 +410,6 @@ func (j *fakeJira) edit(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "no add id", http.StatusBadRequest)
 		return
 	}
-	if slices.Contains(j.failEdit, key) {
-		http.Error(w, `{"errors":{"fixVersions":"Field 'fixVersions' cannot be set."}}`, http.StatusBadRequest)
-		return
-	}
-	j.edits = append(j.edits, key+" add "+id)
 	j.fixVersions[key] = append(j.fixVersions[key], id)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -812,7 +790,7 @@ deploy:
       env: local
       run: [sh, deploy.sh]
       deployed_sha: {path: ` + q("uat-sha") + `}
-      release_notes: {transitions: [{from: [In Progress], to: Testing}], fix_version: {prefix: "Product v"}}
+      release_notes: {transitions: [{from: [In Progress], to: Testing}]}
     sub:
       env: local
       run: [sh, deploy.sh]
@@ -987,6 +965,26 @@ func TestDeployJiraFailureRefusesTest(t *testing.T) {
 	}
 }
 
+// TestDeployPassesWhenJiraFailsAtTheNotes: the release is live by then, so it
+// is recorded and the deploy succeeds with a warning.
+func TestDeployPassesWhenJiraFailsAtTheNotes(t *testing.T) {
+	d := deployRepo(t)
+	d.mustGraft("deploy", "uat")
+	d.write("a.txt", "a\n")
+	d.mustFixtureCommit("feat: PROJ-1 x")
+	d.jira.setFailing()
+	out, code := d.graft("", "deploy", "uat")
+	if code != 0 || !strings.Contains(out, "release notes skipped: ") || !strings.Contains(out, "http 500") || strings.Contains(out, "assignee is not set") {
+		t.Errorf("exit %d:\n%s", code, out)
+	}
+	if got := strings.TrimSpace(d.stateFile("uat-sha")); got != d.git("rev-parse", "HEAD") {
+		t.Errorf("deployed sha = %q", got)
+	}
+	if comments, _ := d.jira.snapshot(); len(comments["PROJ-1"]) != 0 {
+		t.Errorf("PROJ-1 comments = %v", comments["PROJ-1"])
+	}
+}
+
 // TestDeployReleaseNotesSkipReverts: a revert takes its item's work out, so
 // neither it nor a commit it reverts in the same deploy posts a release note;
 // an item another commit names still gets one.
@@ -1083,14 +1081,6 @@ func productVersions() []map[string]any {
 	}
 }
 
-// deliverAllKeys deploys to target once to record a commit, then commits work
-// for PROJ-1 to PROJ-7.
-func (d *deployFixture) deliverAllKeys(target string) {
-	d.mustGraft("deploy", target)
-	d.write("b.txt", "b\n")
-	d.mustFixtureCommit("fix: second\n\nPROJ-1\nPROJ-2\nPROJ-3\nPROJ-4\nPROJ-5\nPROJ-6\nPROJ-7")
-}
-
 // failPastRetries asks for a pause longer than graft repeats a read for, so
 // that it gives up at once; the repeats are internal/jira's to test.
 func failPastRetries(w http.ResponseWriter, status int) {
@@ -1098,157 +1088,16 @@ func failPastRetries(w http.ResponseWriter, status int) {
 	http.Error(w, "temporary failure", status)
 }
 
-func (j *fakeJira) setVersions(versions []map[string]any, fixVersions map[string][]string, failEdit ...string) {
+func (j *fakeJira) setVersions(versions []map[string]any, fixVersions map[string][]string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.versions, j.fixVersions, j.failEdit = versions, fixVersions, failEdit
-}
-
-func (j *fakeJira) editsSnapshot() ([]string, int) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return slices.Clone(j.edits), j.versionRequests
-}
-
-func (j *fakeJira) editRequestsSnapshot() []fakeIssueEditRequest {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return slices.Clone(j.editRequests)
-}
-
-func TestDeployAddsFixVersion(t *testing.T) {
-	d := deployRepo(t)
-	// PROJ-5 has the version already, PROJ-6 has a version of its own.
-	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-5": {"10010"}, "PROJ-6": {"10001"}})
-	d.deliverAllKeys("uat")
-	out := d.mustGraft("deploy", "uat")
-	edits, requests := d.jira.editsSnapshot()
-	if !slices.Equal(edits, []string{"PROJ-1 add 10010", "PROJ-6 add 10010"}) {
-		t.Errorf("edits = %v\n%s", edits, out)
-	}
-	if requests != 1 {
-		t.Errorf("versions read %d times, want once per deploy", requests)
-	}
-	for _, want := range []string{"fix version Product v1.2.10 added to PROJ-1", "PROJ-5 already has fix version Product v1.2.10", "PROJ-1 moved to Testing"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("no %q:\n%s", want, out)
-		}
-	}
-	d.jira.mu.Lock()
-	kept := slices.Clone(d.jira.fixVersions["PROJ-6"])
-	d.jira.mu.Unlock()
-	if !slices.Equal(kept, []string{"10001", "10010"}) {
-		t.Errorf("PROJ-6 fix versions = %v, its own one must stay", kept)
-	}
-
-	// The next deploy finds the version on PROJ-1 and asks for no edit.
-	d.write("c.txt", "c\n")
-	d.mustFixtureCommit("fix: PROJ-1 third")
-	out = d.mustGraft("deploy", "uat")
-	if edits, _ := d.jira.editsSnapshot(); len(edits) != 2 {
-		t.Errorf("edits after the second deploy = %v\n%s", edits, out)
-	}
-	if !strings.Contains(out, "PROJ-1 already has fix version Product v1.2.10") {
-		t.Errorf("second deploy:\n%s", out)
-	}
-}
-
-func TestDeployFixVersionFailureFailsTheDeploy(t *testing.T) {
-	tie := append(productVersions(), map[string]any{"id": "10011", "name": "Product v1.2.11", "released": false, "archived": false, "releaseDate": "2026-11-01"})
-	cases := []struct {
-		name     string
-		versions []map[string]any
-		failEdit []string
-		outage   bool
-		unset    string
-		want     []string
-	}{
-		{
-			name:     "no version",
-			versions: []map[string]any{productVersions()[0], productVersions()[4]},
-			unset:    "PROJ-1, PROJ-5, PROJ-6",
-			want:     []string{"PROJ-1: fix version NOT SET: ", `no unreleased version of PROJ starts with "Product v" (unreleased: Other v1.0.0)`, "PROJ-6: fix version NOT SET: "},
-		},
-		{
-			name:     "tie",
-			versions: tie,
-			unset:    "PROJ-1, PROJ-5, PROJ-6",
-			want:     []string{"PROJ-5: fix version NOT SET: ", "share the nearest release date 2026-11-01: Product v1.2.10, Product v1.2.11"},
-		},
-		{
-			name:     "edit refused",
-			versions: productVersions(),
-			failEdit: []string{"PROJ-6"},
-			unset:    "PROJ-6",
-			want:     []string{"PROJ-6: fix version NOT SET: ", "http 400", "fix version Product v1.2.10 added to PROJ-1"},
-		},
-		{
-			name:     "outage",
-			versions: productVersions(),
-			outage:   true,
-			unset:    "PROJ-1, PROJ-2, PROJ-3, PROJ-4, PROJ-5, PROJ-6, PROJ-7",
-			want:     []string{"PROJ-7: fix version NOT SET: ", "http 500"},
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			d := deployRepo(t)
-			d.jira.setVersions(c.versions, map[string][]string{}, c.failEdit...)
-			d.deliverAllKeys("uat")
-			if c.outage {
-				d.jira.setFailing()
-			}
-			out, code := d.graft("", "deploy", "uat")
-			if code == 0 {
-				t.Errorf("exit 0:\n%s", out)
-			}
-			want := append(slices.Clone(c.want), "but the fix version is not set on "+c.unset+" (see above)")
-			for _, w := range want {
-				if !strings.Contains(out, w) {
-					t.Errorf("no %q:\n%s", w, out)
-				}
-			}
-			// The release is live all the same: recorded and noted.
-			if got := strings.TrimSpace(d.stateFile("uat-sha")); got != d.git("rev-parse", "HEAD") {
-				t.Errorf("deployed sha = %q", got)
-			}
-			if comments, _ := d.jira.snapshot(); !c.outage && len(comments["PROJ-1"]) != 1 {
-				t.Errorf("PROJ-1 comments = %v", comments["PROJ-1"])
-			}
-		})
-	}
+	j.versions, j.fixVersions = versions, fixVersions
 }
 
 func (j *fakeJira) setApprovers(approvers map[string][]string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.approvers = approvers
-}
-
-// TestDeployFixVersionPassesOverApproved: once anybody approves the nearest
-// version, its items are fixed and a later deploy notes into the next one.
-func TestDeployFixVersionPassesOverApproved(t *testing.T) {
-	d := deployRepo(t)
-	d.jira.setVersions(productVersions(), map[string][]string{})
-	d.jira.setApprovers(map[string][]string{"10010": {"APPROVED", "PENDING"}, "10030": {"PENDING"}})
-	d.deliverAllKeys("uat")
-	out := d.mustGraft("deploy", "uat")
-	edits, _ := d.jira.editsSnapshot()
-	if !slices.Equal(edits, []string{"PROJ-1 add 10030", "PROJ-5 add 10030", "PROJ-6 add 10030"}) {
-		t.Errorf("edits = %v\n%s", edits, out)
-	}
-	if !strings.Contains(out, "Product v1.2.10 is being approved: no item joins it") {
-		t.Errorf("no word about the approved version:\n%s", out)
-	}
-
-	// Every dated version approved, the undated one too: nothing to pick.
-	d.jira.setApprovers(map[string][]string{"10010": {"APPROVED"}, "10030": {"APPROVED"}, "10200": {"APPROVED"}})
-	d.write("c.txt", "c\n")
-	d.mustFixtureCommit("fix: PROJ-1 third")
-	out, code := d.graft("", "deploy", "uat")
-	if code == 0 || !strings.Contains(out, `every unreleased version of PROJ starting with "Product v" is being approved`) {
-		t.Errorf("exit %d:\n%s", code, out)
-	}
 }
 
 // TestDeployApprovedReleaseSubtaskByParentVersion: a subtask with no version
@@ -2459,7 +2308,7 @@ func TestDeployCheckSummaryReadOnly(t *testing.T) {
 	d.jira.mu.Unlock()
 	out, _ := d.graft("", "deploy", "check", "uat")
 	t.Logf("synthetic check output:\n%s", out)
-	for _, want := range []string{"what the deploy will do:", "release_notes:", "PROJ-1:", "In Progress → Testing", "fix_version:", "command: graft deploy uat"} {
+	for _, want := range []string{"what the deploy will do:", "release_notes:", "PROJ-1:", "In Progress → Testing", "command: graft deploy uat"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
@@ -2480,9 +2329,8 @@ func TestDeployCheckWithoutDormantDoesNotAddJiraPreviewRead(t *testing.T) {
 	configure := func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		return strings.Replace(cfg,
-			`      release_notes: {transitions: [{from: [In Progress], to: Testing}], fix_version: {prefix: "Product v"}}`,
-			`      release_notes: {transitions: [{from: [In Progress], to: Testing}], fix_version: {prefix: "Product v"}}
-      approved_release: {statuses: [Ready for release]}`, 1)
+			`{path: `+q("uat-sha")+"}\n",
+			`{path: `+q("uat-sha")+"}\n      approved_release: {statuses: [Ready for release]}\n", 1)
 	}
 	d := newDeployFixture(t, configure)
 	d.mustGraft("deploy", "--unapproved", "uat")

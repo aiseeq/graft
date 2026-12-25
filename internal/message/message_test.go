@@ -109,23 +109,10 @@ func TestRead(t *testing.T) {
 	}
 }
 
-func TestCheckConventional(t *testing.T) {
-	for _, ok := range []string{"feat: add x", "fix(load)!: y\n\nbody", "revert: z", `Revert "feat: add x"`, "refactor(app, tasks): w"} {
-		if err := CheckConventionalSource(ok, "user config commit.conventional"); err != nil {
-			t.Errorf("%q: %v", ok, err)
-		}
-	}
-	for _, bad := range []string{"add x", "Feat: x", "feat:x", "feat: ", "fxi: x", "feat(): x", "wip\n\nfeat: x"} {
-		if err := CheckConventionalSource(bad, "user config commit.conventional"); err == nil {
-			t.Errorf("%q passes", bad)
-		}
-	}
-}
-
 func TestConventionalType(t *testing.T) {
 	for subject, want := range map[string]string{
 		"docs: x": "docs", "docs(api)!: x": "docs", "fix(a, b): y": "fix",
-		`Revert "docs: x"`: "", "Docs: x": "", "docs: ": "", "Merge branch 'feature/PROJ-1-x'": "",
+		`Revert "docs: x"`: "", "Docs: x": "", "docs: ": "", "docs:x": "", "dcos: x": "", "docs(): x": "", "wip\n\ndocs: x": "", "Merge branch 'feature/PROJ-1-x'": "",
 	} {
 		if got := ConventionalType(subject); got != want {
 			t.Errorf("%q: %q, want %q", subject, got, want)

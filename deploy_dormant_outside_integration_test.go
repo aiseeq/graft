@@ -2,7 +2,6 @@ package main
 
 import (
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -200,23 +199,6 @@ func TestDeployOutsideUnlinkedSubtaskHoldsItsParent(t *testing.T) {
 		out, code := d.graft("", "deploy", "check", "live")
 		wantOut(t, out, code, false, []string{"PROJ-120 is Testing with open subtasks PROJ-121 (In Progress)"})
 	})
-}
-
-// Adversary 6: a target without approved_release does not put back into a
-// version an item some target declares outside one.
-func TestDeployOutsideEntryKeepsFixVersionOff(t *testing.T) {
-	d := newDeployFixture(t, liveOutside(`{key: PROJ-150, reason: feature c, disabled_by: flag feature_c, outside_version: "Product v1.2.10"}`))
-	d.jira.setVersions(productVersions(), map[string][]string{})
-	d.setStatuses(map[string]string{"PROJ-150": "In Progress"})
-	d.mustGraft("deploy", "uat")
-	d.commitFile("c.txt", "feat: PROJ-150 switched off")
-	d.commitFile("d.txt", "fix: PROJ-1 live work")
-	out := d.mustGraft("deploy", "uat")
-	edits, _ := d.jira.editsSnapshot()
-	if !slices.Contains(edits, "PROJ-1 add 10010") || slices.ContainsFunc(edits, func(e string) bool { return strings.HasPrefix(e, "PROJ-150 ") }) {
-		t.Errorf("edits = %v\n%s", edits, out)
-	}
-	wantOut(t, out, 0, true, []string{"fix version left unchanged for PROJ-150"})
 }
 
 // Adversary 7, review finding 3: the item is in the version now while its

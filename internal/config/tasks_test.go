@@ -41,10 +41,7 @@ tasks:
     test_db: true
 services:
   web:
-    run: [bin/web]
-    dotenv: all
-    pidfile: tmp/web.pid
-    log: tmp/web.log
+    systemd_unit: web.service
     build: lint
 test_db:
   image: postgres:18-alpine
@@ -77,9 +74,8 @@ func TestParseTasks(t *testing.T) {
 	if cfg.Gate[0].Task != "lint" || cfg.Tasks["test"].Run[0].Task != "lint" {
 		t.Errorf("task steps = %+v %+v", cfg.Gate, cfg.Tasks["test"].Run)
 	}
-	web := cfg.Services["web"]
-	if !web.DotEnv.All || web.StartTimeout != 30*time.Second || web.StopTimeout != 10*time.Second {
-		t.Errorf("service defaults = %+v", web)
+	if web := *cfg.Services["web"]; web != (Service{SystemdUnit: "web.service", Build: "lint"}) {
+		t.Errorf("service = %+v", web)
 	}
 	db := cfg.TestDB
 	if db.DSNVar != "TEST_DB_DSN" || !slices.Equal(db.Settings, DefaultTestDBSettings) || db.ReadyTimeout != time.Minute || db.Tmpfs != "2g" {
@@ -94,17 +90,6 @@ func TestParseTasks(t *testing.T) {
 	}
 }
 
-func TestServiceStopWhitespaceIsUnset(t *testing.T) {
-	data := strings.Replace(tasksBase, "    run: [bin/web]\n", "    run: [bin/web]\n    stop: '   '\n", 1)
-	cfg, err := Parse([]byte(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Services["web"].Stop != "" {
-		t.Errorf("service stop = %q, want unset", cfg.Services["web"].Stop)
-	}
-}
-
 func TestNullServiceReturnsConfigError(t *testing.T) {
 	data := `schema: 1
 version: {mode: none}
@@ -114,20 +99,6 @@ services:
 	_, err := Parse([]byte(data))
 	if err == nil || !strings.Contains(err.Error(), "services.web: empty") {
 		t.Fatalf("Parse error = %v, want services.web: empty", err)
-	}
-}
-
-func TestServiceStopRejectedWithSystemdUnit(t *testing.T) {
-	data := `schema: 1
-version: {mode: none}
-services:
-  web:
-    systemd_unit: web.service
-    stop: 'touch marker'
-`
-	_, err := Parse([]byte(data))
-	if err == nil || !strings.Contains(err.Error(), "services.web.stop: cannot be used with systemd_unit") {
-		t.Fatalf("Parse error = %v, want systemd stop conflict", err)
 	}
 }
 
@@ -357,9 +328,7 @@ func TestParseTasksErrors(t *testing.T) {
 		"dir escapes":       strings.Replace(tasksBase, "    lock: read", "    lock: read\n    dir: ../x", 1),
 		"unknown tests":     strings.Replace(tasksBase, "    lock: read", "    lock: read\n    tests: mocha", 1),
 		"test_db w/o db":    tasksBase[:strings.Index(tasksBase, "test_db:\n  image")] + tasksBase[strings.Index(tasksBase, "tools:"):],
-		"service w/o log":   strings.Replace(tasksBase, "    log: tmp/web.log\n", "", 1),
 		"service bad build": strings.Replace(tasksBase, "build: lint", "build: nosuch", 1),
-		"service dotenv":    strings.Replace(tasksBase, "dotenv: all", "dotenv: some", 1),
 		"db name":           strings.Replace(tasksBase, "database: app_test", "database: app-test", 1),
 		"image is a flag":   strings.Replace(tasksBase, "image: postgres:18-alpine", "image: --privileged", 1),
 		"no password":       strings.Replace(tasksBase, "  password: app\n", "", 1),
@@ -474,15 +443,14 @@ services:
 		t.Errorf("keys = %+v", cfg.Tasks["t"].Keys)
 	}
 	cases := map[string]string{
-		"unknown set":         strings.Replace(base, "dotenv_sets: [db]", "dotenv_sets: [cache]", 1),
-		"bad key":             strings.Replace(base, "EXTRA?", "EXTRA??", 1),
-		"unquoted flow KEY?":  strings.Replace(base, "'DB_POOL?'", "DB_POOL?", 1),
-		"args w/o {args}":     strings.Replace(base, "[[cp, '{args}', '--to={args}']]", "[[cp, a, b]]", 1),
-		"bad args value":      strings.Replace(base, "args: required", "args: many", 1),
-		"placeholder twice":   strings.Replace(base, "'--to={args}'", "'{args}{args}'", 1),
-		"unit with run":       strings.Replace(base, "    systemd_unit: web.service\n", "    systemd_unit: web.service\n    run: [x]\n", 1),
-		"bad unit":            strings.Replace(base, "web.service", "web", 1),
-		"service without run": strings.Replace(base, "    systemd_unit: web.service\n", "", 1),
+		"unknown set":          strings.Replace(base, "dotenv_sets: [db]", "dotenv_sets: [cache]", 1),
+		"bad key":              strings.Replace(base, "EXTRA?", "EXTRA??", 1),
+		"unquoted flow KEY?":   strings.Replace(base, "'DB_POOL?'", "DB_POOL?", 1),
+		"args w/o {args}":      strings.Replace(base, "[[cp, '{args}', '--to={args}']]", "[[cp, a, b]]", 1),
+		"bad args value":       strings.Replace(base, "args: required", "args: many", 1),
+		"placeholder twice":    strings.Replace(base, "'--to={args}'", "'{args}{args}'", 1),
+		"bad unit":             strings.Replace(base, "web.service", "web", 1),
+		"service without unit": strings.Replace(base, "    systemd_unit: web.service\n", "", 1),
 	}
 	for name, data := range cases {
 		if data == base {

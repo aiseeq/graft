@@ -142,7 +142,7 @@ func (a *App) serviceAction(ctx context.Context, m *services.Manager, action Ser
 	return errors.Join(stopErrors...)
 }
 
-// ServiceLogs prints the last lines of a service's log.
+// ServiceLogs prints the last lines of a service's journal.
 func (a *App) ServiceLogs(ctx context.Context, name string, lines int, follow bool) error {
 	repo, cfg, err := a.open()
 	if err != nil {

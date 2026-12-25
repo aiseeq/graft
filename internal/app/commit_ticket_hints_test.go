@@ -392,7 +392,7 @@ func TestLightCommitSkipsJiraHints(t *testing.T) {
 			git("init", "-q", "-b", "main")
 			git("config", "user.name", "Commit Hint Test")
 			git("config", "user.email", "commit-hint@example.invalid")
-			projectConfig := "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\nticket:\n  pattern: 'PROJ-[0-9]+'\nrelease_notes:\n  jira:\n    project_keys: [PROJ]\n"
+			projectConfig := "schema: 1\nversion: {mode: none}\nticket:\n  pattern: 'PROJ-[0-9]+'\nrelease_notes:\n  jira:\n    project_keys: [PROJ]\n"
 			if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(projectConfig), 0o600); err != nil {
 				t.Fatal(err)
 			}

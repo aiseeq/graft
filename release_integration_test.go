@@ -259,13 +259,9 @@ func TestReleaseHotfix(t *testing.T) {
 	d.mustGraft("deploy", "prod")
 }
 
-// versionConfig is releaseConfig with the window versions kept and the test
-// target adding the window version to the items it moves to Testing.
+// versionConfig is releaseConfig with the window versions kept.
 func versionConfig(state string, q func(string) string) string {
-	cfg := releaseConfig(state, q)
-	cfg = strings.Replace(cfg, "release_notes: {transitions: [{from: [In Progress], to: Testing, assign: qa}]}",
-		`release_notes: {transitions: [{from: [In Progress], to: Testing, assign: qa}], fix_version: {name: "Product {dd}.{mm}.{yy}"}}`, 1)
-	return strings.Replace(cfg, "      approved_release:",
+	return strings.Replace(releaseConfig(state, q), "      approved_release:",
 		`      release_version: {enabled: true, name: "Product {dd}.{mm}.{yy}", hotfix: "Product {dd}.{mm}.{yy} hotfix"}
       release_page: {parent: "500", labels: {moved: "Next window"}}
       approved_release:`, 1)
@@ -277,9 +273,9 @@ func (d *deployFixture) fixVersionsOf(key string) []string {
 	return slices.Clone(d.jira.fixVersions[key])
 }
 
-// TestReleaseVersions: the window version takes the items test moves to
-// Testing, refuses a release that leaves some of its items out, and is
-// released with its build; a hotfix gets a version of its own.
+// TestReleaseVersions: the window version refuses a release that leaves some
+// of its items out and is released with its build; a hotfix gets a version of
+// its own.
 func TestReleaseVersions(t *testing.T) {
 	d := newDeployFixture(t, versionConfig)
 	d.jira.mu.Lock()
@@ -321,16 +317,14 @@ func TestReleaseVersions(t *testing.T) {
 		t.Errorf("the Monday page, published once over three deploys:\n%s", body)
 	}
 
-	// Test moves the work to Testing into the Thursday version.
+	// The work on test is planned into the Thursday version.
 	d.at("2026-10-20 10:00")
 	d.commitFile("checked.txt", "feat: PROJ-8 checked work")
 	unchecked := d.commitFile("unchecked.txt", "feat: PROJ-1 unchecked work")
 	d.mustGraft("deploy", "test")
-	for _, key := range []string{"PROJ-1", "PROJ-8"} {
-		if got := d.fixVersionsOf(key); !slices.Equal(got, []string{"20022"}) {
-			t.Errorf("%s fix versions = %v", key, got)
-		}
-	}
+	d.jira.mu.Lock()
+	d.jira.fixVersions = map[string][]string{"PROJ-1": {"20022"}, "PROJ-8": {"20022"}}
+	d.jira.mu.Unlock()
 	d.setStatus("PROJ-8", "Ready for release")
 
 	// The release branch takes PROJ-1 back out: the release refuses while

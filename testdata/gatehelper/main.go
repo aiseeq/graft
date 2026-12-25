@@ -10,7 +10,6 @@
 //	gatehelper append <file> <w>... append the words as one line
 //	gatehelper env <file> <key>...  append KEY=value, or KEY unset, per key
 //	gatehelper serve <addr>         listen on addr until terminated
-//	gatehelper stubborn <addr>      listen on addr, ignoring SIGTERM
 //	gatehelper sleep                run until terminated
 //	gatehelper print <text>         print text
 //	gatehelper pwd <file>           write the working directory to file
@@ -23,10 +22,8 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -89,10 +86,7 @@ func run(args []string) error {
 			}
 		}
 		return nil
-	case "serve", "stubborn":
-		if args[0] == "stubborn" {
-			signal.Ignore(syscall.SIGTERM)
-		}
+	case "serve":
 		l, err := net.Listen("tcp", args[1])
 		if err != nil {
 			return fmt.Errorf("%s: %w", args[0], err)

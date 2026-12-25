@@ -13,12 +13,6 @@ import (
 	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
-// Detach makes cmd start in its own session, so it outlives graft and a
-// Ctrl-C in graft's terminal does not reach it.
-func Detach(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-}
-
 // StopOnCancel makes cmd end in order when its context does, in place of
 // SIGKILL: its first signal, grace, SIGTERM, a short grace, SIGKILL with the
 // processes it started (a child it did not stop would run on with the

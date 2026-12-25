@@ -260,43 +260,21 @@ func (l *TaskLock) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// DefaultStartTimeout is how often a service that does not name its
-// start_timeout is said to be starting still.
-const DefaultStartTimeout = 30 * time.Second
-
-// Service is a long-running local process graft starts in the background,
-// tracked by a pid file: the native-binary counterpart of a dev container.
+// Service is a long-running local process: a unit of systemd --user.
 type Service struct {
 	Desc string `yaml:"desc"`
 	// Build is a task run before start.
-	Build string  `yaml:"build"`
-	Run   Command `yaml:"run"`
-	// Stop is a shell command asked to stop the service before signals are sent.
-	Stop string `yaml:"stop"`
-	// DotEnv lists the .env keys the process gets; "all" passes the whole
-	// file, as an application reading its config from the environment needs.
-	DotEnv     DotEnvKeys `yaml:"dotenv"`
-	DotEnvSets []string   `yaml:"dotenv_sets"`
-	// Keys is the DotEnv list with the sets merged in (unused with all).
-	Keys    []DotEnvKey       `yaml:"-"`
-	Env     map[string]string `yaml:"env"`
-	Log     string            `yaml:"log"`
-	PIDFile string            `yaml:"pidfile"`
+	Build string `yaml:"build"`
 	// Addr is host:port the service listens on; ${KEY} is expanded and an
 	// empty host means localhost. start waits for it, stop waits for it to
 	// be released.
-	Addr         string        `yaml:"addr"`
-	StartTimeout time.Duration `yaml:"start_timeout"`
-	StopTimeout  time.Duration `yaml:"stop_timeout"`
-	// Lock is taken for writing while the service starts or stops.
-	Lock string `yaml:"lock"`
-	// SystemdUnit hands the service to systemd --user: start, stop, status
-	// and logs go through systemctl and journalctl, and run, pidfile, log,
-	// dotenv and env belong to the unit instead.
+	Addr string `yaml:"addr"`
+	// SystemdUnit is the unit: start, stop, status and logs go through
+	// systemctl and journalctl.
 	SystemdUnit string `yaml:"systemd_unit"`
 }
 
-// DotEnvKey is a .env key passed to a task or service. "KEY?" marks it
+// DotEnvKey is a .env key passed to a task. "KEY?" marks it
 // optional: when it is set nowhere it is left out instead of failing, for
 // programs that have their own default.
 type DotEnvKey struct {
@@ -344,7 +322,7 @@ func mergeKeys(lists ...[]DotEnvKey) []DotEnvKey {
 	return out
 }
 
-// resolveKeys merges a task's or service's own keys with the named sets.
+// resolveKeys merges a task's own keys with the named sets.
 func (c *Config) resolveKeys(where string, own []DotEnvKey, sets []string) ([]DotEnvKey, error) {
 	lists := [][]DotEnvKey{}
 	for _, name := range sets {
@@ -355,24 +333,6 @@ func (c *Config) resolveKeys(where string, own []DotEnvKey, sets []string) ([]Do
 		lists = append(lists, set)
 	}
 	return mergeKeys(append(lists, own)...), nil
-}
-
-// DotEnvKeys is a list of keys, or all of them.
-type DotEnvKeys struct {
-	All  bool
-	Keys []DotEnvKey
-}
-
-// UnmarshalYAML accepts "all" or a list of keys.
-func (d *DotEnvKeys) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind == yaml.ScalarNode {
-		if node.Value != "all" {
-			return fmt.Errorf("line %d: dotenv is a list of keys or all", node.Line)
-		}
-		d.All = true
-		return nil
-	}
-	return node.Decode(&d.Keys)
 }
 
 // TestDB describes the disposable PostgreSQL the tests run against.
@@ -849,6 +809,8 @@ func (c *Config) checkTaskCycles() error {
 	return nil
 }
 
+var unitRe = regexp.MustCompile(`^[A-Za-z0-9@._-]+\.service$`)
+
 func (c *Config) validateServices() error {
 	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		s := c.Services[name]
@@ -856,31 +818,19 @@ func (c *Config) validateServices() error {
 		if !taskNameRe.MatchString(name) {
 			return fmt.Errorf("%s: invalid name", where)
 		}
-		if err := s.validateRunner(where); err != nil {
-			return err
+		if s == nil {
+			return fmt.Errorf("%s: empty", where)
 		}
-		s.Stop = strings.TrimSpace(s.Stop)
-		if s.DotEnv.All && len(s.DotEnvSets) > 0 {
-			return fmt.Errorf("%s: dotenv: all already passes every key, dotenv_sets adds nothing", where)
+		if s.SystemdUnit == "" {
+			return fmt.Errorf("%s: systemd_unit is required", where)
 		}
-		keys, err := c.resolveKeys(where, s.DotEnv.Keys, s.DotEnvSets)
-		if err != nil {
-			return err
+		if !unitRe.MatchString(s.SystemdUnit) {
+			return fmt.Errorf("%s.systemd_unit: %q is not a name.service unit", where, s.SystemdUnit)
 		}
-		s.Keys = keys
 		if s.Build != "" {
 			if _, ok := c.Tasks[s.Build]; !ok {
 				return fmt.Errorf("%s.build: unknown task %q", where, s.Build)
 			}
-		}
-		if s.StartTimeout == 0 {
-			s.StartTimeout = DefaultStartTimeout
-		}
-		if s.StopTimeout == 0 {
-			s.StopTimeout = 10 * time.Second
-		}
-		if s.Lock != "" && !taskNameRe.MatchString(s.Lock) {
-			return fmt.Errorf("%s.lock: invalid name %q", where, s.Lock)
 		}
 	}
 	return nil
@@ -961,37 +911,6 @@ func (t *Task) TakesArgs() bool {
 func takesArgs(shell string, argv []string) bool {
 	return strings.Contains(shell, ArgsPlaceholder) ||
 		slices.ContainsFunc(argv, func(w string) bool { return strings.Contains(w, ArgsPlaceholder) })
-}
-
-var unitRe = regexp.MustCompile(`^[A-Za-z0-9@._-]+\.service$`)
-
-// validateRunner checks the fields of the way the service runs: a systemd
-// unit, or a process graft starts with a pid file and a log.
-func (s *Service) validateRunner(where string) error {
-	if s == nil {
-		return fmt.Errorf("%s: empty", where)
-	}
-	if s.SystemdUnit != "" {
-		if !unitRe.MatchString(s.SystemdUnit) {
-			return fmt.Errorf("%s.systemd_unit: %q is not a name.service unit", where, s.SystemdUnit)
-		}
-		if strings.TrimSpace(s.Stop) != "" {
-			return fmt.Errorf("%s.stop: cannot be used with systemd_unit; configure ExecStop in the unit", where)
-		}
-		if len(s.Run.Argv) > 0 || s.PIDFile != "" || s.Log != "" || s.DotEnv.All || len(s.DotEnv.Keys) > 0 || len(s.DotEnvSets) > 0 || len(s.Env) > 0 {
-			return fmt.Errorf("%s: with systemd_unit, run, pidfile, log, dotenv and env belong to the unit", where)
-		}
-		return nil
-	}
-	if len(s.Run.Argv) == 0 || s.PIDFile == "" || s.Log == "" {
-		return fmt.Errorf("%s: run, pidfile and log are required (or systemd_unit)", where)
-	}
-	for field, p := range map[string]string{"pidfile": s.PIDFile, "log": s.Log} {
-		if err := checkRelPath(where+"."+field, p); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ValidateTestDB checks t as the test_db section of .graft.yaml is checked

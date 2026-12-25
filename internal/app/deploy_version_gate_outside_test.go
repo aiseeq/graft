@@ -204,15 +204,6 @@ func TestFreezeOutsideSubtaskParentJoinedAfterFreeze(t *testing.T) {
 	}
 }
 
-func TestFixVersionAddSkipsKeysDeclaredOutsideAnyTarget(t *testing.T) {
-	var output bytes.Buffer
-	f := &fixVersionRun{app: &App{Stdout: &output}, conf: &config.FixVersion{Prefix: "Product "}, outsideKeys: map[string]bool{"PROJ-150": true}}
-	f.add(t.Context(), jira.Issue{Key: "PROJ-150"}, false, nil)
-	if len(f.unset) != 0 || !strings.Contains(output.String(), "fix version left unchanged") {
-		t.Fatalf("fix.add result unset=%v output=%q", f.unset, output.String())
-	}
-}
-
 // outsideReturned is a release version check of Y with PROJ-160, whose entry
 // is for X, back among the tops.
 func outsideReturned(t *testing.T, issue jira.Issue) (*releaseVersionCheck, *bytes.Buffer) {

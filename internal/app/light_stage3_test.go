@@ -82,7 +82,7 @@ func TestLightCommitWaitsForSlowPushAndFinishes(t *testing.T) {
 	git("init", "-q", "-b", "main")
 	git("config", "user.name", "Synthetic Test")
 	git("config", "user.email", "synthetic@example.invalid")
-	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\ngate: []\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ngate: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("base\n"), 0600); err != nil {
@@ -500,7 +500,7 @@ func TestLightFirstCommitAndAmendPreserveMetadataAndReflog(t *testing.T) {
 	git("init", "-q", "-b", "main")
 	git("config", "user.name", "Synthetic Test")
 	git("config", "user.email", "synthetic@example.invalid")
-	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\ngate: []\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ngate: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("first\n"), 0600); err != nil {

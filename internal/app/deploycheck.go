@@ -176,9 +176,6 @@ func (a *App) printDeploySummary(ctx context.Context, r *deployRun) {
 		for _, tr := range n.Transitions {
 			a.printf("- release_notes: %s", transitionSummary(tr))
 		}
-		if n.FixVersion != nil {
-			a.printf("- fix_version: prefix %q, name %q", n.FixVersion.Prefix, n.FixVersion.Name)
-		}
 		if n.Subtasks {
 			a.printf("- subtasks: follow their parent")
 		}

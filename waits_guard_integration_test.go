@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,8 +21,8 @@ import (
 //
 // Most of its time is graft's own fixed waits (a guard held for a second, the
 // pause before a busy reader is asked again), so the cases run side by side,
-// each in its own repository. Two do not: the service's port is free only
-// until another case listens, and the install case sets the environment.
+// each in its own repository. The install case does not: it sets the
+// environment.
 func TestWaitLimitsNeverFailARun(t *testing.T) {
 	t.Run("commit waits for repository lock", testWaitGuardCommitLock)
 	t.Run("heavy task waits for load lock", testWaitGuardLoadLock)
@@ -32,7 +31,6 @@ func TestWaitLimitsNeverFailARun(t *testing.T) {
 	t.Run("deploy completes when its budget lock times out", testWaitGuardBudgetLock)
 	t.Run("deploy waits for a busy fingerprint reader after its deps", testWaitGuardFingerprint)
 	t.Run("merge after task finishes past timeout", testWaitGuardMergeAfter)
-	t.Run("service becomes ready past start timeout", testWaitGuardService)
 	t.Run("install waits past deploy lock timeout", testWaitGuardInstall)
 }
 
@@ -304,29 +302,6 @@ tasks:
 	g.end(t)
 	if got := strings.TrimSpace(f.read("after-result")); got != "finished" {
 		t.Fatalf("merge task result = %q", got)
-	}
-}
-
-func testWaitGuardService(t *testing.T) {
-	port := freePort(t)
-	f := tasksRepo(t, "", map[string]string{".env": fmt.Sprintf("PORT=%d\n", port)})
-	f.write("serve-late.sh", "#!/bin/sh\nn=0; while [ ! -e ready-now ] && [ $n -lt 6000 ]; do n=$((n+1)); sleep 0.01; done\nexec "+yamlQuote(helperBin)+" serve 127.0.0.1:${PORT}\n")
-	f.write(".graft.yaml", f.read(".graft.yaml")+`services:
-  web:
-    run: [sh, serve-late.sh]
-    dotenv: [PORT]
-    addr: ':${PORT}'
-    pidfile: tmp/web.pid
-    log: tmp/web.log
-    start_timeout: 1ms
-`)
-	t.Cleanup(func() { f.graft("", "stop") })
-	t.Cleanup(func() { _ = os.WriteFile(f.path("ready-now"), nil, 0o600) })
-	g := startGraft(t, f, "start")
-	awaitSaid(t, g, "waiting for service readiness")
-	f.write("ready-now", "")
-	if said := g.end(t); !listeningOn(port) || !strings.Contains(said, "started web") {
-		t.Fatalf("service did not become ready:\n%s", said)
 	}
 }
 

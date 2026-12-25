@@ -70,17 +70,6 @@ func ConventionalType(subject string) string {
 	return ""
 }
 
-// CheckConventionalSource refuses a message whose subject is not a
-// Conventional Commits one (type(scope)!: description); git's own revert
-// subject, Revert "...", passes. source names the setting that asked for it.
-func CheckConventionalSource(msg, source string) error {
-	subject, _, _ := strings.Cut(msg, "\n")
-	if conventional.MatchString(subject) || strings.HasPrefix(subject, `Revert "`) {
-		return nil
-	}
-	return fmt.Errorf("the subject %q is not Conventional Commits (%s): type(scope): description, the type one of build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test", subject, source)
-}
-
 // BranchKey returns the first work item key in the branch name, or "" when the
 // branch names none.
 func BranchKey(branch string, pattern *regexp.Regexp) string {

@@ -20,7 +20,7 @@ func newAllowEmptyCommitRepo(t *testing.T) (string, func(...string) string) {
 	git("init", "-q", "-b", "main")
 	git("config", "user.name", "Synthetic Test")
 	git("config", "user.email", "synthetic@example.invalid")
-	projectConfig := "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\ngate: []\n"
+	projectConfig := "schema: 1\nversion: {mode: none}\ngate: []\n"
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(projectConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}

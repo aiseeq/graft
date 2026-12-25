@@ -142,7 +142,7 @@ func TestLightCommitAndAmendLexCheckStagedMarkdown(t *testing.T) {
 	for _, mode := range []string{"commit", "amend"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newRepo(t, map[string]string{
-				".graft.yaml": "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\n",
+				".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 			})
 			if mode == "amend" {
 				f.git("add", "-A")
@@ -172,7 +172,7 @@ func TestLightCommitSkipsLexWithoutStagedMarkdown(t *testing.T) {
 	for _, path := range []string{"main.go", "old.md"} {
 		t.Run(path, func(t *testing.T) {
 			files := map[string]string{
-				".graft.yaml": "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\n",
+				".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 			}
 			if path == "old.md" {
 				files[path] = "<!-- lex: /tmp/projectA/manifest/projectA-CLAUDE.md.yaml -->\n"
@@ -204,7 +204,7 @@ func TestLightCommitSkipsLexWithoutStagedMarkdown(t *testing.T) {
 
 func TestLightCommitDoesNotRaiseModules(t *testing.T) {
 	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\n",
+		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.mod":      "module example.com/projectA\n\ngo 1.24.0\n\nrequire example.com/m v1.0.0\n",
 	})
 	configDir := t.TempDir()

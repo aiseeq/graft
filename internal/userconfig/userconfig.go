@@ -143,19 +143,16 @@ func ModulesSettings() (Modules, error) {
 	return cfg.Modules, nil
 }
 
-// Commit is what graft commit asks of the messages in every project of the
-// user.
+// Commit is how commits work in every project of the user.
 type Commit struct {
-	// Conventional asks for a Conventional Commits subject.
-	Conventional bool `yaml:"conventional"`
 	// LocalBranches are branch globs whose commits stay on this machine
 	// until someone merges them: a plain git commit there passes the hook
 	// after the checks, with no gate, no version bump and no push.
 	LocalBranches []string `yaml:"local_branches"`
 }
 
-// CommitSettings is the user's commit settings; without a user config none
-// is asked for.
+// CommitSettings is the user's commit settings; without a user config there
+// are none.
 func CommitSettings() (Commit, error) {
 	cfg, _, err := Load()
 	if errors.Is(err, ErrNotFound) {

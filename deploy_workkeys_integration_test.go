@@ -91,11 +91,10 @@ func TestDeployWorkKeysAttribute(t *testing.T) {
 	wantLines(t, out, []string{"attributed to PROJ-8 instead of PROJ-5: the key is wrong"}, nil)
 }
 
-// The note goes to the work of the deploy, a done item too, whose status and
-// versions stay; a mention gets none, and {project} names the product.
+// The note goes to the work of the deploy, a done item too, whose status
+// stays; a mention gets none, and {project} names the product.
 func TestDeployWorkKeysNotes(t *testing.T) {
 	d := workKeysRepo(t)
-	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-2": {"10030"}})
 	d.mustGraft("deploy", "--unapproved", "uat")
 	d.commits(
 		"fix: PROJ-2 the part of a done item\n\nAfter PROJ-3.",
@@ -116,12 +115,6 @@ func TestDeployWorkKeysNotes(t *testing.T) {
 	if d.jira.statuses["PROJ-2"] != "Done" || d.jira.statuses["PROJ-1"] != "Testing" {
 		t.Errorf("statuses: %v", d.jira.statuses)
 	}
-	if !slices.Equal(d.jira.fixVersions["PROJ-2"], []string{"10030"}) {
-		t.Errorf("the versions of the done item changed: %v", d.jira.fixVersions["PROJ-2"])
-	}
-	if len(d.jira.fixVersions["PROJ-1"]) == 0 {
-		t.Errorf("the item in work got no version: %v", d.jira.fixVersions)
-	}
 }
 
 // {project} without the name is a config error, in the target's comment too.
@@ -129,7 +122,7 @@ func TestDeployProjectPlaceholderNeedsName(t *testing.T) {
 	d := deployRepo(t)
 	for _, replaced := range []string{
 		strings.Replace(d.read(".graft.yaml"), "    skip_keys: [PROJ-40]\n", "    skip_keys: [PROJ-40]\n    comment: \"{project}\"\n", 1),
-		strings.Replace(d.read(".graft.yaml"), "release_notes: {transitions: [{from: [In Progress], to: Testing}], fix_version", "release_notes: {comment: \"{project}\", transitions: [{from: [In Progress], to: Testing}], fix_version", 1),
+		strings.Replace(d.read(".graft.yaml"), "release_notes: {transitions: [{from: [In Progress], to: Testing}]}", "release_notes: {comment: \"{project}\", transitions: [{from: [In Progress], to: Testing}]}", 1),
 	} {
 		d.write(".graft.yaml", replaced)
 		if out, code := d.graft("", "deploy", "check", "uat"); code == 0 || !strings.Contains(out, "{project} needs release_notes.jira.project") {
@@ -703,19 +696,17 @@ func TestDeploySweepParentAsideListedOnce(t *testing.T) {
 	}
 }
 
-// A done item gets no version, so failing to tell whose it is leaves none
-// unset: the note is what is lost.
+// A done item whose history cannot be read loses its note, not the deploy.
 func TestDeployWorkKeysDoneItemUnreadHistory(t *testing.T) {
 	d := workKeysRepo(t)
-	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-2": {"10030"}})
 	d.mustGraft("deploy", "--unapproved", "uat")
 	d.jira.mu.Lock()
 	d.jira.assignees = map[string]string{"PROJ-2": "colleague"}
 	d.jira.changelogDown = true
 	d.jira.mu.Unlock()
 	d.commits("fix: PROJ-2 the part of a done item")
-	out, _ := d.graft("", "deploy", "uat")
-	wantLines(t, out, []string{"release note for PROJ-2 not posted"}, []string{"PROJ-2: fix version NOT SET"})
+	out := d.mustGraft("deploy", "uat")
+	wantLines(t, out, []string{"release note for PROJ-2 not posted"}, nil)
 }
 
 // Nobody reviews a standing item, so its subtask still goes to the reviewer.
@@ -765,24 +756,20 @@ func TestDeploySweepAcceptedSubtaskWithOwnWorkStaysPut(t *testing.T) {
 
 func TestDeployWorkKeysQuietNotes(t *testing.T) {
 	t.Run("quiet subtasks and labels", func(t *testing.T) {
-		d, out := runWorkKeysQuietDeploy(t, true, false, "")
-		assertQuietDeployResults(t, d, out, true, false, "")
+		d, out := runWorkKeysQuietDeploy(t, true, "")
+		assertQuietDeployResults(t, d, out, true, "")
 	})
-	t.Run("retry fix version after notifyUsers denial", func(t *testing.T) {
-		d, out := runWorkKeysQuietDeploy(t, true, true, "")
-		assertQuietDeployResults(t, d, out, true, true, "")
-	})
-	t.Run("comment failure keeps fix version but does not transition", func(t *testing.T) {
-		d, out := runWorkKeysQuietDeploy(t, false, false, "PROJ-3")
-		assertQuietDeployResults(t, d, out, false, false, "PROJ-3")
+	t.Run("an item whose comment failed does not move", func(t *testing.T) {
+		d, out := runWorkKeysQuietDeploy(t, false, "PROJ-3")
+		assertQuietDeployResults(t, d, out, false, "PROJ-3")
 	})
 	t.Run("without quiet all items get comments", func(t *testing.T) {
-		d, out := runWorkKeysQuietDeploy(t, false, false, "")
-		assertQuietDeployResults(t, d, out, false, false, "")
+		d, out := runWorkKeysQuietDeploy(t, false, "")
+		assertQuietDeployResults(t, d, out, false, "")
 	})
 }
 
-func runWorkKeysQuietDeploy(t *testing.T, quiet, denyNotifyUsers bool, failComment string) (*deployFixture, string) {
+func runWorkKeysQuietDeploy(t *testing.T, quiet bool, failComment string) (*deployFixture, string) {
 	t.Helper()
 	d := workKeysRepo(t)
 	if quiet {
@@ -795,13 +782,11 @@ func runWorkKeysQuietDeploy(t *testing.T, quiet, denyNotifyUsers bool, failComme
 		d.write(".graft.yaml", strings.Replace(config, old, newConfig, 1))
 		d.mustFixtureCommit("docs: enable quiet release notes")
 	}
-	d.jira.setVersions(productVersions(), map[string][]string{})
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-1"], d.jira.statuses["PROJ-2"], d.jira.statuses["PROJ-3"] = "In Progress", "In Progress", "In Progress"
 	d.jira.assignees["PROJ-3"] = "me"
 	d.jira.parents = map[string]string{"PROJ-1": "PROJ-20"}
 	d.jira.labels = map[string][]string{"PROJ-2": {"internal"}}
-	d.jira.failNotifyUsers = denyNotifyUsers
 	if failComment != "" {
 		d.jira.failComments = []string{failComment}
 	}
@@ -817,22 +802,13 @@ func runWorkKeysQuietDeploy(t *testing.T, quiet, denyNotifyUsers bool, failComme
 	return d, out
 }
 
-func assertQuietDeployResults(t *testing.T, d *deployFixture, out string, quiet, retried bool, failedComment string) {
+func assertQuietDeployResults(t *testing.T, d *deployFixture, out string, quiet bool, failedComment string) {
 	t.Helper()
 	comments, moved := d.jira.snapshot()
-	requests := d.jira.editRequestsSnapshot()
-	queries := map[string][]string{}
-	for _, request := range requests {
-		queries[request.key] = append(queries[request.key], request.notifyUsers)
-	}
 	for _, key := range []string{"PROJ-1", "PROJ-2", "PROJ-3"} {
 		d.jira.mu.Lock()
-		versions := slices.Clone(d.jira.fixVersions[key])
 		status := d.jira.statuses[key]
 		d.jira.mu.Unlock()
-		if !slices.Contains(versions, "10010") {
-			t.Errorf("%s fix versions = %v, want 10010\n%s", key, versions, out)
-		}
 		if key == failedComment {
 			if status != "In Progress" || slices.Contains(moved, key) {
 				t.Errorf("failed-comment task %s status=%q moved=%v, want no transition\n%s", key, status, moved, out)
@@ -850,9 +826,6 @@ func assertQuietDeployResults(t *testing.T, d *deployFixture, out string, quiet,
 		if len(comments["PROJ-3"]) != 0 {
 			t.Errorf("failed comment was recorded: %v", comments["PROJ-3"])
 		}
-		if got := queries["PROJ-3"]; !slices.Equal(got, []string{""}) {
-			t.Errorf("failed-comment fix-version requests = %v, want one ordinary PUT", got)
-		}
 		return
 	}
 	if quiet {
@@ -866,33 +839,10 @@ func assertQuietDeployResults(t *testing.T, d *deployFixture, out string, quiet,
 				t.Errorf("%s occurs %d times, want once\n%s", message, strings.Count(out, message), out)
 			}
 		}
-		for key, want := range map[string][]string{
-			"PROJ-1": {"false"}, "PROJ-2": {"false"}, "PROJ-3": {""},
-		} {
-			if retried {
-				if key == "PROJ-3" {
-					want = []string{""}
-				} else {
-					want = []string{"false", ""}
-				}
-				if key != "PROJ-3" {
-					line := "release note for " + key + ": Jira rejected notifyUsers=false; retried with notifications enabled"
-					if strings.Count(out, line) != 1 {
-						t.Errorf("%s occurs %d times, want once\n%s", line, strings.Count(out, line), out)
-					}
-				}
-			}
-			if !slices.Equal(queries[key], want) {
-				t.Errorf("%s fix-version query sequence = %v, want %v", key, queries[key], want)
-			}
-		}
 	} else {
 		for _, key := range []string{"PROJ-1", "PROJ-2", "PROJ-3"} {
 			if len(comments[key]) != 1 {
 				t.Errorf("%s comments = %v, want one", key, comments[key])
-			}
-			if got := queries[key]; !slices.Equal(got, []string{""}) {
-				t.Errorf("%s fix-version requests = %v, want PUT without notifyUsers", key, got)
 			}
 		}
 	}

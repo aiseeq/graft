@@ -23,7 +23,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/message"
 	"github.com/aiseeq/graft/v2/internal/proc"
-	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
@@ -985,9 +984,6 @@ func (s *mergeState) buildCandidate() error {
 	if err := s.captureVersions(); err != nil {
 		return err
 	}
-	if err := s.checkConventionalMessage(); err != nil {
-		return err
-	}
 	s.mode = s.opts.Mode
 	if s.mode == "rebase" {
 		if err := s.buildRebaseCandidate(); err != nil {
@@ -1026,24 +1022,6 @@ func (s *mergeState) captureVersions() error {
 	}
 	s.trunkVersion, err = mergeVersionAt(s.repo, s.A, s.cfg)
 	return err
-}
-
-func (s *mergeState) checkConventionalMessage() error {
-	if s.opts.Message == "" {
-		return nil
-	}
-	uc, err := userconfig.CommitSettings()
-	if err != nil {
-		return err
-	}
-	conventional, source := uc.Conventional, "user config commit.conventional"
-	if s.cfg.Commit.Conventional != nil {
-		conventional, source = *s.cfg.Commit.Conventional, ".graft.yaml commit.conventional"
-	}
-	if conventional {
-		return message.CheckConventionalSource(s.message, source)
-	}
-	return nil
 }
 
 func (s *mergeState) buildRebaseCandidate() error {

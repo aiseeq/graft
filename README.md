@@ -89,7 +89,6 @@ limits:                          # graft stats marks tasks over them, by median 
   commit: 10s                    # default 10s: commit or amend, waits and push included
   light: 10s                     # default 10s: boundary of a heavy command; a project cannot override this one
 commit:
-  conventional: true             # default false: refuse a subject that is not Conventional Commits
   local_branches: ['nightly/*']  # branches where plain git commit is allowed
 modules:
   latest: [github.com/someone/, example.org/team/] # raise these modules before release and install
@@ -106,13 +105,8 @@ install:
 `host/path`, without a scheme or a user. A remote that matches a private prefix
 is private whatever public prefix also matches.
 
-A project's `limits`, `commit.conventional` and `remote_heavy` override these.
-`false` overrides `true`, and a project's `remote_heavy` replaces the user's as
-a whole.
-
-With `commit.conventional`, a subject is `type(scope)!: description` with the
-type build, chore, ci, docs, feat, fix, perf, refactor, revert, style or test.
-git's own `Revert "..."` passes.
+A project's `limits` and `remote_heavy` override these, and its `remote_heavy`
+replaces the user's as a whole.
 
 `commit.local_branches` are branches whose commits stay on this machine until
 the project merges them, such as edits a scheduled tool leaves for review. A
@@ -845,7 +839,7 @@ needs `--heavy`.
 | `graft <task> [-- args]` / `graft run <task> [-- args]` | run a task with its deps; `--rerun [TEST]` repeats its failed tests one by one |
 | `graft tasks` | list every task, building blocks included |
 | `graft start` / `stop` / `restart [service]` | background services, all of them without a name |
-| `graft logs <service> [--lines N] [-f]` | the end of a service's log or journal; `-f` follows it |
+| `graft logs <service> [--lines N] [-f]` | the end of a service's journal; `-f` follows it |
 | `graft status` | services, the test database, held locks |
 | `graft locks` / `graft queue` | who holds graft's locks, and what the head of the heavy queue waits for |
 | `graft cancel [<pid>...]` | list the graft commands you started that wait or run, or stop the named ones ([Stopping a step](#stopping-a-step)). A release past its gate still finishes its tag and push, so the answer `ended` does not say whether the work was done |
@@ -1138,7 +1132,6 @@ start at the repository root and use forward slashes. In exception paths `*` and
 schema: 1                       # required
 graft: '>=0.5.0'                # optional: the oldest graft this config works with
 limits: {gate: 30s, task: 8m}   # overrides the user config, then built-in defaults
-commit: {conventional: false}   # overrides the user config
 merge:                          # see graft merge
   deps: [test]                  # tasks after the merge's gate and content checks
   after: [generate-types]       # tasks in your tree after the trunk moves
@@ -1488,7 +1481,7 @@ tasks:
 
 cache_exclude: [docs/**]       # paths the task cache does not key on
 
-dotenv_sets:                   # key lists several tasks and services share
+dotenv_sets:                   # key lists several tasks share
   db: [DB_HOST, DB_NAME, 'DB_POOL?']
 ```
 
@@ -2124,46 +2117,28 @@ They link the journals and provide the command key for `load.order: cost`:
 
 ## Services
 
-Local processes that run in the background while you work.
+Local processes that run in the background while you work, as units of
+`systemd --user`.
 
 ```yaml
 services:
   api:
     desc: the API server
     build: build                 # a task to run before the start
-    run: [bin/app, serve]
-    dotenv: all                  # the whole .env, or a list of keys
-    env: {LOG_FORMAT: json}
-    addr: ':${API_PORT}'         # ${KEY} from the environment or .env
-    pidfile: tmp/api.pid
-    log: tmp/api.log             # appended to, one header line per start
-    start_timeout: 30s           # default; how often it reports a wait
-    stop: "curl -fsS -X POST http://localhost:8080/stop"   # optional
-    stop_timeout: 10s            # default; time to stop before a signal
-    lock: work-tree              # held for writing while starting or stopping
-  worker:
-    systemd_unit: worker.service # a systemd --user unit
-    addr: ':9090'                # optional here too
+    systemd_unit: api.service    # required
+    addr: ':${API_PORT}'         # optional; ${KEY} from the environment or .env
 ```
 
-A service needs `run`, `pidfile` and `log`, or a `systemd_unit`. For a unit
 graft uses `systemctl` and `journalctl`, with a `daemon-reload` first when the
-unit file changed; `run`, `stop`, `pidfile`, `log`, `dotenv` and `env` belong to
-the unit then, and are an error here.
+unit file changed. The command, its environment and its log belong to the unit.
 
 `graft start` refuses an `addr` that something else listens on. Then it runs
-`build`, starts the process and waits until it listens. Without `addr` the
-process must live for a second. `start_timeout` is not a deadline: graft waits
-as long as the process lives. When it exits, graft prints the end of the log.
+`build`, starts the unit and waits until the unit is active and `addr` listens.
+The wait has no deadline: every 30 seconds graft says what it waits for, and it
+fails when the unit fails or stops.
 
-`graft stop` sends `SIGTERM`, or runs `stop` first. This is a shell command in
-the project root with the service's environment. The command and the service
-share one `stop_timeout`. If the command fails or the time runs out, graft sends
-`SIGTERM`, and `SIGKILL` after another `stop_timeout`, to every process of the
-service's session, so a server started through `go run` stops too. If the
-kernel cannot signal them safely (no `pidfd_open`), graft says so and
-`graft stop` fails. With `addr` it then waits until the address is free, for
-another `stop_timeout` at most, and fails if it is not.
+`graft stop` stops the unit. With `addr` it then waits until the address is
+free, for 10 seconds at most, and fails if it is not.
 
 `graft restart` of a service that runs builds it first. While the build waits in
 the queue or runs, and when it is refused or fails, the old process stays up.
@@ -2173,16 +2148,7 @@ another tool write a new file and rename it into place
 (`cp dist/web bin/web.new && mv bin/web.new bin/web`). When the build has to
 write over that file, run `graft stop`, then `graft start`.
 
-After a service has died, `graft start` works at once. If nothing is left of the
-service, `stop` and `restart` succeed too. If processes of its session are left,
-`stop` or `restart` fails once: it names them and the session (see them with
-`ps -s <SID>`), sends them no signal and removes the pid file, so the next
-command works. Stop those processes yourself.
-
-If graft cannot tell whether a live process is the service, it fails and keeps
-the pid file: look at the process, then stop it or remove the file yourself.
-
-`graft logs <service>` prints the end of the log; `-f` follows it.
+`graft logs <service>` prints the end of the journal; `-f` follows it.
 
 ## Test database
 
@@ -2540,7 +2506,6 @@ deploy:
             keep_assignee_labels: [internal]   # these stay with their assignee
             require_comment: "How to check"    # no move without this comment
         glint: low              # no move while glint finds low and above
-        fix_version: {prefix: "Product v"}     # or name, see below
     prod:
       env: prod
       deps: [test]
@@ -2643,19 +2608,19 @@ What the commit on the target decides:
 - The script's own status, with `the deploy script failed with exit status N;
   nothing recorded`.
 - 1 for a refusal, and also when the script succeeded but something after it
-  failed: a fix version or an assignee is not set, the Jira versions or the
-  release page are not kept, the take-back, withheld or freeze record was not
-  written, or HEAD moved or the tree changed during the run (then the deployed
-  commit is not recorded). The lines above name what is left.
+  failed: an assignee is not set, the Jira versions or the release page are not
+  kept, the take-back, withheld or freeze record was not written, or HEAD moved
+  or the tree changed during the run (then the deployed commit is not recorded).
+  The lines above name what is left.
 - 3 when the target is live and recorded but `merge_into_trunk` failed, with
   `deployment succeeded, trunk merge failed`. It wins over 1. A script can exit
   3 too, so automation reads that line and not the status alone.
 
 A failed ticket note or Jira move is a warning and does not change the status.
-Neither do release notes skipped because Jira cannot be read, unless the target
-has `fix_version`, nor a failed write of `deployed_sha` (`the deployed commit is
-not recorded`). In that case write the commit into the file by hand before the
-next deploy, which reads from it what goes out.
+Neither do release notes skipped because Jira cannot be read, nor a failed write
+of `deployed_sha` (`the deployed commit is not recorded`). In the last case write
+the commit into the file by hand before the next deploy, which reads from it what
+goes out.
 
 ### Checking a deploy
 
@@ -2837,9 +2802,8 @@ An `outside_version` entry works only in the release of that version: other work
 of the version goes out in the same deploy, and the version is unreleased and
 approved by everybody. Then the deploy prints `ships dormant outside <version>`,
 and the release page lists the item only there. In any other release it is read
-as a plain entry, so the item must be in an approved version. `fix_version`
-never puts such an item back into a version, but the contents check of
-`release_version` still refuses a dormant item that has no commits in the
+as a plain entry, so the item must be in an approved version. The contents check
+of `release_version` still refuses a dormant item that has no commits in the
 release.
 
 A refusal for an item outside the version says who took it out, when Jira's
@@ -2850,9 +2814,9 @@ that only collects work use `skip_keys` and `non_release_parents`.
 
 ### Release notes and transitions
 
-After a deploy, graft comments on the items whose work it delivered, sets their
-fix version and moves them. It needs a previously recorded commit to know what
-was delivered. An item gets this only when:
+After a deploy, graft comments on the items whose work it delivered and moves
+them. It needs a previously recorded commit to know what was delivered. An item
+gets this only when:
 
 - it is assigned to the owner of the Jira token, now or at some point before;
 - it is not in a to-do status, in `skip_statuses` or in `skip_keys`;
@@ -2892,22 +2856,9 @@ held. With keys it takes only items whose work is on the target. When the
 findings left are accepted as an item of their own, name that open item with
 `--glint-ticket KEY` on the deploy or the handover, and the items move.
 
-**`fix_version`** adds the nearest unreleased, unarchived version of the item's
-project to it and keeps the versions it has:
-
-- `prefix`: the earliest release date wins, an overdue version included, and
-  undated ones come last. `name` with `{dd}`, `{mm}` and `{yy}` takes the
-  earliest day in the name, and a name that almost follows the template is an
-  error.
-- A version somebody has already approved is passed over: its list is final.
-- No version or two equally near ones is an error, printed as `fix version NOT
-  SET`. The rest of the deploy goes on.
-- The Jira account needs only the right to edit the item.
-
 **`quiet`** leaves out the comment on subtasks or on items with the labels, and
 nothing else. The parent of a quiet subtask gets one comment per deploy, but no
-fix version and no move. Moves still notify by e-mail: Jira can silence only the
-fix version edit, and only for project administrators.
+move. Moves still notify by e-mail.
 
 **`description_words`** lists word roots, in any case, that a description meant
 for readers should not use. `graft deploy check` and `graft deploy` remind you

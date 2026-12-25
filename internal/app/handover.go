@@ -267,8 +267,8 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 	if len(still) > 0 {
 		errs = append(errs, fmt.Errorf("%d of %s are still held (see above)", len(still), target))
 	}
-	if len(mover.unset.assignee) > 0 {
-		errs = append(errs, fmt.Errorf("the assignee is not set on %s (see above)", strings.Join(mover.unset.assignee, ", ")))
+	if len(mover.unassigned) > 0 {
+		errs = append(errs, fmt.Errorf("the assignee is not set on %s (see above)", strings.Join(mover.unassigned, ", ")))
 	}
 	return errors.Join(errs...)
 }
