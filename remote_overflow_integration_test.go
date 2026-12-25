@@ -20,7 +20,6 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
-	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
 func fakeGlint(t *testing.T, f *fixture) (string, string) {
@@ -59,7 +58,7 @@ func writeHostGlint(t *testing.T, state, host, path, sum string) {
 }
 
 func TestUserRemoteHeavyGlintGoesWhenInstallCopiedIt(t *testing.T) {
-	f, state := userRemoteRepo(t, "  lint:\n    heavy: true\n    run: [[glint, check, ./...]]\n")
+	f, state := userRemoteRootRepo(t, "  lint:\n    heavy: true\n    run: [[glint, check, ./...]]\n")
 	path, sum := fakeGlint(t, f)
 	writeHostGlint(t, state, "pc", path, sum)
 	loaded(t, state)
@@ -77,7 +76,7 @@ func TestUserRemoteHeavyGlintStaysWithoutTheSameCopy(t *testing.T) {
 	for _, c := range []struct{ name, sum, extra, vet, reason string }{
 		{"missing", "", "", "", "glint here ("},
 		{"different", strings.Repeat("a", 64), "", "", "glint here ("},
-		{"cpuprofile", "", "--cpuprofile=cpu.out", "", "only go test and go vet"},
+		{"cpuprofile", "", "--cpuprofile=cpu.out", "", "writes a profile where it runs"},
 		// go vet beside it may go: the glint copy alone keeps the task here.
 		{"beside go vet", strings.Repeat("a", 64), "", "[go, vet, ./...], ", "glint here ("},
 	} {
@@ -86,7 +85,7 @@ func TestUserRemoteHeavyGlintStaysWithoutTheSameCopy(t *testing.T) {
 			if c.extra != "" {
 				run += ", " + c.extra
 			}
-			f, state := userRemoteRepo(t, "  lint:\n    heavy: true\n    run: ["+c.vet+"["+run+"]]\n")
+			f, state := userRemoteRootRepo(t, "  lint:\n    heavy: true\n    run: ["+c.vet+"["+run+"]]\n")
 			path, _ := fakeGlint(t, f)
 			if c.sum != "" {
 				writeHostGlint(t, state, "pc", path, c.sum)
@@ -143,7 +142,7 @@ func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
 		{"no packages", "", func(*testing.T, *fixture, string) {}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f, state := userRemoteRepo(t, "  lint:\n    heavy: true\n"+c.task+"    run: [[glint, check, ./...]]\n"+linkConfig)
+			f, state := userRemoteRootRepo(t, "  lint:\n    heavy: true\n"+c.task+"    run: [[glint, check, ./...]]\n"+linkConfig)
 			path, sum := fakeGlint(t, f)
 			writeHostGlint(t, state, "pc", path, sum)
 			if err := os.MkdirAll(filepath.Join(f.work, "web"), 0o755); err != nil {
@@ -165,16 +164,12 @@ func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
 	}
 }
 
-func TestUserRemoteHeavyGlintInABusyGateSplit(t *testing.T) {
+func TestUserRemoteHeavyGlintInASplitGate(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	path, sum := fakeGlint(t, f)
 	writeHostGlint(t, state, "pc", path, sum)
 	config := strings.Replace(splitGateConfig, "  unit:\n    heavy: true\n    remote: true\n    run: [[go, test, -count=1, ./...]]\n", "  unit:\n    heavy: true\n    remote: true\n    run: [[go, vet, ./...], [glint, check, ./...]]\n", 1)
 	f.write(".graft.yaml", config)
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:unit\x00go vet ./...":      {100},
-		"work:unit\x00glint check ./...": {100},
-	})
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
 	calls := callsOf(t, state)
@@ -254,7 +249,7 @@ func TestInstallRsyncUsesBoundedBatchSSH(t *testing.T) {
 }
 
 // userRemoteRepo is a Go project without remote_heavy on a machine whose
-// user config names one, in its default when: busy. Its run logs the argv
+// user config names one. Its run logs the argv
 // to calls and runs it here, or exits 125, a path that broke, while the
 // file broken exists; up answers while the file up exists. The machine is
 // calm until the test loads it.
@@ -264,6 +259,15 @@ func userRemoteRepo(t *testing.T, tasks string) (f *fixture, state string) {
 	writeFile(t, filepath.Join(state, "run.sh"), `[ -e "`+filepath.Join(state, "broken")+`" ] && { echo connection to pc lost >&2; exit 125; }`+"\n"+
 		`echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\nexec \"$@\"\n")
 	return userRemoteRepoRun(t, tasks, state, "[sh, "+yamlQuote(filepath.Join(state, "run.sh"))+"]"), state
+}
+
+// userRemoteRootRepo is userRemoteRepo whose run takes {root}, so that graft
+// sees what a step writes there.
+func userRemoteRootRepo(t *testing.T, tasks string) (f *fixture, state string) {
+	t.Helper()
+	state = t.TempDir()
+	writeFile(t, filepath.Join(state, "run.sh"), `shift; echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\nexec \"$@\"\n")
+	return userRemoteRepoRun(t, tasks, state, "[sh, "+yamlQuote(filepath.Join(state, "run.sh"))+", '{root}']"), state
 }
 
 // userRemoteRepoRun is userRemoteRepo with run as remote_heavy's run, its
@@ -459,7 +463,7 @@ func TestRemoteHeavyPCQueueTimeoutRequiresWorkerLastLine(t *testing.T) {
 }
 
 func TestRemoteHeavyGateQueueTimeoutWaitIsExcludedFromLimit(t *testing.T) {
-	f, state := busyGateHostWaitRepo(t, false)
+	f, state := splitGateHostWaitRepo(t, false)
 	cfg, err := os.ReadFile(filepath.Join(f.work, ".graft.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -570,8 +574,8 @@ func TestRemoteHeavyHostWaitIsExcludedFromTaskLimit(t *testing.T) {
 	}
 }
 
-func TestRemoteHeavyHostWaitIsExcludedFromBusyGateLimit(t *testing.T) {
-	f, state := busyGateHostWaitRepo(t, true)
+func TestRemoteHeavyHostWaitIsExcludedFromSplitGateLimit(t *testing.T) {
+	f, state := splitGateHostWaitRepo(t, true)
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
 	if strings.Contains(out, "over the limit") {
@@ -589,7 +593,7 @@ func TestRemoteHeavyHostWaitIsExcludedFromBusyGateLimit(t *testing.T) {
 		}
 	}
 	if gate.Task == "" {
-		t.Fatal("busy gate task stats were not recorded")
+		t.Fatal("gate task stats were not recorded")
 	}
 	if gate.WaitWhy["host"] < 3.9 {
 		t.Errorf("gate stats did not record the host admission wait: wall=%0.3fs wait=%0.3fs why=%v; want host wait >=3.9s", gate.WallS, gate.WaitS, gate.WaitWhy)
@@ -607,7 +611,7 @@ func TestRemoteHeavyHostWaitIsExcludedFromBusyGateLimit(t *testing.T) {
 }
 
 func TestRemoteHeavyGateWithoutHostWaitExceedsLimit(t *testing.T) {
-	f, state := busyGateHostWaitRepo(t, false)
+	f, state := splitGateHostWaitRepo(t, false)
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
 	if !strings.Contains(out, "over the limit") {
@@ -623,7 +627,7 @@ func TestRemoteHeavyGateWithoutHostWaitExceedsLimit(t *testing.T) {
 	}
 }
 
-func busyGateHostWaitRepo(t *testing.T, reportWait bool) (*fixture, string) {
+func splitGateHostWaitRepo(t *testing.T, reportWait bool) (*fixture, string) {
 	t.Helper()
 	f, state := userRemoteRepo(t, "")
 	cfg := strings.Replace(splitGateConfig,
@@ -635,10 +639,6 @@ func busyGateHostWaitRepo(t *testing.T, reportWait bool) (*fixture, string) {
 		notice = "echo 'graft: unit: heavy, admitted after 4.000s' >&2\n"
 	}
 	writeFile(t, filepath.Join(state, "run.sh"), "sleep 4\n"+notice+"exit 0\n")
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:unit\x00sh -c true":   {100},
-		"work:unit\x00go vet ./...": {100},
-	})
 	return f, state
 }
 
@@ -689,29 +689,24 @@ func callsOf(t *testing.T, state string) string {
 	return string(data)
 }
 
-// TestUserRemoteHeavyOverflowsWhenBusy: the user config's remote_heavy
-// takes a heavy task only when this machine's queue would not start it now;
-// on a calm machine it runs here, as without remote_heavy.
-func TestUserRemoteHeavyOverflowsWhenBusy(t *testing.T) {
+// TestUserRemoteHeavyTakesTheTask: the user config's remote_heavy takes a
+// heavy task and exec --heavy whether this machine is calm or busy.
+func TestUserRemoteHeavyTakesTheTask(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks)
-	if out := f.mustGraft("vet"); strings.Contains(out, "on pc") || callsOf(t, state) != "" {
-		t.Fatalf("a calm machine sent vet to pc:\n%s\ncalls: %q", out, callsOf(t, state))
-	}
-	loaded(t, state)
-	out := f.mustGraft("vet")
-	if !strings.Contains(out, "graft: vet: heavy, on pc") {
-		t.Errorf("a busy machine kept vet here:\n%s", out)
-	}
-	if calls := callsOf(t, state); !strings.Contains(calls, "go vet ./...") {
-		t.Errorf("run got %q, want the go vet step", calls)
-	}
-	out = f.mustGraft("exec", "--heavy", "--", "go", "vet", "./...")
-	if !strings.Contains(out, "on pc") || strings.Count(callsOf(t, state), "go vet") != 2 {
-		t.Errorf("exec --heavy of go vet on a busy machine stayed here:\n%s\ncalls: %q", out, callsOf(t, state))
+	for i, runnable := range []int{0, 30} {
+		setRunnable(t, filepath.Join(state, "proc"), runnable)
+		out := f.mustGraft("vet")
+		if !strings.Contains(out, "graft: vet: heavy, on pc") || strings.Count(callsOf(t, state), "go vet ./...") != 2*i+1 {
+			t.Errorf("%d runnable: vet stayed here:\n%s\ncalls: %q", runnable, out, callsOf(t, state))
+		}
+		out = f.mustGraft("exec", "--heavy", "--", "go", "vet", "./...")
+		if !strings.Contains(out, "on pc") || strings.Count(callsOf(t, state), "go vet") != 2*i+2 {
+			t.Errorf("%d runnable: exec --heavy of go vet stayed here:\n%s\ncalls: %q", runnable, out, callsOf(t, state))
+		}
 	}
 }
 
-func TestUserRemotePriorityOverflowsBehindLoadQueue(t *testing.T) {
+func TestUserRemoteTakesTasksBehindLoadQueue(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks)
 	lockPath := filepath.Join(state, "cache", "graft", "load.lock")
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
@@ -725,7 +720,7 @@ func TestUserRemotePriorityOverflowsBehindLoadQueue(t *testing.T) {
 
 	ordinary, code := f.graft("", "vet")
 	if code != 0 || !strings.Contains(ordinary, "on pc") {
-		t.Fatalf("ordinary task did not overflow behind load.lock: exit %d\n%s", code, ordinary)
+		t.Fatalf("ordinary task did not go to the host behind load.lock: exit %d\n%s", code, ordinary)
 	}
 
 	budget, err := loadgate.NewBudget(t.TempDir(), 500*time.Millisecond)
@@ -739,16 +734,16 @@ func TestUserRemotePriorityOverflowsBehindLoadQueue(t *testing.T) {
 	)
 	priority, code := prio.graft("", "vet")
 	if code != 0 || !strings.Contains(priority, "on pc") {
-		t.Fatalf("priority task did not overflow behind load.lock: exit %d\n%s", code, priority)
+		t.Fatalf("priority task did not go to the host behind load.lock: exit %d\n%s", code, priority)
 	}
 	if got := strings.Count(callsOf(t, state), "go vet ./..."); got != 2 {
 		t.Fatalf("remote go vet calls = %d; want ordinary and priority tasks", got)
 	}
 }
 
-// TestUserRemoteHeavyKeepsOtherStepsHere: from the user config only go test
-// and go vet steps that write no file go to the host, unless the task says
-// remote: true; the others say why they stay and wait in the queue here.
+// TestUserRemoteHeavyKeepsOtherStepsHere: from the user config a step that
+// needs this machine, or whose writes graft could not see on the host, stays
+// here, unless the task says remote: true; it says why and waits in the queue.
 func TestUserRemoteHeavyKeepsOtherStepsHere(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks)
 	for _, task := range []string{"build", "script"} {
@@ -895,7 +890,7 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 }
 
 // TestProjectRemoteHeavyWinsOverTheUsers: a project's own remote_heavy
-// replaces the user's whole, and keeps its default when: always.
+// replaces the user's whole.
 func TestProjectRemoteHeavyWinsOverTheUsers(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks)
 	own := filepath.Join(state, "own-calls")
@@ -1050,38 +1045,6 @@ func TestUserRemoteHeavyStopsACancelledStepWithSIGTERM(t *testing.T) {
 	}
 }
 
-// A task at the runnable threshold overflows to the host.
-func TestUserRemoteHeavyOverflowsAtRunnableLimit(t *testing.T) {
-	f, state := userRemoteRepo(t, overflowTasks)
-	setRunnable(t, filepath.Join(state, "proc"), 22)
-	out := f.mustGraft("vet")
-	if !strings.Contains(out, "graft: vet: heavy, on pc") || !strings.Contains(callsOf(t, state), "go vet ./...") {
-		t.Errorf("behind a held queue vet stayed here:\n%s\ncalls: %q", out, callsOf(t, state))
-	}
-	setRunnable(t, filepath.Join(state, "proc"), 0)
-	// A graft a step of an admitted task starts does not queue: it runs here.
-	admitted := *f
-	admitted.env = append(slices.Clone(f.env), "GRAFT_ADMITTED=1")
-	if out := admitted.mustGraft("exec", "--heavy", "--", "go", "vet", "./..."); strings.Contains(out, "on pc") || strings.Count(callsOf(t, state), "go vet") != 1 {
-		t.Errorf("an admitted exec went to pc behind the queue it does not wait for:\n%s\ncalls: %q", out, callsOf(t, state))
-	}
-	// A priority task still uses the FIFO queue. With no earlier waiter, it
-	// runs here while calm; when busy, the overflow policy sends it to the host.
-	budget, err := loadgate.NewBudget(t.TempDir(), time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prio := *f
-	prio.env = append(slices.Clone(f.env), loadgate.EnvPriority+"=deploy", loadgate.EnvBudget+"="+budget)
-	if out := prio.mustGraft("exec", "--heavy", "--", "go", "vet", "./..."); strings.Contains(out, "on pc") || strings.Count(callsOf(t, state), "go vet") != 1 {
-		t.Errorf("a task with a priority on a calm machine went to pc:\n%s\ncalls: %q", out, callsOf(t, state))
-	}
-	loaded(t, state)
-	if out := prio.mustGraft("exec", "--heavy", "--", "go", "vet", "./..."); !strings.Contains(out, "on pc") {
-		t.Errorf("a task with a priority on a busy machine stayed here:\n%s\ncalls: %q", out, callsOf(t, state))
-	}
-}
-
 // TestUserRemoteHeavyTestFindsTheStandardLibrary: the host does not get this
 // machine's environment, so a go test sent there runs without the GOROOT
 // graft sets here for a -trimpath test; the test still finds its GOROOT.
@@ -1206,24 +1169,17 @@ func TestExecBrokenRemotePathRunsHere(t *testing.T) {
 }
 
 // TestHeavyTaskLineSaysWhyItStayedHere: the task line of a heavy task that
-// had a host and ran here says why: a calm machine, which graft also says,
-// or inside an admitted heavy task, which it does not; one sent to the host
-// says nothing.
+// had a host and ran here says why; one sent to the host says nothing, inside
+// an admitted heavy task too.
 func TestHeavyTaskLineSaysWhyItStayedHere(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks+`  outer:
     heavy: true
     remote: false
     run: [[graft, vet]]
 `)
-	if out := f.mustGraft("vet"); !strings.Contains(out, "graft: vet: heavy, on this machine: "+tasks.WhyNotBusy+"\n") {
-		t.Errorf("a calm machine does not say the task stays here:\n%s", out)
-	}
-	f.mustGraft("build")
-	if out := f.mustGraft("outer"); strings.Contains(out, tasks.WhyInsideHeavy) {
-		t.Errorf("a task inside an admitted one says it stays here:\n%s", out)
-	}
-	loaded(t, state)
 	f.mustGraft("vet")
+	f.mustGraft("build")
+	f.mustGraft("outer")
 	var got []string
 	for _, l := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
 		if l.Kind == "task" {
@@ -1231,11 +1187,10 @@ func TestHeavyTaskLineSaysWhyItStayedHere(t *testing.T) {
 		}
 	}
 	want := []string{
-		"vet: |this machine would not make it wait",
-		"build: |only go test and go vet steps that write no file can use user remote_heavy",
-		"vet: |inside an admitted heavy task, which waits for the machine",
-		"outer: |the task has remote: false",
 		"vet: pc|",
+		"build: |remote_heavy.run names no {root}, so graft cannot see what the step writes on the host",
+		"vet: pc|",
+		"outer: |the task has remote: false",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("task lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

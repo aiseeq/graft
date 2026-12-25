@@ -17,6 +17,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"go.yaml.in/yaml/v3"
 )
 
 // heldWrapper is a runner whose admission here comes on grant.
@@ -90,7 +91,6 @@ func TestWrapperStartsEarlyOnlyWhenNothingIsHeld(t *testing.T) {
 		{name: "confirm", task: config.Task{Run: first, Confirm: "sudo"}},
 		{name: "rerun", task: config.Task{Run: first}, with: func(_ *testing.T, _ *Runner, f *frame) { f.rerun = &rerunRequest{} }},
 		{name: "no host", task: config.Task{Run: first}, with: func(_ *testing.T, r *Runner, _ *frame) { r.remoteHeavy = nil }},
-		{name: "host when busy", task: config.Task{Run: first}, with: func(_ *testing.T, r *Runner, _ *frame) { r.remoteHeavy = &config.RemoteHeavy{When: "busy"} }},
 		{name: "local only", task: config.Task{Run: first}, with: func(_ *testing.T, r *Runner, _ *frame) { r.LocalOnly = true }},
 		{name: "asked here", task: config.Task{Run: first}, with: func(t *testing.T, _ *Runner, _ *frame) { t.Setenv(HeavyEnv, "local") }},
 		{name: "inside heavy", task: config.Task{Run: first}, with: func(_ *testing.T, r *Runner, _ *frame) { r.heavy = 1 }},
@@ -666,4 +666,8 @@ func TestWrapperOfThisRepositoryWaitsLate(t *testing.T) {
 			t.Errorf("%s would wait before its first step", name)
 		}
 	}
+}
+
+func yamlScalar(value string) yaml.Node {
+	return yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }

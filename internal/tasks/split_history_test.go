@@ -187,7 +187,7 @@ func TestSplitGateLightStepUnderAdmission(t *testing.T) {
 		return iosched.Placement{}, nil
 	}
 	halfMode = func() (int64, int, time.Time, error) { return 0, 0, time.Time{}, nil }
-	if err := r.enterSplit(t.Context(), "local", "6G", "", false); err != nil {
+	if err := r.enterSplit(t.Context(), "local", "6G", false); err != nil {
 		t.Fatal(err)
 	}
 	if configured != 1 || !asked || released || r.splitLeave == nil {

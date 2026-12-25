@@ -815,7 +815,7 @@ func TestExecHeavyUnlistableTreeRunsHere(t *testing.T) {
 	}
 }
 
-// TestWrapsHostWrites: only the user's host under when: always, for a step
+// TestWrapsHostWrites: only the user's host, for a step
 // without remote:, with run naming the tree's root, is wrapped.
 func TestWrapsHostWrites(t *testing.T) {
 	yes := true
@@ -828,7 +828,6 @@ func TestWrapsHostWrites(t *testing.T) {
 	}{
 		"always":           {user: true, rh: config.RemoteHeavy{When: "always", Run: run}, task: &config.Task{}, want: true},
 		"exec":             {user: true, rh: config.RemoteHeavy{When: "always", Run: run}, want: true},
-		"busy":             {user: true, rh: config.RemoteHeavy{When: "busy", Run: run}, task: &config.Task{}},
 		"project's host":   {rh: config.RemoteHeavy{When: "always", Run: run}, task: &config.Task{}},
 		"remote: true":     {user: true, rh: config.RemoteHeavy{When: "always", Run: run}, task: &config.Task{Remote: &yes}},
 		"run with no root": {user: true, rh: config.RemoteHeavy{When: "always", Run: []string{"worker", "pc", "--"}}, task: &config.Task{}},
@@ -837,7 +836,7 @@ func TestWrapsHostWrites(t *testing.T) {
 		if got := r.wrapsHostWrites(c.task); got != c.want {
 			t.Errorf("%s: wrapsHostWrites = %v, want %v", name, got, c.want)
 		}
-		wantGit := c.user && c.rh.When != "busy" && (c.task == nil || c.task.Remote == nil)
+		wantGit := c.user && (c.task == nil || c.task.Remote == nil)
 		if got := r.wrapsHostGit(c.task); got != wantGit {
 			t.Errorf("%s: wrapsHostGit = %v, want %v", name, got, wantGit)
 		}
@@ -1238,10 +1237,7 @@ func TestRememberedBuiltinGateStepKeepsStatsMemoryTerm(t *testing.T) {
 	if eligible, err := r.gateHasEligible(gate); err != nil || eligible {
 		t.Fatalf("gate eligibility = (%v, %v), want the remembered built-in step kept here", eligible, err)
 	}
-	_, clear, err := r.gateStepLine(&gate[0], step, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, clear := r.gateStepLine(&gate[0], step, 1, 1)
 	r.recordStep(step.Source, stats.Usage{}, 0, "", true)
 	clear()
 

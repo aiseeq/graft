@@ -51,20 +51,22 @@ func TestGateWithAdvisoryHistoryLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode != "admission-error" {
-				data := "remote_heavy: {host: hostA, up: [/bin/true], run: [/bin/true], when: busy}\n"
+				data := "remote_heavy: {host: hostA, up: [/bin/true], run: [/bin/true]}\n"
 				if err := os.WriteFile(filepath.Join(cfgDir, "graft", "config.yaml"), []byte(data), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
+			userConfig := filepath.Join(cfgDir, "graft", "config.yaml")
 			oldLoad, oldBusy := loadGateHistory, checkMachineBusy
 			t.Cleanup(func() { loadGateHistory, checkMachineBusy = oldLoad, oldBusy })
 			reads := 0
 			loadGateHistory = func(_, _ string, _ time.Time) ([]stats.Record, error) { reads++; return nil, nil }
-			checks := 0
 			checkMachineBusy = func(context.Context, string, string, userconfig.MachineLoad, string, io.Writer) (bool, error) {
-				checks++
-				if mode == "split-error" && checks == 2 {
-					return false, errors.New("split check failed")
+				if mode == "split-error" {
+					// The split reads the settings after this check.
+					if err := os.WriteFile(userConfig, []byte("remote_heavy: {}\n"), 0600); err != nil {
+						return false, err
+					}
 				}
 				return true, nil
 			}
@@ -107,7 +109,7 @@ func TestGateWithAdvisoryHistoryLifecycle(t *testing.T) {
 			if mode == "admission-error" && (err == nil || !strings.Contains(err.Error(), "admission failed")) {
 				t.Fatalf("admission error: %v", err)
 			}
-			if mode == "split-error" && (err == nil || !strings.Contains(err.Error(), "split check failed")) {
+			if mode == "split-error" && (err == nil || !strings.Contains(err.Error(), "remote_heavy.host")) {
 				t.Fatalf("split error: %v", err)
 			}
 			if strings.HasPrefix(mode, "success") && err != nil {
@@ -287,7 +289,7 @@ func TestRemoteFallbackUpgradesLightRemainderToAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.enterSplit(context.Background(), stats.GateTask, "", "", true); err != nil {
+	if err := r.enterSplit(context.Background(), stats.GateTask, "", true); err != nil {
 		t.Fatal(err)
 	}
 	if admitted != 1 || r.heavy != 1 || r.lightRemainder {
@@ -340,7 +342,7 @@ func TestLightRemainderLocalStepsDoNotRequestAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.enterSplit(context.Background(), stats.GateTask, "", "", false); err != nil {
+			if err := r.enterSplit(context.Background(), stats.GateTask, "", false); err != nil {
 				t.Fatal(err)
 			}
 			if admitted != 0 || r.heavy != 1 || !r.lightRemainder {
@@ -357,7 +359,7 @@ func TestLightRemainderLocalStepsDoNotRequestAdmission(t *testing.T) {
 }
 
 func TestSplitLocalStepNamesFillThreads(t *testing.T) {
-	cfg, err := config.Parse([]byte("schema: 1\nversion: {mode: none}\ntasks:\n  work:\n    run: [\"echo -p {threads}\"]\n"))
+	cfg, err := config.Parse([]byte("schema: 1\nversion: {mode: none}\ntasks:\n  work:\n    remote: false\n    run: [\"echo -p {threads}\"]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

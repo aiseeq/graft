@@ -1373,7 +1373,7 @@ func pastLoadReason(reason string) (string, error) {
 }
 
 // execSyntax is graft exec's usage, in its error and in graft help.
-const execSyntax = "graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]"
+const execSyntax = "graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>]] -- <command> [args]"
 
 // execCmd is graft exec; its own failures, usage too, exit app.ExitGraft
 // (run).
@@ -1390,7 +1390,7 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 	// graft runs a test_db step on remote_heavy's host without --heavy: the
 	// host's run has admitted it.
 	lightTestDB := opts.TestDB && os.Getenv(tasks.HeavyOriginEnv) != "host"
-	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || len(pass) > 0)) {
+	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Cores > 0 || opts.MemoryMax != "" || len(pass) > 0)) {
 		return execUsage()
 	}
 	if err := exportExecEnv(pass, local); err != nil {
@@ -1466,25 +1466,16 @@ func parseExecValueFlag(args []string, opts *app.ExecOptions, pass *[]string, us
 			return 0, err
 		}
 		opts.Cores = cores
-	case "--memory-max", "--memory-high":
-		return parseExecMemoryFlag(args, opts, usage)
+	case "--memory-max":
+		if len(args) < 2 {
+			return 0, usage
+		}
+		if _, _, err := memorymax.Parse(args[1]); err != nil {
+			return 0, fmt.Errorf("%w: exec --memory-max %q: %w", errUsage, args[1], err)
+		}
+		opts.MemoryMax = args[1]
 	default:
 		return 0, usage
-	}
-	return 2, nil
-}
-
-func parseExecMemoryFlag(args []string, opts *app.ExecOptions, usage error) (int, error) {
-	if len(args) < 2 {
-		return 0, usage
-	}
-	if _, _, err := memorymax.Parse(args[1]); err != nil {
-		return 0, fmt.Errorf("%w: exec %s %q: %w", errUsage, args[0], args[1], err)
-	}
-	if args[0] == "--memory-max" {
-		opts.MemoryMax = args[1]
-	} else {
-		opts.MemoryHigh = args[1]
 	}
 	return 2, nil
 }

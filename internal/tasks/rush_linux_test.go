@@ -142,7 +142,7 @@ func TestRushSecondAdmissionContinues(t *testing.T) {
 	r.Root = projectB
 	firstCtx, firstCancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer firstCancel()
-	leave, err := r.enterHeavy(firstCtx, ExecTask, "", "")
+	leave, err := r.enterHeavy(firstCtx, ExecTask, "")
 	if err != nil {
 		t.Fatalf("first admission: %v\n%s", err, &stderr)
 	}
@@ -154,7 +154,7 @@ func TestRushSecondAdmissionContinues(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	leave, err = r.enterHeavy(ctx, ExecTask, "", "")
+	leave, err = r.enterHeavy(ctx, ExecTask, "")
 	if err != nil {
 		t.Fatalf("second admission: %v\n%s", err, &stderr)
 	}
@@ -327,7 +327,7 @@ func TestRushRemotePlacementContinuesAfterRootExits(t *testing.T) {
 	t.Setenv(loadgate.RootEnv, fmt.Sprintf("%d:%d", pid, stat.StartTime))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	remote, _, err := r.chooseHeavyPlacement(ctx, "build", "", "", func() (bool, string, error) { return true, "", nil })
+	remote, _, err := r.chooseHeavyPlacement(ctx, "build", func() (bool, string, error) { return true, "", nil })
 	if err != nil || !remote {
 		t.Fatalf("dispatch under the inherited root: remote %t, error %v", remote, err)
 	}

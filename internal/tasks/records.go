@@ -202,10 +202,10 @@ func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use s
 		c.Result = stats.ResultFail
 	}
 	c.Host = r.hostOf(f)
-	if f.mixedLoadMachine && r.remoteHeavy != nil {
+	if f.mixedStepHosts && r.remoteHeavy != nil {
 		c.Host = "local + " + r.remoteHeavy.Host
-	} else if f.loadMachineSet {
-		c.Host = f.loadMachine
+	} else if f.stepsHostSet {
+		c.Host = f.stepsHost
 	}
 	if c.Host == "" {
 		c.Host = "local"

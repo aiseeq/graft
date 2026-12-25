@@ -464,40 +464,32 @@ func TestGoLanguage(t *testing.T) {
 	}
 }
 
-// TestGateStaticcheckHereAsBefore: a gate under when: busy, and one whose
-// host does not answer, keep staticcheck here in the order of the gate.
-func TestGateStaticcheckHereAsBefore(t *testing.T) {
-	for name, change := range map[string][2]string{"busy": {"when: always", "when: busy"}, "down": {"/bin/true", "/bin/false"}} {
-		t.Run(name, func(t *testing.T) {
-			g := newStaticcheckGate(t)
-			g.changeSub(t)
-			path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
-			writeTestFile(t, path, strings.Replace(readTestFile(t, path), change[0], change[1], 1))
-			var out, log bytes.Buffer
-			if err := g.runner(g.cfg, &out, &log).Gate(context.Background()); err != nil {
-				t.Fatalf("gate: %v\n%s", err, log.String())
-			}
-			if got := g.analyzed(t); g.callCount(t) != 0 || g.admitted != 1 || !slices.Equal(got, []string{"here" + analyzeArgs + "."}) {
-				t.Fatalf("host calls %d, admitted here %d, analyzed %q\n%s", g.callCount(t), g.admitted, got, log.String())
-			}
-			inOrder(t, out.String(), "gate 5/6: "+staticcheckStep+"\n", "gate 6/6: "+staticcheckSubStep+"\n")
-		})
+// TestGateStaticcheckHereWithTheHostDown: a gate whose host does not answer
+// keeps staticcheck here in the order of the gate.
+func TestGateStaticcheckHereWithTheHostDown(t *testing.T) {
+	g := newStaticcheckGate(t)
+	g.changeSub(t)
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	writeTestFile(t, path, strings.Replace(readTestFile(t, path), "/bin/true", "/bin/false", 1))
+	var out, log bytes.Buffer
+	if err := g.runner(g.cfg, &out, &log).Gate(context.Background()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, log.String())
 	}
+	if got := g.analyzed(t); g.callCount(t) != 0 || g.admitted != 1 || !slices.Equal(got, []string{"here" + analyzeArgs + "."}) {
+		t.Fatalf("host calls %d, admitted here %d, analyzed %q\n%s", g.callCount(t), g.admitted, got, log.String())
+	}
+	inOrder(t, out.String(), "gate 5/6: "+staticcheckStep+"\n", "gate 6/6: "+staticcheckSubStep+"\n")
 }
 
-// TestStaticcheckUnderBusyStaysHere: a split gate under when: busy does not
-// count staticcheck among the steps for the host.
-func TestStaticcheckUnderBusyStaysHere(t *testing.T) {
+// TestStaticcheckAloneSplitsTheGate: staticcheck counts among the steps for
+// the host.
+func TestStaticcheckAloneSplitsTheGate(t *testing.T) {
 	g := newStaticcheckGate(t)
 	r := g.runner(g.cfg, io.Discard, io.Discard)
 	defer r.end(r.begin(context.Background(), stats.GateTask), nil)
-	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", Run: []string{"x"}, When: "busy"}
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", Run: []string{"x"}}
 	gs := gateStep{step: config.Step{Source: staticcheckStep}, task: &config.Task{Dir: "."}}
-	if ok, err := r.gateHasEligible([]gateStep{gs}); ok || err != nil {
-		t.Fatalf("eligible under busy: %v, %v", ok, err)
-	}
-	r.remoteHeavy.When = "always"
 	if ok, err := r.gateHasEligible([]gateStep{gs}); !ok || err != nil {
-		t.Fatalf("eligible under always: %v, %v", ok, err)
+		t.Fatalf("eligible: %v, %v", ok, err)
 	}
 }

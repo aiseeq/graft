@@ -200,23 +200,3 @@ func TestProjectRemoteGateBuiltinModules(t *testing.T) {
 		}
 	}
 }
-
-func TestProjectRemoteGateBuiltinWhenBusy(t *testing.T) {
-	f, state := projectBuiltinRepo(t)
-	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "threads: 4, broken_exit", "threads: 4, when: busy, broken_exit", 1))
-	out := f.mustGraft("gate")
-	seen := map[string]bool{}
-	for _, rec := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
-		if rec.Kind == "step" && (rec.Step == tasks.GoVetSource || rec.Step == tasks.GoFixSource) && rec.Host == "" && rec.Here == tasks.WhyInsideHeavy {
-			seen[rec.Step] = true
-		}
-		if rec.Kind == "task" && rec.Task == "unit" && rec.Host == "" && rec.Here == tasks.WhyInsideHeavy {
-			seen["unit"] = true
-		}
-	}
-	for _, name := range []string{tasks.GoVetSource, tasks.GoFixSource, "unit"} {
-		if !seen[name] {
-			t.Errorf("%s did not use admitted heavy placement: %+v\n%s", name, seen, out)
-		}
-	}
-}

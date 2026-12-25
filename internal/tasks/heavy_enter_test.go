@@ -182,7 +182,7 @@ func TestHeavyTaskWaitsForLateScopeEntry(t *testing.T) {
 	r := m.runner(&stderr)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	leave, err := r.enterHeavy(ctx, ExecTask, "", "")
+	leave, err := r.enterHeavy(ctx, ExecTask, "")
 	if err != nil {
 		t.Fatalf("enterHeavy: %v; want the task to go on once in its scope", err)
 	}
@@ -213,7 +213,7 @@ func TestHeavyTaskRunsOutsideScopeSystemdRefuses(t *testing.T) {
 	r := m.runner(&stderr)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	leave, err := r.enterHeavy(ctx, ExecTask, "", "")
+	leave, err := r.enterHeavy(ctx, ExecTask, "")
 	if err != nil {
 		t.Fatalf("enterHeavy: %v; want the task to run outside the scope", err)
 	}
@@ -236,7 +236,7 @@ func TestHeavyAdmissionNoticeWithInheritedAdmission(t *testing.T) {
 	t.Setenv(AdmittedEnv, "1")
 	var stderr bytes.Buffer
 	r := m.runner(&stderr)
-	leave, err := r.enterHeavy(context.Background(), "nested", "", "")
+	leave, err := r.enterHeavy(context.Background(), "nested", "")
 	if err != nil {
 		t.Fatalf("enterHeavy: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestHeavyAdmissionNoticeInsideHeavyTask(t *testing.T) {
 	var stderr bytes.Buffer
 	r := m.runner(&stderr)
 	r.heavy = 1
-	leave, err := r.enterHeavy(context.Background(), "inner", "", "")
+	leave, err := r.enterHeavy(context.Background(), "inner", "")
 	if err != nil {
 		t.Fatalf("enterHeavy: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestHeavyTaskPanicInPlacementGivesAdmissionUp(t *testing.T) {
 				t.Error("enterHeavy returned; want the placement's panic")
 			}
 		}()
-		_, _ = r.enterHeavy(context.Background(), ExecTask, "", "")
+		_, _ = r.enterHeavy(context.Background(), ExecTask, "")
 	}()
 	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
 		t.Fatalf("records after the panic: %q %q; want the admission given up", reserves, admitted)
@@ -306,7 +306,7 @@ func TestHeavyTaskPanicAfterAdmissionGivesAdmissionUp(t *testing.T) {
 	var caught any
 	func() {
 		defer func() { caught = recover() }()
-		_, _ = r.enterHeavy(context.Background(), ExecTask, "", "")
+		_, _ = r.enterHeavy(context.Background(), ExecTask, "")
 	}()
 	if caught != "synthetic admission notice panic" {
 		t.Fatalf("recovered %v; want the admission notice panic", caught)
@@ -325,7 +325,7 @@ func TestHeavyTaskRefusedAdmissionKeepsFrameAdmission(t *testing.T) {
 	r.frames = append(r.frames, earlier)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := r.enterHeavy(ctx, ExecTask, "", ""); err == nil {
+	if _, err := r.enterHeavy(ctx, ExecTask, ""); err == nil {
 		t.Fatal("entered with a cancelled context; want the admission refused")
 	}
 	if earlier.releaseAdmission == nil {

@@ -59,7 +59,7 @@ func TestPriorityWaitNamesLiveAdmissions(t *testing.T) {
 	setLoadavg(t, 1)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	now := time.Now()
-	pastLoad := ".graft.yaml past_load: tl abc12345:1"
+	pastLoad := "tl abc12345:1"
 	releasePriority1 := putAdmissionRecord(t, path, liveAdmission{Admitted: now, Task: "projectA:exec:bash", Priority: true, PastLoad: pastLoad})
 	defer releasePriority1()
 	releasePriority2 := putAdmissionRecord(t, path, liveAdmission{Admitted: time.Now().Add(time.Second), Task: "projectA:exec:bash", Priority: true, PastLoad: pastLoad})
@@ -90,7 +90,7 @@ func TestPriorityWaitNamesOldAdmissionOnLoad(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	release := putAdmissionRecord(t, path, liveAdmission{
 		Admitted: old,
-		Task:     "projectA:exec:old", Priority: true, PastLoad: ".graft.yaml past_load: tl abc12345:1",
+		Task:     "projectA:exec:old", Priority: true, PastLoad: "tl abc12345:1",
 	})
 	defer release()
 	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
@@ -123,7 +123,7 @@ func TestPriorityWaitNamesResumingAdmissionOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	// A resume writes the new admitted record before it removes the old one.
 	for _, admitted := range []string{"2026-01-01T10:00:00Z", "2026-01-01T10:05:00Z"} {
-		release, err := lock.Reserve(filepath.Dir(path), admittedPattern(path), fmt.Appendf(nil, `{"task":"projectA:gate","priority":true,"past_load":".graft.yaml past_load: tl abc12345:1","admitted":%q,"admission_id":"same"}`, admitted))
+		release, err := lock.Reserve(filepath.Dir(path), admittedPattern(path), fmt.Appendf(nil, `{"task":"projectA:gate","priority":true,"past_load":"tl abc12345:1","admitted":%q,"admission_id":"same"}`, admitted))
 		if err != nil {
 			t.Fatal(err)
 		}

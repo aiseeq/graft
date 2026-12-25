@@ -1235,9 +1235,3 @@ func gateIndexSource(path string) (string, error) {
 	sum := sha256.Sum256([]byte(absolute))
 	return hex.EncodeToString(sum[:]), nil
 }
-
-func gateIndexMalformedInRange(idx *gateFileIndex, start, end int64) int {
-	first := sort.Search(len(idx.Malformed), func(i int) bool { return idx.Malformed[i] >= start })
-	last := sort.Search(len(idx.Malformed), func(i int) bool { return idx.Malformed[i] >= end })
-	return last - first
-}

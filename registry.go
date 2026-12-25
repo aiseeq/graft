@@ -145,7 +145,7 @@ var registrySpecs = []registrySpec{
 	{path: "tasks", rest: "none"}, {path: "start", rest: "args"},
 	{path: "stop", rest: "args"}, {path: "restart", rest: "args"},
 	{path: "logs", rest: "args", source: "logs"},
-	{path: "exec", rest: "after-dashdash", manual: "--heavy --past-load --local --test-db --env --cores --memory-max --memory-high", values: "--past-load --env --cores --memory-max --memory-high"},
+	{path: "exec", rest: "after-dashdash", manual: "--heavy --past-load --local --test-db --env --cores --memory-max", values: "--past-load --env --cores --memory-max"},
 	{path: "reap", rest: "after-dashdash"},
 	{path: "cancel", rest: "args"},
 	{path: "stats", rest: "none", source: "stats"},

@@ -43,11 +43,11 @@ var verdictPoll = 500 * time.Millisecond
 // earlyStart is a heavy task that runs what needs no admission while its
 // ticket is in the queue.
 type earlyStart struct {
-	frame           *frame
-	q               *localQueue
-	path            string // the file of AdmissionEnv
-	memMax, memHigh string
-	leave           func() error // set once a step took the admission
+	frame  *frame
+	q      *localQueue
+	path   string // the file of AdmissionEnv
+	memMax string
+	leave  func() error // set once a step took the admission
 }
 
 // admitted tells whether the queue has let the task in already.
@@ -72,7 +72,7 @@ func (r *Runner) awaitsOuter() bool {
 // for as long as the queue.
 func (r *Runner) startsEarly(f *frame, name string, t *config.Task) bool {
 	if r.heavy > 0 || r.early != nil || os.Getenv(AdmittedEnv) != "" || f.rerun != nil ||
-		r.LocalOnly || os.Getenv(HeavyEnv) == "local" || r.remoteHeavy == nil || r.remoteHeavy.When == "busy" ||
+		r.LocalOnly || os.Getenv(HeavyEnv) == "local" || r.remoteHeavy == nil ||
 		t.Lock != nil || t.TestDB || t.Confirm != "" || r.Config.StackTask(name) || r.Config.StackBuild(name) {
 		return false
 	}
@@ -187,9 +187,9 @@ func literalWord(parts []syntax.WordPart) string {
 
 // enterEarly queues a heavy task and lets it go on; leave withdraws the ticket
 // if nothing needed this machine.
-func (r *Runner) enterEarly(ctx context.Context, f *frame, name, memMax, memHigh string) (func() error, error) {
+func (r *Runner) enterEarly(ctx context.Context, f *frame, name, memMax string) (func() error, error) {
 	// The host's steps have helpers here: they too run under the ceiling.
-	if err := r.holdCeiling(ctx, name, memMax, memHigh); err != nil {
+	if err := r.holdCeiling(ctx, name, memMax); err != nil {
 		return nil, err
 	}
 	q, err := r.queueLocal(name)
@@ -232,7 +232,7 @@ func (r *Runner) enterEarly(ctx context.Context, f *frame, name, memMax, memHigh
 		return os.WriteFile(path, []byte(admissionPending+"\n"+reason), 0o600)
 	})
 	q.resume(ctx)
-	e := &earlyStart{frame: f, q: q, path: path, memMax: memMax, memHigh: memHigh}
+	e := &earlyStart{frame: f, q: q, path: path, memMax: memMax}
 	r.early = e
 	return func() error {
 		r.early = nil
@@ -262,7 +262,7 @@ func (r *Runner) takeEarly(ctx context.Context) error {
 	keepWaitsAfter(&e.q.adm, stood)
 	e.frame.waitedBehind = e.q.adm.WaitedBehind
 	e.frame.queued = e.q
-	leave, err := r.admitHeavy(ctx, e.frame.task, e.memMax, e.memHigh)
+	leave, err := r.admitHeavy(ctx, e.frame.task, e.memMax)
 	if err != nil {
 		return err
 	}

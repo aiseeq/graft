@@ -37,9 +37,6 @@ func (gs *gateStep) staticcheckToSend() bool { return gs.plan != nil && !gs.plan
 // steps to the host first, before it waits for anything. Those for the host
 // move next to the go checks, to go with them as one command.
 func (r *Runner) planStaticchecks(ctx context.Context, steps []gateStep) []gateStep {
-	if !r.pcFirst() {
-		return steps
-	}
 	var checks, send, rest []gateStep
 	for i := range steps {
 		gs := &steps[i]
@@ -80,9 +77,6 @@ func (r *Runner) planStaticcheckStep(ctx context.Context, gs *gateStep) (*static
 // splitStaticcheckHere sets why the staticcheck step gs of a split gate stays
 // here, until done; free when it has nothing to check and needs no admission.
 func (r *Runner) splitStaticcheckHere(ctx context.Context, gs *gateStep) (free bool, done func(), err error) {
-	if !r.pcFirst() {
-		return false, func() {}, nil
-	}
 	why := gs.here
 	switch {
 	case gs.plan != nil && gs.plan.skip:

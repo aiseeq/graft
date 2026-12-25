@@ -209,14 +209,14 @@ func TestR3LeaveOnceDoesNotReleaseNewAdmission(t *testing.T) {
 		admitted.Add(1)
 		return loadgate.Admission{}, func() error { released.Add(1); return nil }, nil
 	}
-	first, e := r.enterHeavy(t.Context(), "first", "", "")
+	first, e := r.enterHeavy(t.Context(), "first", "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	if e = first(); e != nil {
 		t.Fatal(e)
 	}
-	second, e := r.enterHeavy(t.Context(), "second", "", "")
+	second, e := r.enterHeavy(t.Context(), "second", "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -367,7 +367,7 @@ func TestReviewBlockedWriter(t *testing.T) {
 					f := &frame{remote: true}
 					r.frames = []*frame{f}
 					r.remoteHeavy = &config.RemoteHeavy{Host: "probe"}
-					leave, err := r.enterHeavy(t.Context(), "remote-step", "", "")
+					leave, err := r.enterHeavy(t.Context(), "remote-step", "")
 					if err != nil {
 						done <- err
 						return

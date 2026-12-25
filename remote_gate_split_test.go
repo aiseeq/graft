@@ -7,11 +7,10 @@ import (
 	"testing"
 )
 
-// TestBusyGateKeepsHereAStepItsTaskKeepsHere: a split gate sends eligible
-// steps to the host and keeps tasks without remote: true on this machine.
-func TestBusyGateKeepsHereAStepItsTaskKeepsHere(t *testing.T) {
-	// One gate holds the three kinds, each its own task and test name: the
-	// remote: true task makes it split, and every step waits for one calm.
+// TestSplitGateSendsTheGoTestOfAnyTaskButRemoteFalse: a split gate sends the
+// go test of a task whatever it says of remote: and heavy:, and keeps only
+// that of a task with remote: false here.
+func TestSplitGateSendsTheGoTestOfAnyTaskButRemoteFalse(t *testing.T) {
 	kinds := map[string]string{
 		"Heavy": "    heavy: true\n",
 		"Plain": "",
@@ -24,60 +23,42 @@ func TestBusyGateKeepsHereAStepItsTaskKeepsHere(t *testing.T) {
 	}
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig, "  - task: script\n", gate+"  - task: script\n", 1)+tasks)
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:gate\x00go vet ./...":           {100},
-		"work:unit\x00go test -count=1 ./...": {100},
-	})
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
 	calls := callsOf(t, state)
-	for name := range kinds {
-		if strings.Contains(calls, "Local"+name) {
-			t.Errorf("the go test step of local-%s, a task without remote: true, went to pc: %q\n%s", strings.ToLower(name), calls, out)
-		}
-		if !strings.Contains(out, "go test -run Local"+name+" ./...") {
-			t.Errorf("the go test step of local-%s did not run:\n%s", strings.ToLower(name), out)
-		}
-	}
-	const genericHere = "the gate only sends steps of remote: true tasks to user remote_heavy"
-	const remoteFalseHere = "the task has remote: false"
+	const keptHere = "the task has remote: false"
 	foundHere := map[string]string{}
 	for _, rec := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
 		if rec.Kind == "step" && strings.HasPrefix(rec.Task, "local-") {
-			foundHere[rec.Task] = rec.Here
+			foundHere[rec.Task] = rec.Host + "|" + rec.Here
 		}
 	}
-	for task, want := range map[string]string{
-		"local-heavy": genericHere,
-		"local-plain": genericHere,
-		"local-kept":  remoteFalseHere,
-	} {
-		if foundHere[task] != want {
-			t.Errorf("%s here = %q, want %q", task, foundHere[task], want)
+	for name, want := range map[string]string{"Heavy": "pc|", "Plain": "pc|", "Kept": "|" + keptHere} {
+		if sent := strings.Contains(calls, "go test -run Local"+name+" ./..."); sent != (want == "pc|") {
+			t.Errorf("the go test of local-%s went to pc: %v, want %v: %q\n%s", strings.ToLower(name), sent, !sent, calls, out)
 		}
-		if strings.Contains(out, want) {
-			t.Errorf("non-vouched placement reason for %s leaked to output:\n%s", task, out)
+		if got := foundHere["local-"+strings.ToLower(name)]; got != want {
+			t.Errorf("local-%s ran at %q, want %q", strings.ToLower(name), got, want)
 		}
+	}
+	if strings.Contains(out, keptHere) {
+		t.Errorf("the reason of a step kept by remote: false leaked to output:\n%s", out)
 	}
 	if !strings.Contains(calls, "go test -count=1 ./...") {
 		t.Errorf("the remote: true task's go test did not go to pc: %q\n%s", calls, out)
 	}
 }
 
-// TestBusyGateWithoutRemoteTasksSendsBuiltinVet: a gate none of whose tasks
-// has remote: true still splits for its built-in vet, while its task waits
-// for this machine.
-func TestBusyGateWithoutRemoteTasksSendsBuiltinVet(t *testing.T) {
+// TestSplitGateRecordsWhyGofmtStays: a gate splits for its built-in vet, and
+// its gofmt says in the stats why it ran here.
+func TestSplitGateRecordsWhyGofmtStays(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig, "    remote: true\n", "", 1))
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
 	calls := callsOf(t, state)
-	if !strings.Contains(calls, "go vet ./...") {
+	if !strings.Contains(calls, "go vet ./...") || !strings.Contains(out, "the rest waits for this machine") {
 		t.Errorf("the built-in go vet did not go to pc: %q\n%s", calls, out)
-	}
-	if strings.Contains(calls, "go test -count=1 ./...") || !strings.Contains(out, "busy here") {
-		t.Errorf("the gate task did not stay here in a split gate: %q\n%s", calls, out)
 	}
 	if !strings.Contains(out, "starting after") {
 		t.Errorf("the gate did not wait for this machine:\n%s", out)
@@ -93,9 +74,9 @@ func TestBusyGateWithoutRemoteTasksSendsBuiltinVet(t *testing.T) {
 	}
 }
 
-// TestBusyGateWithoutEligibleStepsWaitsWhole keeps a gate together when it
+// TestSplitGateWithoutEligibleStepsWaitsWhole keeps a gate together when it
 // has no built-in Go checks and no remote: true task checks.
-func TestBusyGateWithoutEligibleStepsWaitsWhole(t *testing.T) {
+func TestSplitGateWithoutEligibleStepsWaitsWhole(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\ngo_vet: {enabled: false, reason: checks disabled in this test}\n"+
 		"gate: [{task: script}]\ntasks:\n  script:\n    run: [[sh, -c, 'echo here >> out']]\n")
@@ -104,23 +85,19 @@ func TestBusyGateWithoutEligibleStepsWaitsWhole(t *testing.T) {
 	if calls := callsOf(t, state); calls != "" {
 		t.Errorf("a gate without eligible steps went to pc: %q\n%s", calls, out)
 	}
-	if strings.Contains(out, "gate: busy here") || !strings.Contains(out, "starting after") {
+	if strings.Contains(out, "the rest waits for this machine") || !strings.Contains(out, "starting after") {
 		t.Errorf("the gate did not wait here as a whole:\n%s", out)
 	}
 }
 
-// TestBusyGateStepsGetTheirThreads: a gate that splits places each step
+// TestSplitGateStepsGetTheirThreads: a gate that splits places each step
 // first, so a step here gets this machine's threads as GOMAXPROCS over the
 // environment's, and one on the host the host's. Neither keeps inherited -p.
-func TestBusyGateStepsGetTheirThreads(t *testing.T) {
+func TestSplitGateStepsGetTheirThreads(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	payload := observeRemotePayload(t, state, "go")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig, "gate:\n",
 		"go_fmt: {enabled: false, reason: the test has no go files to format}\ngate:\n  - [sh, -c, 'echo first procs=$GOMAXPROCS flags=$GOFLAGS threads=$GRAFT_THREADS >> out']\n", 1))
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:gate\x00go vet ./...":           {100},
-		"work:unit\x00go test -count=1 ./...": {100},
-	})
 	f.env = append(f.env, "GOMAXPROCS=1", "GOFLAGS=-p=1")
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
@@ -138,7 +115,7 @@ func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 	}
 }
 
-func TestBusySplitGateSendsRemoteVouchedShellStep(t *testing.T) {
+func TestSplitGateSendsRemoteVouchedShellStep(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	hostDir := filepath.Join(state, "pc-work")
 	writeFile(t, filepath.Join(hostDir, "placeholder"), "")
@@ -177,14 +154,11 @@ exec "$@"
 	if _, err := os.Stat(filepath.Join(installDir, "tool")); err != nil {
 		t.Errorf("remote: true install step was not performed locally: %v\n%s", err, out)
 	}
-	const localReason = "the gate only sends steps of remote: true tasks to user remote_heavy"
+	const localReason = "remote_heavy.run names no {root}, so graft cannot see what the step writes on the host"
 	const directReason = "only built-in go vet and go fix -diff steps can use user remote_heavy"
 	const installReason = "install steps run on this machine"
 	const mixedReason = "a split gate sends a step of a remote: true task only when it is the whole task"
-	if strings.Contains(out, localReason) || strings.Contains(out, directReason) {
-		t.Errorf("non-vouched step reasons should be stats-only:\n%s", out)
-	}
-	for _, line := range []string{"graft: unit: " + mixedReason, "graft: light: " + mixedReason, "graft: installer: " + installReason} {
+	for _, line := range []string{"graft: gate: " + directReason, "graft: plain: " + localReason, "graft: unit: " + mixedReason, "graft: light: " + mixedReason, "graft: installer: " + installReason} {
 		if strings.Count(out, line) != 1 {
 			t.Errorf("expected one reason line %q:\n%s", line, out)
 		}
@@ -229,7 +203,7 @@ exec "$@"
 	}
 }
 
-func TestBusySplitGateReportsNestedRemoteTaskReason(t *testing.T) {
+func TestSplitGateReportsNestedRemoteTaskReason(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig,
 		"gate:\n  - task: unit\n", "gate:\n  - task: parent\n  - task: unit\n", 1)+
@@ -252,7 +226,7 @@ func TestBusySplitGateReportsNestedRemoteTaskReason(t *testing.T) {
 	}
 }
 
-func TestBusyGateRemoteGoCheckWithInstallStillGoesToHost(t *testing.T) {
+func TestSplitGateRemoteGoCheckWithInstallStillGoesToHost(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write("cmd/tool/main.go", "package main\nfunc main() {}\n")
 	installDir := filepath.Join(state, "installed")

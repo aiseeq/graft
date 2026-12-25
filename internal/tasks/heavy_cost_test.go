@@ -142,7 +142,7 @@ func TestRecordCostStartsAtTheFirstAdmission(t *testing.T) {
 			f.start = f.start.Add(-time.Hour)
 			f.use.User, f.use.Sys = tc.before.User, tc.before.Sys
 			f.use.Wait, f.use.WaitSpans = tc.before.Wait, tc.before.WaitSpans
-			leave, err := r.admitHeavy(t.Context(), "install", "", "")
+			leave, err := r.admitHeavy(t.Context(), "install", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,7 +152,7 @@ func TestRecordCostStartsAtTheFirstAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			// A later step with an admission of its own takes nothing back.
-			if leave, err = r.admitHeavy(t.Context(), "install", "", ""); err != nil {
+			if leave, err = r.admitHeavy(t.Context(), "install", ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := leave(); err != nil {

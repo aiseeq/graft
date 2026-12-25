@@ -343,9 +343,8 @@ func TestReasonNotes(t *testing.T) {
 		{"go_vet off", minimal + "go_vet: {enabled: false}\n", "go_vet.reason"},
 		{"go_vet exclude", minimal + "go_vet: {exclude: [backend]}\n", "go_vet.reason"},
 		{"go_fmt off", minimal + "go_fmt: {enabled: false}\n", "go_fmt.reason"},
-		{"past_load", minimal + "past_load: ' '\n", "past_load"},
 		{"version reason", "schema: 1\nversion: {mode: git-tag, reason: r}\n", "version.reason has no effect"},
-		{"all given", minimal + "go_vet: {enabled: false, reason: r}\npast_load: r\n", ""},
+		{"all given", minimal + "go_vet: {enabled: false, reason: r}\n", ""},
 	} {
 		cfg, err := Parse([]byte(tc.yaml))
 		if err != nil {

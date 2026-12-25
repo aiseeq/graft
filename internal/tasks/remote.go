@@ -149,21 +149,6 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	if why := r.userHostStays(t, dir, args); why != "" {
 		return stayBound(why)
 	}
-	if rh.When == "busy" {
-		if os.Getenv(AdmittedEnv) != "" || r.heavy > 0 {
-			// Not said: such a task never waited here either.
-			return false, WhyInsideHeavy, nil
-		}
-		busy, err := r.wouldWait(ctx, name)
-		if err != nil {
-			return false, "", err
-		}
-		if !busy {
-			// Said: a run that the machine slows after admission shows where
-			// it went and why.
-			return stay(WhyNotBusy)
-		}
-	}
 	if !r.remoteAsked {
 		r.remoteAsked = true
 		r.remoteDown = r.remoteUp(ctx)
@@ -208,31 +193,18 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 }
 
 // userHostStays is why the user's remote_heavy keeps a task without
-// remote: here, "" when it may go: under when: always a step bound to this
-// machine, under when: busy any but a go check.
+// remote: here, "" when it may go: a step bound to this machine.
 func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string {
-	switch {
-	case !r.userRemote || t.Remote != nil:
-	case r.remoteHeavy.When != "busy":
-		if why := r.userRemoteRunHere(t, args); why != "" {
-			return why
-		}
-		// The user's host takes any heavy work first: only a step bound to
-		// this machine keeps the task here.
-		if t.Dir != "" {
-			dir = r.taskDir(t)
-		}
-		if why := r.boundTask(t, dir, args); why != "" {
-			return why
-		}
-	case !r.userRemoteEligible(t, args):
-		// Overflow when busy takes only the checks that cannot differ there.
-		if argv0 := r.glintMismatch(t, args); argv0 != "" {
-			return r.copyStayReason(argv0)
-		}
-		return "only go test and go vet steps that write no file can use user remote_heavy"
+	if !r.userRemote || t.Remote != nil {
+		return ""
 	}
-	return ""
+	if why := r.userRemoteRunHere(t, args); why != "" {
+		return why
+	}
+	if t.Dir != "" {
+		dir = r.taskDir(t)
+	}
+	return r.boundTask(t, dir, args)
 }
 
 // userRemoteRunHere is why a step or task cannot use a user's remote_heavy
@@ -263,7 +235,7 @@ func userRemoteGoEligible(t *config.Task, args []string) bool {
 // adviseExecLocal says when nothing but its --local keeps a graft exec here,
 // and otherwise records what the command needs of this machine.
 func (r *Runner) adviseExecLocal(t *config.Task, dir string, args []string) error {
-	if !ownExecLocal() || r.remoteHeavy.When == "busy" || len(r.frames) == 0 {
+	if !ownExecLocal() || len(r.frames) == 0 {
 		return nil
 	}
 	f := r.frames[len(r.frames)-1]
@@ -298,16 +270,10 @@ func inheritedExecLocal() bool {
 	return os.Getenv(HeavyEnv) == "local" && os.Getenv(HeavyOriginEnv) == "exec" && by != "" && by != os.Getenv(stats.EnvRun)
 }
 
-// Reasons a heavy task with a host stays on this machine without saying so:
-// under when: busy, it would not wait here.
+// Where a gate runs when a host is named, for its task line.
 const (
-	WhyInsideHeavy = "inside an admitted heavy task, which waits for the machine"
-	WhyNotBusy     = "this machine would not make it wait"
-	WhyGateSplit   = "in a gate split by step, each step placed for itself"
-	// A gate stays here whole when none of its steps may go to the host, or,
-	// busy, each eligible step has a local price or is being probed here.
+	WhyGateSplit         = "in a gate split by step, each step placed for itself"
 	WhyGateNoStepForHost = "no step of the gate may go to the host"
-	WhyGateCheaperHere   = "each step of the gate that may go to the host is cheaper here or being tried here"
 	// A gate is split by step only for the user's remote_heavy; a project's
 	// places its heavy tasks one by one.
 	WhyGateProjectHost = "the project's remote_heavy places the gate's heavy tasks, not its steps"
@@ -325,10 +291,9 @@ func (r *Runner) recordCheckWait(why string, started time.Time) {
 }
 
 // wouldWait tells whether this machine's queue would make the heavy task wait
-// now, as admit and enterHeavy decide for a task outside an admitted one
-// (placeHeavy keeps those here). Both include the FIFO load queue in this
-// check: a priority task the holder and the priority tickets only, as it
-// queues ahead of the ordinary ones.
+// now, as admit and enterHeavy decide for a task outside an admitted one. The
+// check includes the FIFO load queue: for a priority task the holder and the
+// priority tickets only, as it queues ahead of the ordinary ones.
 func (r *Runner) wouldWait(ctx context.Context, name string) (bool, error) {
 	l, err := r.Load()
 	if err != nil {
@@ -397,46 +362,6 @@ func (r *Runner) journalRemoteBroken(task, reason string) error {
 		return fmt.Errorf("writing remote failure journal: %w", err)
 	}
 	return nil
-}
-
-// userRemoteEligible accepts, under when: busy, only go test and go vet
-// invocations whose arguments cannot request an output file.
-func (r *Runner) userRemoteEligible(t *config.Task, args []string) bool {
-	if t.Remote != nil && *t.Remote {
-		return true
-	}
-	if len(t.Run) == 0 {
-		return false
-	}
-	for _, step := range t.Run {
-		if step.Shell != "" || step.Install != nil || step.Task != "" || step.ServiceAction != "" ||
-			!(goCheckNoOutput(step.Argv, args) || glintCheckNoOutput(step.Argv, args) && r.glintEligible(step.Argv, args)) {
-			return false
-		}
-	}
-	return true
-}
-
-// glintMismatch names the glint of the first glint check step whose copy on
-// the host is not the one here, when that alone keeps the task here: every
-// other step is a go check or a glint check that may go. Otherwise "".
-func (r *Runner) glintMismatch(t *config.Task, args []string) string {
-	mismatch := ""
-	for _, step := range t.Run {
-		if step.Shell != "" || step.Install != nil || step.Task != "" || step.ServiceAction != "" {
-			return ""
-		}
-		switch {
-		case goCheckNoOutput(step.Argv, args):
-		case glintCheckNoOutput(step.Argv, args):
-			if mismatch == "" && !r.hostCopy(step.Argv[0]).ok {
-				mismatch = step.Argv[0]
-			}
-		default:
-			return ""
-		}
-	}
-	return mismatch
 }
 
 func glintCheckNoOutput(argv, args []string) bool {

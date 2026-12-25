@@ -15,6 +15,9 @@ func TestParseRemoteHeavy(t *testing.T) {
 	if r.Host != "pc" || !slices.Equal(r.Up, []string{"pc", "up"}) || !slices.Equal(r.Run, []string{"pc", "run"}) || r.Threads != 8 || r.Git || !slices.Equal(r.Programs, []string{"toolA"}) {
 		t.Errorf("remote_heavy: %+v", r)
 	}
+	if r.When != "always" {
+		t.Errorf("remote_heavy.when = %q, want always when unset", r.When)
+	}
 	if rm := cfg.Tasks["build"].Remote; rm == nil || *rm {
 		t.Errorf("remote: %v", rm)
 	}
@@ -76,7 +79,7 @@ func TestReview3RunGitWithoutRootMustNotEscapeGuard(t *testing.T) {
 
 func TestParseRemoteHeavyErrors(t *testing.T) {
 	cases := map[string]struct{ data, want string }{
-		"empty load":              {"remote_heavy: {host: pc, up: [a], run: [b], load: []}\n", "remote_heavy.load"},
+		"when: busy":              {"remote_heavy: {host: pc, up: [a], run: [b], when: busy}\n", `remote_heavy.when: want always, got "busy"`},
 		"no host":                 {"remote_heavy: {up: [a], run: [b]}\n", "remote_heavy.host"},
 		"no up":                   {"remote_heavy: {host: pc, run: [b]}\n", "remote_heavy.up"},
 		"empty up":                {"remote_heavy: {host: pc, up: [''], run: [b]}\n", "remote_heavy.up"},

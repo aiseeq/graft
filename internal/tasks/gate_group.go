@@ -79,9 +79,9 @@ type goCheckGroup struct {
 }
 
 // goCheckGroupSize is how many of the gate's next steps can go to the host
-// as one command. Under when: busy each step is priced on its own.
+// as one command.
 func (r *Runner) goCheckGroupSize(steps []gateStep) (int, error) {
-	if !r.gateSplit || !r.pcFirst() || r.remoteDown != "" {
+	if !r.gateSplit || r.remoteDown != "" {
 		return 0, nil
 	}
 	for i := range steps {
@@ -130,7 +130,7 @@ func (r *Runner) runGoCheckGroup(ctx context.Context, group []gateStep, number, 
 		return here(why, busy)
 	}
 	prior := r.snapshotFrameResults()
-	wasRemote, remote, started, err := r.admitGateStep(ctx, frame, group[0].step, group[0].task, true)
+	wasRemote, remote, err := r.admitGateStep(ctx, frame, group[0].step, group[0].task, true)
 	if err != nil {
 		return gateStepFailure(&group[0], group[0].step.Source, err)
 	}
@@ -145,7 +145,7 @@ func (r *Runner) runGoCheckGroup(ctx context.Context, group []gateStep, number, 
 	} else {
 		err = here(frame.stepHere, false)
 	}
-	if err = r.finishGateStep(frame, wasRemote, remote, started, err, rerun); err != nil {
+	if err = r.finishGateStep(frame, wasRemote, remote, err, rerun); err != nil {
 		return gateStepFailure(&group[at], group[at].step.Source, err)
 	}
 	if !oneByOne {
@@ -290,8 +290,8 @@ func (r *Runner) measureGoChecks(ctx context.Context, cmd *exec.Cmd, source stri
 		use := rec.use
 		if i > 0 {
 			// The wait, the queue ticket and the cost of the sender are the
-			// first step's; the host's load is of them all.
-			use = stats.Usage{LoadStart: use.LoadStart, LoadMax: use.LoadMax, LoadKnown: use.LoadKnown}
+			// first step's.
+			use = stats.Usage{}
 			frame.placement = stepPlacement{}
 		}
 		to, code, reason := rec.use.Wall, rec.code, rec.reason

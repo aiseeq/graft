@@ -156,7 +156,7 @@ tasks:
   test-gate:
     desc: the gate's tests, all but the ones that create docker containers, run the go command against modules, wait on purpose or play the release, freeze, deploy, worktree and remote host scenarios (test-race in all runs those); the PostgreSQL ones included
     # They pass on the user's remote_heavy host too (01.11: go test -short on
-    # it green but one test of this machine's SELinux, fixed): a busy gate
+    # it green but one test of this machine's SELinux, fixed): the gate
     # may send them there.
     # GATE_SCENARIOS: the scenarios a commit does not use, most of the gate's
     # time (04.11, limit 60 s); go test -skip takes them out of every package.
@@ -183,7 +183,7 @@ tasks:
   glint:
     desc: static analysis
     heavy: true
-    # A busy gate sends glint check to the remote_heavy host when the glint
+    # The gate sends glint check to the remote_heavy host when the glint
     # here is the copy install recorded there (hosts.json).
     remote: true
     # What glint reads outside the tree: go, shellcheck, its settings and the

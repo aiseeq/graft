@@ -588,9 +588,6 @@ func TestGoCheckGroupSize(t *testing.T) {
 	r.remoteDown = "broken"
 	size(0, checks...)
 	r.remoteDown = ""
-	r.remoteHeavy.When = "busy"
-	size(0, checks...)
-	r.remoteHeavy.When = "always"
 	t.Setenv(HeavyEnv, "bogus")
 	if _, err := r.goCheckGroupSize(checks); err == nil || !strings.Contains(err.Error(), `gate failed at "go vet ./..."`) || !strings.Contains(err.Error(), "bogus") {
 		t.Errorf("placement error: %v, want it with its step", err)

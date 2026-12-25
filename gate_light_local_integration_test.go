@@ -66,10 +66,10 @@ func stepHere(t *testing.T, state, step string) (string, bool) {
 	return here, found
 }
 
-// TestBusySplitGateRunsSmallGofmtWithoutWaiting: a split gate whose only
+// TestSplitGateRunsSmallGofmtWithoutWaiting: a split gate whose only
 // step here is gofmt over a small tree does not wait for the busy machine;
 // its stats say why.
-func TestBusySplitGateRunsSmallGofmtWithoutWaiting(t *testing.T) {
+func TestSplitGateRunsSmallGofmtWithoutWaiting(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	out, code, waited := gateOnLoadedMachine(t, f, state)
 	if code != 0 || waited {
@@ -141,9 +141,9 @@ func lexGateRepo(t *testing.T, codices int, exit string) (*fixture, string) {
 
 const lexStep = "lex check --codex <path> --outputs-under <root>"
 
-// TestBusySplitGateRunsLexOfOneCodexWithoutWaiting: lex of one codex is a
+// TestSplitGateRunsLexOfOneCodexWithoutWaiting: lex of one codex is a
 // light step here; its finding still fails the gate.
-func TestBusySplitGateRunsLexOfOneCodexWithoutWaiting(t *testing.T) {
+func TestSplitGateRunsLexOfOneCodexWithoutWaiting(t *testing.T) {
 	for _, tc := range []struct {
 		exit string
 		code int
@@ -199,7 +199,7 @@ func TestMergeGateDoesNotReadTheJournalForALightGate(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(state, "cache", "graft", "stats.jsonl.1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Kept whole here: a split reads the journal for the cost of its steps too.
+	// Kept whole here.
 	f.env = append(f.env, "GRAFT_HEAVY=local")
 	const read = "not checked for a light gate"
 	out, code, _ := graftOnLoadedMachine(t, f, state, "gate")

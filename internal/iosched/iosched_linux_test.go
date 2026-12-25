@@ -418,25 +418,6 @@ func TestCeilingOf(t *testing.T) {
 	}
 }
 
-func TestMemoryHighPropertiesAndValidation(t *testing.T) {
-	req := Request{High: "2G", HighSource: "memory_high of task scan"}
-	got, source, err := highOf(req, 8<<30)
-	if err != nil || got != 2<<30 || source != "memory_high of task scan 2G" {
-		t.Fatalf("highOf = %d, %q, %v", got, source, err)
-	}
-	p := plan{source: "console.scope", slice: "agents-graft.slice", scope: "graft-heavy-42.scope", ceiling: 7, memoryHigh: 2 << 30, linkSource: true}
-	properties := scopeProperties(p, 42)
-	if properties[0] != "11" || !strings.Contains(strings.Join(properties, " "), "MemoryHigh t 2147483648") {
-		t.Fatalf("scope properties = %q", properties)
-	}
-	if _, _, err := highOf(Request{High: "9G", HighSource: "--memory-high"}, 8<<30); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateHigh(9<<30, 8<<30, "--memory-high 9G", "34% of RAM, the default"); err == nil || !strings.Contains(err.Error(), "9.0 GiB") || !strings.Contains(err.Error(), "8.0 GiB") {
-		t.Errorf("high above ceiling error = %v", err)
-	}
-}
-
 // TestEnterStandInMachine: a test's stand-in /proc without a cgroup file has
 // no user manager, so nothing moves and nothing fails.
 func TestEnterStandInMachine(t *testing.T) {
@@ -446,21 +427,10 @@ func TestEnterStandInMachine(t *testing.T) {
 	}
 }
 
-func TestMemoryHighNotAppliedWithoutScope(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "meminfo"), []byte("MemTotal: 8388608 kB\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	place, err := Configure(context.Background(), os.Getpid(), root, Request{High: "2G", HighSource: "--memory-high"})
-	if err != nil || !strings.Contains(place.HighMessage, "memory high 2.0 GiB not applied") {
-		t.Fatalf("Configure = %+v, %v", place, err)
-	}
-}
-
 // TestEnterWithoutHierarchy: a process whose cgroup file names a scope, in
 // a sandbox that mounts no cgroup hierarchy (worker pc's bwrap), is not
 // moved and does not fail; a hierarchy that is mounted but lacks the scope
-// still fails, and memory high says it is not applied.
+// still fails.
 func TestEnterWithoutHierarchy(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "self"), 0o700); err != nil {
@@ -476,10 +446,6 @@ func TestEnterWithoutHierarchy(t *testing.T) {
 	if err != nil || place != (Placement{}) {
 		t.Fatalf("Configure = %+v, %v; want nothing", place, err)
 	}
-	place, err = Configure(context.Background(), os.Getpid(), root, Request{High: "2G", HighSource: "--memory-high"})
-	if err != nil || place.HighMessage != "memory high 2.0 GiB not applied: no cgroup hierarchy here" {
-		t.Fatalf("Configure with high = %+v, %v", place, err)
-	}
 	if err := os.MkdirAll(filepath.Join(root, "cgroup"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -488,23 +454,6 @@ func TestEnterWithoutHierarchy(t *testing.T) {
 	}
 	if _, err := Configure(context.Background(), os.Getpid(), root, Request{}); err == nil || !strings.Contains(err.Error(), "read the processes of the scope") {
 		t.Fatalf("Configure with the hierarchy but not the scope: %v, want the read error", err)
-	}
-}
-
-func TestMemoryHighAboveDefaultFailsBeforePlacement(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "self"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "self", "cgroup"), []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "meminfo"), []byte("MemTotal: 1024000 kB\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Configure(context.Background(), os.Getpid(), root, Request{High: "500M", HighSource: "memory_high of task scan"})
-	if err == nil || !strings.Contains(err.Error(), "500 MiB") || !strings.Contains(err.Error(), "340 MiB") {
-		t.Fatalf("Configure error = %v, want high above 34%% default", err)
 	}
 }
 

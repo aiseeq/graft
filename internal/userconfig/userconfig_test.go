@@ -207,6 +207,34 @@ func TestLightLimitDefaultsAndLoadsFromUserConfig(t *testing.T) {
 	}
 }
 
+func TestLoadRemoteHeavyWhen(t *testing.T) {
+	for _, tc := range []struct{ when, want string }{
+		{"", ""},
+		{", when: always", ""},
+		{", when: busy", `remote_heavy.when: want always, got "busy"`},
+	} {
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		if err := os.MkdirAll(filepath.Join(dir, "graft"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "graft", "config.yaml"), []byte("remote_heavy: {host: pc, up: [a], run: [b]"+tc.when+"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		forgetLoaded()
+		cfg, _, err := Load()
+		if tc.want != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Load with %q: %v, want %q", tc.when, err, tc.want)
+			}
+			continue
+		}
+		if err != nil || cfg.RemoteHeavy.When != "always" {
+			t.Errorf("Load with %q: %v, want when: always", tc.when, err)
+		}
+	}
+}
+
 func TestLoadPressureLimitsMustMoveToAkit(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)

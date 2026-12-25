@@ -115,7 +115,7 @@ func (r *Runner) stackRequest(name string) (*stackHold, error) {
 func (r *Runner) takeStack(ctx context.Context, f *frame, h *stackHold) (func() error, error) {
 	if r.gateSplit {
 		t := r.Config.Tasks[f.task]
-		if err := r.enterSplit(ctx, f.task, taskMemoryMax(t), taskMemoryHigh(t), false); err != nil {
+		if err := r.enterSplit(ctx, f.task, taskMemoryMax(t), false); err != nil {
 			return nil, err
 		}
 	}

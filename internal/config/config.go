@@ -101,10 +101,6 @@ type Config struct {
 	Tools        map[string]*Tool    `yaml:"tools"`
 	Worktree     Worktree            `yaml:"worktree"`
 	RemoteHeavy  *RemoteHeavy        `yaml:"remote_heavy"`
-	// PastLoad is the user's standing authorization for every heavy run of
-	// the project to pass CPU load limits, as --past-load does for one run:
-	// the reason refers to the user's word.
-	PastLoad string `yaml:"past_load"`
 }
 
 // Merge configures tasks that run around graft merge.
@@ -550,9 +546,6 @@ func (c *Config) ReasonNotes() []string {
 	}
 	if !c.GoFmt.IsEnabled() {
 		missing(c.GoFmt.Reason, "go_fmt.reason", "say why formatting is skipped")
-	}
-	if c.PastLoad != "" {
-		missing(c.PastLoad, "past_load", "refer to the user's word")
 	}
 	if c.Version.Reason != "" && c.Version.Mode != ModeNone {
 		notes = append(notes, fmt.Sprintf("%s: version.reason has no effect in mode %q: it says why a project has no version", FileName, c.Version.Mode))

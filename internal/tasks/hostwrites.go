@@ -112,6 +112,9 @@ exec "$@"
 // rest.
 const hostWroteShown = 20
 
+// hostMemoryTailBytes bounds the newest journal tail read for host memory.
+const hostMemoryTailBytes = 8 << 20
+
 // The wrapper tells the states of up to hostStateFiles changed files of up to
 // hostStateBytes in all: both machines read them whole, half a second's work,
 // where a mass rewrite would add minutes and rarely be put back.
@@ -432,7 +435,7 @@ type hostWrote struct {
 }
 
 // wrapsHostWrites reports whether a step of t on the host is wrapped to list
-// what it writes: under the user's remote_heavy with when: always, for a
+// what it writes: under the user's remote_heavy, for a
 // task without remote: (remote: true vouches for its steps), when run names
 // the tree's root the host copies the tree to.
 func (r *Runner) wrapsHostWrites(t *config.Task) bool {
@@ -440,13 +443,13 @@ func (r *Runner) wrapsHostWrites(t *config.Task) bool {
 }
 
 func (r *Runner) wrapsHostWritesCommand(t *config.Task, command []string) bool {
-	return r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil) && r.commandNamesRoot(command)
+	return r.userRemote && (t == nil || t.Remote == nil) && r.commandNamesRoot(command)
 }
 
 // wrapsHostGit reports whether git calls from this user's PC step must be
 // detected, including eligible go checks whose run does not name {root}.
 func (r *Runner) wrapsHostGit(t *config.Task) bool {
-	return !r.hostHasGit() && r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil)
+	return !r.hostHasGit() && r.userRemote && (t == nil || t.Remote == nil)
 }
 
 // hostCommand is words, run's and its env's, with cmd's command line for the
@@ -915,7 +918,7 @@ func (r *Runner) loadHostWroteMemory() {
 		records, err = stats.LoadHostMemory(path)
 		// Preserve the bounded journal fallback even if the index is damaged or
 		// unavailable, and still report the index error to the caller.
-		tail, tailErr := stats.LoadHostMemoryTail(path, gateStatsTailBytes)
+		tail, tailErr := stats.LoadHostMemoryTail(path, hostMemoryTailBytes)
 		if err == nil && tailErr == nil {
 			// Lines of a graft that kept no index reach it from the tail.
 			err = stats.MergeHostMemory(path, records, tail)

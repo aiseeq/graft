@@ -1060,7 +1060,6 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 		if task == "" {
 			task = "unknown task"
 		}
-		pastLoad = strings.TrimPrefix(pastLoad, ".graft.yaml past_load: ")
 		if byPastLoad[pastLoad] == nil {
 			byPastLoad[pastLoad] = group{}
 		}

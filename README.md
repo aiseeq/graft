@@ -219,8 +219,8 @@ waiting` line comes every `lock.timeout` and every minute.
 
 Heavy work inside an admitted task runs under the same admission.
 
-**A task that starts others.** Under `remote_heavy` with `when: always` a heavy
-task that stays here need not wait before its first steps. If it begins with
+**A task that starts others.** Under `remote_heavy` a heavy task that stays
+here need not wait before its first steps. If it begins with
 `deps`, a `task:` step or graft itself (`[bin/graft, gate]`, or a shell line that
 is this one command), it takes its place in the queue and starts at once. The
 steps sent to the host run meanwhile, and so do nested tasks that are neither
@@ -240,8 +240,8 @@ heavy work through a light task with one of the first four.
 runs of the last 30 days used at most 2 CPU seconds and 300 MB, and no failed or
 partly cached run between them used more. Changing the parts of `.graft.yaml`
 the gate depends on resets that history. `version`, `ticket`, `push`, `checks`,
-`commit`, `merge`, `deploy`, `release_notes`, `release`, `flags`, `limits`,
-`worktree` and `past_load` do not. In a gate split between two machines the same
+`commit`, `merge`, `deploy`, `release_notes`, `release`, `flags`, `limits` and
+`worktree` do not. In a gate split between two machines the same
 rule applies to the steps left here. The gate of `graft merge` runs in a new
 work tree without such a history, so it is never light.
 
@@ -282,7 +282,7 @@ An ordinary task may start between two steps of a deploy.
 | Source | Goes first | Skips the CPU limits |
 |---|---|---|
 | `graft deploy` and grafts its script starts | yes | no |
-| `--past-load REASON`, `past_load:` in `.graft.yaml` | yes | yes |
+| `--past-load REASON` | yes | yes |
 | `graft <task> --rerun [TEST]` | yes | yes, up to 10 minutes |
 | akit's rush mode (`busy --rush`), its project only | yes | yes |
 
@@ -297,15 +297,12 @@ starts a task. `deploy.load_wait.then` is ignored with a warning.
 **`--past-load REASON`** works on `graft commit`, `merge`, `<task>`,
 `run <task>`, `exec --heavy` and `deploy <target>`. On a `remote_heavy` host the
 step takes the ordinary queue. Use it only on the user's explicit instruction,
-only for the runs that instruction names, and make `REASON` point to it. When
-the instruction covers every heavy run of a project, put `past_load: REASON` at
-the top of its `.graft.yaml`; the flag wins over the key. Remove the key when
-the instruction ends.
+only for the runs that instruction names, and make `REASON` point to it.
 
 **`--rerun`** repeats the tests of the latest failure on this line of work (see
 [Checking tasks and run records](#checking-tasks-and-run-records)). One rerun at
 a time on the machine has the priority, and it runs here even under
-`remote_heavy.when: always`. Another one uses ordinary placement. A rerun that
+`remote_heavy`. Another one uses ordinary placement. A rerun that
 still waits after 10 minutes goes on in the ordinary queue; a running one
 continues. Arguments after `--` make it an ordinary run. Dependencies and nested
 tasks do not get the priority.
@@ -351,14 +348,11 @@ memory ceiling and no swap, so a runaway build dies alone.
 |---|---|---|
 | `MemoryMax` of one scope | 34% of RAM | `memory_max: 12G` or `45%` in the task; `graft exec --heavy --memory-max` |
 | `MemoryMax` of all heavy work of one slice | 50% of RAM | fixed; it also caps a larger scope |
-| `MemoryHigh` of a new scope | unset | `memory_high` in the task; `--memory-high` |
 | `TasksMax` of a new scope | 4096 | fixed |
 | `IOWeight` of the slice | 10 | fixed |
 
 Sizes take K, M, G (binary) or a percentage. A scope's ceiling only grows: a
-nested heavy task with a larger one raises it. `memory_high` makes a task that
-reads much reclaim its own page cache sooner. It must not exceed the ceiling;
-keep it above the task's own memory, or the kernel slows the task down.
+nested heavy task with a larger one raises it.
 
 When the kernel kills a process of the scope, the step fails even if it exited 0
 (`graft exec` exits 125), and the error names the limit that was hit and the key
@@ -475,10 +469,9 @@ remote_heavy:
   run_git: [pc-heavy, run, --with-git, --tree, "{root}", --] # optional: the same with Git metadata
   git: false                           # true: run itself carries Git metadata; not together with run_git
   test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server] # optional: brings the test database up there
-  load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: host load for stats, every 5s
   programs: [mutator]                  # optional: programs of the home directory that may go
   threads: 16                          # {threads}, GRAFT_THREADS and GOMAXPROCS there; 0: unset, and {threads} is refused
-  when: always                         # always or busy; default: always in a project, busy in the user config
+  when: always                         # the default and the only value
   broken_exit: 125                     # run's status for a broken path; default: 125 in the user config, none in a project
 ```
 
@@ -510,16 +503,14 @@ An unmarked task inside a task on the host usually follows it there (see
 
 ### When a step goes to the host
 
-| Setting | What goes |
+| `remote_heavy` | What goes |
 |---|---|
-| project, `when: always` | every heavy task and `exec --heavy` that needs no local files or data |
-| user, `when: always` | the same, but only steps in which graft finds nothing that needs this machine |
-| `when: busy` | only when this machine would make the task wait. In the user config only `go test`, `go vet` and a matching `glint check`, and tasks with `remote: true` |
+| the project's | every heavy task and `exec --heavy` that needs no local files or data |
+| the user's | the same, but only steps in which graft finds nothing that needs this machine |
 
 graft chooses at the start and does not move running work. A heavy task says
 where it runs: `graft: build: heavy, on pc`, or
-`graft: build: heavy, on this machine: <why>`. Under `when: busy` a task inside
-an admitted one stays here and says nothing.
+`graft: build: heavy, on this machine: <why>`.
 
 A task or command stays here when:
 
@@ -555,7 +546,7 @@ name is sent.**
 
 ### What keeps a step here
 
-Under the user's `when: always` graft reads each step, with its arguments, shell
+Under the user's `remote_heavy` graft reads each step, with its arguments, shell
 text and the scripts it starts, and keeps it here when it:
 
 - is an install or service step;
@@ -607,7 +598,7 @@ when it would work.
 
 ### Files, Git and glint on the host
 
-**Files stay on the host.** Under the user's `when: always`, with `{root}` in
+**Files stay on the host.** Under the user's `remote_heavy`, with `{root}` in
 `run`, graft notices files a step created, changed or deleted in the tree there.
 It then runs that step again here and the later steps of the task after it, but
 not the earlier ones:
@@ -636,7 +627,7 @@ host runs here. A task or caller that sets `WORKER_PC_TREES` itself keeps the
 step here.
 
 **Git.** By default the host's copy has no `.git`. Under the user's
-`when: always` graft looks for steps that need it:
+`remote_heavy` graft looks for steps that need it:
 
 - `run_git` is a second command that carries Git metadata. Steps that mention
   `git` or `.git`, and what `programs` names, use it; a step that turns out to need Git is repeated once
@@ -717,25 +708,17 @@ machine only.
 ### The gate on two machines
 
 A project's own `remote_heavy` places the gate's checks as it places heavy
-tasks. With the user's `remote_heavy`, graft splits the gate by step:
-
-| | `when: always` | `when: busy` |
-|---|---|---|
-| Split | always | when this machine is busy |
-| Goes to the host | `go vet`, `go fix -diff`, `staticcheck`, and task steps that need nothing here, unless `remote: false` | `go vet`, `go fix -diff`, and steps of tasks with `remote: true` |
-| Price | not compared | a step stays here if it is known to be faster here, or if only the host's price is known: that run measures it here |
+tasks. With the user's `remote_heavy`, graft splits the gate by step: `go vet`,
+`go fix -diff`, `staticcheck` and task steps that need nothing here go to the
+host, unless the task has `remote: false`. The `go test`, `go vet` and `glint
+check` steps of a task go one by one. Another process or shell step goes only
+when it is the task's single step and the task has no deps.
 
 `gofmt`, `lex`, steps written in `gate:`, installs and services run here. Local
 steps wait for the machine, and the gate does not hold it while a step runs on
 the host. Small checks do not wait: `gofmt` over at most 20 MiB of Go with no
 file over 1 MiB, `lex` over at most 2 codices, and a task light by at least
 five of its own runs here, unless it has deps or runs other tasks or graft.
-
-Under `when: busy`, a task with `remote: true` promises that its tests need
-nothing outside the tree. Its `go test`, `go vet` and `glint check` steps go one
-by one. Another process or shell step goes only when it is the task's single
-step and the task has no deps. The price is the median of up to 5 successful
-runs here against the fastest of up to 5 on the host, from the last 7 days.
 
 `staticcheck` from the host is used only when its version, Go, target and
 changed lines match those here. Otherwise it runs here and says why.
@@ -843,7 +826,7 @@ needs `--heavy`.
 | `graft status` | services, the test database, held locks |
 | `graft locks` / `graft queue` | who holds graft's locks, and what the head of the heavy queue waits for |
 | `graft cancel [<pid>...]` | list the graft commands you started that wait or run, or stop the named ones ([Stopping a step](#stopping-a-step)). A release past its gate still finishes its tag and push, so the answer `ended` does not say whether the work was done |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task ([One-off commands](#one-off-commands)) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>]] -- <command> [args]` | run a command that is no task ([One-off commands](#one-off-commands)) |
 | `graft reap -- <command> [args]` | run a command and stop the processes it leaves behind ([Processes left behind](#processes-left-behind)) |
 | `graft stats [--failures\|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failures ([Resource stats](#resource-stats)) |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) of all projects on this machine |
@@ -1445,8 +1428,7 @@ tasks:
     test_db: true              # pass the test database DSN, see Test database
     heavy: true                # wait in the queue of the machine, see Heavy tasks
     memory_max: 12G            # heavy only: scope memory ceiling; K/M/G or 1..100% of RAM
-    memory_high: 8G            # heavy only: reclaim page cache sooner; at or below memory_max
-    remote: false              # heavy: stay here with remote_heavy; true: a busy gate may send it
+    remote: false              # heavy: stay here with remote_heavy; true: send it though graft cannot vouch for its steps
     tests: go                  # read go test -json: print plain go test output, record every test
     dotenv: [API_KEY!, 'LOG_DIR?']  # only these .env keys reach the steps; KEY? optional, KEY! must not be empty
     dotenv_sets: [db]          # plus the keys of named sets
@@ -1971,10 +1953,7 @@ Where it ran:
   `exec --heavy --local` this is `--local`, and `local_needs` is what else keeps
   the command here, if anything does. Only the journal has the reasons of gate
   steps and these:
-  - `inside an admitted heavy task, which waits for the machine`;
   - `in a gate split by step, each step placed for itself`;
-  - `cheaper here: …`, and `price probe here: …` for a step tried here to learn
-    its price;
   - `GRAFT_HEAVY=local`, then `(--local)`, `(from graft <run>)` or
     `(from the caller)`: who asked for it.
 - `heavy`: the step ran on the same machine as its nearest heavy task.
@@ -1998,8 +1977,7 @@ Memory, load and disk, all on Linux only:
 - `load_start`, `load_max`: the 1-minute load average at the start and the
   highest one. Compare the times of two runs only at a similar load. A task's
   line covers its waits; the load it was admitted at is the `load_start` of its
-  first step. For a run on the host they come from `remote_heavy.load`, and
-  without that key they are absent.
+  first step. A run on the host, and a task with one, have none.
 - `db_cpu_s`, `db_mem_mb`: the CPU time and peak memory of the test database's
   container during a task with `test_db: true`, without its start and
   `migrate`. The container is shared, so tests of another work tree count too.
@@ -2044,7 +2022,7 @@ earlier. The groups tell why a step took the queue here and not on the host:
 | Group | Step that waited here |
 |---|---|
 | A | The host was tried. A1: its queue timed out and graft went on trying both. A2: it timed out, no second try seen. A3: another outcome, such as a repeat here after the step wrote files. |
-| B | graft's choice, worth a review. B1: this machine was free, or the step is cheaper here. B2: inline Python. B3: a Go test pattern taken for a path. |
+| B | graft's choice, worth a review. B1: this machine was free; journals of earlier versions only. B2: inline Python. B3: a Go test pattern taken for a path. |
 | C | A restriction. C1: the caller asked for this machine. C2: a gate. C3: the test database. C4: inputs or tools. C5: outputs or actions. C6: others. |
 | U | The records cannot be linked, or give no reason. |
 

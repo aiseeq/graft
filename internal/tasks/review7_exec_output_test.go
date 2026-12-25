@@ -79,19 +79,13 @@ func TestReview7ExitAndWriteError(t *testing.T) {
 }
 
 func TestReview7DescendantWall(t *testing.T) {
-	// The first load reading would arrive only during the descendant's
-	// sleep. It must not be attributed to the command either.
 	f := &frame{remote: true}
-	load := &config.RemoteHeavy{Load: []string{"sh", "-c", "sleep 2; echo '42.00 2.00 1.00 1/100 123'"}}
-	r := &Runner{frames: []*frame{f}, Stderr: io.Discard, remoteHeavy: load}
+	r := &Runner{frames: []*frame{f}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{}}
 	cmd := exec.Command("sh", "-c", `(sleep 4; printf late) & printf early`)
 	var dst bytes.Buffer
 	cmd.Stdout = &dst
 	use, err := r.measureExec(t.Context(), cmd, "probe", nil, f)
-	t.Logf("wall=%s output=%q load known=%t exit=%v", use.Wall, dst.String(), use.LoadKnown, err)
-	if use.LoadKnown {
-		t.Errorf("load sampled after command exit: %v", use.LoadMax)
-	}
+	t.Logf("wall=%s output=%q exit=%v", use.Wall, dst.String(), err)
 	if err != nil || dst.String() != "earlylate" || use.Wall <= 0 || use.Wall >= backgroundPipeWait {
 		t.Error("exec should deliver late output without charging it to the command")
 	}

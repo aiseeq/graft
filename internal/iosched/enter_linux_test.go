@@ -215,7 +215,7 @@ func TestPlaceWaitsOutLongStart(t *testing.T) {
 func TestPlaceFailedUnitRunsOutside(t *testing.T) {
 	m := newFakeManager(t)
 	m.state(t, "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=resources\nJob=\n")
-	place, err := m.configure(context.Background(), Request{Value: "1G", Source: "memory_max of task test", High: "512M", HighSource: "memory_high of task test"})
+	place, err := m.configure(context.Background(), Request{Value: "1G", Source: "memory_max of task test"})
 	if err != nil {
 		t.Fatalf("Configure: %v; want the work to run outside the scope", err)
 	}
@@ -224,9 +224,6 @@ func TestPlaceFailedUnitRunsOutside(t *testing.T) {
 	}
 	if place.Ceiling != 0 || place.Scope != "" || place.Own {
 		t.Fatalf("placement %+v; want no ceiling held", place)
-	}
-	if !strings.Contains(place.HighMessage, "not applied") {
-		t.Fatalf("high message %q; want it not applied", place.HighMessage)
 	}
 	m.stoppedNothing(t)
 }

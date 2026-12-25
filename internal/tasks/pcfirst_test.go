@@ -22,8 +22,8 @@ import (
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
-// pcFirst is a work tree with the user's remote_heavy on hostA under when:
-// always, whose run (a worker's: --tree {root} --) records each command it
+// pcFirst is a work tree with the user's remote_heavy on hostA,
+// whose run (a worker's: --tree {root} --) records each command it
 // gets in calls, a line each, and runs it here, or exits 125 as a busy
 // host's run does when broken exists or from the call refuseAt names on.
 type pcFirst struct {
@@ -198,9 +198,9 @@ func TestBoundWorkStaysHere(t *testing.T) {
 	}
 }
 
-// TestGateGoesToHostByStep: under when: always the gate is split by step
+// TestGateGoesToHostByStep: the gate is split by step
 // without waiting here first: its own step and a heavy task's script go to
-// the host, though the stats price the script cheaper here; its own step
+// the host; its own step
 // that writes a file of the tree, a remote: false task and a task whose step
 // writes one stay here, admitted twice: once for the gate's own steps
 // before the host step, and once again after it, its admission not held

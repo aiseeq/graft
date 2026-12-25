@@ -33,8 +33,8 @@ type Config struct {
 	Commit Commit `yaml:"commit"`
 	// Modules names module path prefixes graft keeps at their latest release.
 	Modules Modules `yaml:"modules"`
-	// RemoteHeavy is the host heavy work of every project overflows to, when
-	// the project names none of its own; it defaults to when: busy.
+	// RemoteHeavy is the host heavy work of every project goes to, when the
+	// project names none of its own.
 	RemoteHeavy *config.RemoteHeavy `yaml:"remote_heavy"`
 	// Install is where the install step copies what it installs here.
 	Install Install `yaml:"install"`
@@ -451,7 +451,7 @@ func read(path string) (*Config, error) {
 		return nil, err
 	}
 	if cfg.RemoteHeavy != nil {
-		if err := cfg.RemoteHeavy.Normalize("busy", config.DefaultBrokenExit); err != nil {
+		if err := cfg.RemoteHeavy.Normalize(config.DefaultBrokenExit); err != nil {
 			return nil, err
 		}
 	}

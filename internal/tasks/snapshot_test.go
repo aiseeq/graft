@@ -723,7 +723,7 @@ func TestUnsplitGateStepsRecordTheGatesReason(t *testing.T) {
 		source  string
 		builtin bool
 	}{{GoVetSource, true}, {GoFixSource, true}, {"gofmt -l", false}} {
-		for _, why := range []string{WhyNotBusy, WhyGateNoStepForHost} {
+		for _, why := range []string{WhyGateProjectHost, WhyGateNoStepForHost} {
 			if rec := record(&frame{task: stats.GateTask, here: why}, false, step.source, step.builtin); rec.Here != why || rec.Host != "" {
 				t.Errorf("%s of a gate kept here for %q: here %q host %q", step.source, why, rec.Here, rec.Host)
 			}
@@ -732,7 +732,7 @@ func TestUnsplitGateStepsRecordTheGatesReason(t *testing.T) {
 			t.Errorf("%s of a split gate took the gate's reason: %q", step.source, rec.Here)
 		}
 	}
-	if rec := record(&frame{task: stats.GateTask, here: WhyGateNoStepForHost, stepHere: WhyNotBusy}, false, "gofmt -l", false); rec.Here != WhyNotBusy {
+	if rec := record(&frame{task: stats.GateTask, here: WhyGateNoStepForHost, stepHere: WhyGateProjectHost}, false, "gofmt -l", false); rec.Here != WhyGateProjectHost {
 		t.Errorf("the step's own reason was replaced by the gate's: %q", rec.Here)
 	}
 	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}

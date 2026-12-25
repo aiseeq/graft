@@ -41,7 +41,6 @@ type plan struct {
 	source, slice, scope string
 	limited              string
 	ceiling              int64
-	memoryHigh           int64
 	linkSource           bool
 	cpuQuotaUSec         int64
 	halfUntil            time.Time
@@ -189,10 +188,6 @@ func scopeProperties(p plan, pid int) []string {
 	properties = append(properties, "CollectMode", "s", "inactive-or-failed", "IOAccounting", "b", "true")
 	properties = append(properties, memoryProperties(p.ceiling)...)
 	properties = append(properties, "TasksMax", "t", strconv.FormatUint(HeavyTasksMax, 10))
-	if p.memoryHigh > 0 {
-		count++
-		properties = append(properties, "MemoryHigh", "t", strconv.FormatInt(p.memoryHigh, 10))
-	}
 	return append(append([]string{strconv.Itoa(count)}, properties...), "0")
 }
 
@@ -250,20 +245,21 @@ func configure(ctx context.Context, pid int, procRoot string, req Request) (Plac
 	data, err := os.ReadFile(self)
 	if procRoot != "" && errors.Is(err, os.ErrNotExist) {
 		// A stand-in machine without cgroups has no user manager to ask.
-		return highUnavailable(procRoot, req, "no cgroup scope")
+		return Placement{}, nil
 	}
 	if err != nil {
 		return Placement{}, fmt.Errorf("read current cgroup: %w", err)
 	}
 	cg := unifiedCgroup(string(data))
 	if cg == "" {
-		return highUnavailable(procRoot, req, "no cgroup scope")
+		return Placement{}, nil
 	}
-	total, ceiling, source, high, highSource, err := memoryLimits(procRoot, req)
+	total, err := memorymax.Total(procRoot)
 	if err != nil {
 		return Placement{}, err
 	}
-	if err := validateHigh(high, ceiling, highSource, source); err != nil {
+	ceiling, source, err := ceilingOf(req, total)
+	if err != nil {
 		return Placement{}, err
 	}
 	base := cgroupBase(procRoot, cg)
@@ -276,7 +272,7 @@ func configure(ctx context.Context, pid int, procRoot string, req Request) (Plac
 		// A sandbox that mounts no cgroup hierarchy (worker pc's bwrap on
 		// remote_heavy's host) has no scope to read or move into: the work
 		// stays where what started the sandbox placed it.
-		return highUnavailable(procRoot, req, "no cgroup hierarchy here")
+		return Placement{}, nil
 	}
 	if err != nil {
 		return Placement{}, fmt.Errorf("read the processes of the scope: %w", err)
@@ -285,8 +281,7 @@ func configure(ctx context.Context, pid int, procRoot string, req Request) (Plac
 	if session, ok := sessionScope(cg, os.Getuid()); ok {
 		move, ok := decideSession(cg, limits, pid, ceiling, os.Getuid())
 		if !ok {
-			p, e := unplaced(procRoot, cg, move.limited, req.explicit(), source)
-			return highNotApplied(p, req, "scope cannot be moved", high), e
+			return unplaced(procRoot, cg, move.limited, req.explicit(), source)
 		}
 		running, err := hasUserManager(procRoot, os.Getuid())
 		if err != nil {
@@ -297,81 +292,21 @@ func configure(ctx context.Context, pid int, procRoot string, req Request) (Plac
 			if err != nil {
 				return Placement{}, err
 			}
-			return highNotApplied(noUserManager(os.Getuid(), held, req.explicit(), source), req, "no user manager to create a scope", high), nil
+			return noUserManager(os.Getuid(), held, req.explicit(), source), nil
 		}
-		move.memoryHigh = high
 		return place(ctx, self, move, session, pid, total, source, req)
 	}
 	switch holds(cg, limits, sole, ownScope, req.Held) {
 	case heavyHeld:
-		p, e := raise(ctx, cg, limits, ceiling, source, total, req.explicit())
-		return highNotApplied(p, req, "scope already exists", high), e
+		return raise(ctx, cg, limits, ceiling, source, total, req.explicit())
 	case soleScope:
-		p, e := holdSole(ctx, path.Base(cg), ceiling, source)
-		return highNotApplied(p, req, "scope already exists", high), e
+		return holdSole(ctx, path.Base(cg), ceiling, source)
 	}
 	move, ok := decide(cg, limits, sole, pid, ceiling)
 	if !ok {
-		p, e := unplaced(procRoot, cg, move.limited, req.explicit(), source)
-		return highNotApplied(p, req, "scope cannot be moved", high), e
+		return unplaced(procRoot, cg, move.limited, req.explicit(), source)
 	}
-	move.memoryHigh = high
 	return place(ctx, self, move, move.source, pid, total, source, req)
-}
-
-func highUnavailable(procRoot string, req Request, reason string) (Placement, error) {
-	if req.High == "" {
-		return Placement{}, nil
-	}
-	_, ceiling, source, high, highSource, err := memoryLimits(procRoot, req)
-	if err != nil {
-		return Placement{}, err
-	}
-	if err := validateHigh(high, ceiling, highSource, source); err != nil {
-		return Placement{}, err
-	}
-	p := Placement{}
-	p.HighMessage = fmt.Sprintf("memory high %s not applied: %s", Bytes(high), reason)
-	return p, nil
-}
-
-func memoryLimits(procRoot string, req Request) (int64, int64, string, int64, string, error) {
-	total, err := memorymax.Total(procRoot)
-	if err != nil {
-		return 0, 0, "", 0, "", err
-	}
-	ceiling, source, err := ceilingOf(req, total)
-	if err != nil {
-		return 0, 0, "", 0, "", err
-	}
-	high, highSource, err := highOf(req, total)
-	return total, ceiling, source, high, highSource, err
-}
-
-func highOf(req Request, total int64) (int64, string, error) {
-	if req.High == "" {
-		return 0, "", nil
-	}
-	n, err := memorymax.Resolve(req.High, total)
-	if err != nil {
-		return 0, "", fmt.Errorf("%s %q: %w", req.HighSource, req.High, err)
-	}
-	n = n / int64(os.Getpagesize()) * int64(os.Getpagesize())
-	return max(n, int64(os.Getpagesize())), req.HighSource + " " + req.High, nil
-}
-
-func validateHigh(high, ceiling int64, highSource, ceilingSource string) error {
-	if high > ceiling {
-		return fmt.Errorf("memory high %s (%s) exceeds memory ceiling %s (%s)", Bytes(high), highSource, Bytes(ceiling), ceilingSource)
-	}
-	return nil
-}
-
-func highNotApplied(p Placement, req Request, reason string, high int64) Placement {
-	if req.High != "" && high > 0 {
-		p.HighMessage = fmt.Sprintf("memory high %s not applied: %s", Bytes(high), reason)
-	}
-	return p
 }
 
 func cpuCeilingNote(quotaUSec int64, until time.Time) string {
@@ -399,11 +334,7 @@ func place(ctx context.Context, self string, move plan, from string, pid int, to
 		return notEntered(move, from, source, why), nil
 	}
 	cpuNote := cpuCeilingNote(move.cpuQuotaUSec, move.halfUntil)
-	message := fmt.Sprintf("moved from %s to %s in %s (IOWeight=%d, memory ceiling %s: %s%s", from, move.scope, move.slice, ioWeight, Bytes(move.ceiling), source, cpuNote)
-	if move.memoryHigh > 0 {
-		message += fmt.Sprintf(", memory high %s: %s", Bytes(move.memoryHigh), req.HighSource+" "+req.High)
-	}
-	message += ")" + lateNote(waited)
+	message := fmt.Sprintf("moved from %s to %s in %s (IOWeight=%d, memory ceiling %s: %s%s)", from, move.scope, move.slice, ioWeight, Bytes(move.ceiling), source, cpuNote) + lateNote(waited)
 	return Placement{
 		Message: message,
 		Ceiling: move.ceiling, Source: source, Scope: move.scope, Own: true, Slice: move.slice, SliceMax: sliceMax,
@@ -415,11 +346,7 @@ func place(ctx context.Context, self string, move plan, from string, pid int, to
 // ceiling graft meant to give it, rather than fail. Nothing of systemd is
 // stopped: the unit may hold graft itself by now.
 func notEntered(move plan, from, source, why string) Placement {
-	p := Placement{Message: fmt.Sprintf("not moved into heavy scope %s: %s; the work runs on in %s without the memory ceiling %s (%s)", move.scope, why, from, Bytes(move.ceiling), source)}
-	if move.memoryHigh > 0 {
-		p.HighMessage = fmt.Sprintf("memory high %s not applied: heavy scope not entered", Bytes(move.memoryHigh))
-	}
-	return p
+	return Placement{Message: fmt.Sprintf("not moved into heavy scope %s: %s; the work runs on in %s without the memory ceiling %s (%s)", move.scope, why, from, Bytes(move.ceiling), source)}
 }
 
 // hasUserManager says whether the user systemd manager of uid runs: its

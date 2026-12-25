@@ -20,15 +20,13 @@ const (
 
 // Request is the memory ceiling heavy work asks for: Value as memory_max
 // takes it ("12G", "40%"), "" for the default; Source names where it was set
-// (memory_max of task X, --memory-max), for the lines that cite it. High is
-// its optional memory.high. Outer is the ceiling of the graft exec --heavy
+// (memory_max of task X, --memory-max), for the lines that cite it. Outer is the ceiling of the graft exec --heavy
 // that started this graft, with its OuterSource: the larger of the two holds.
 // Held is the scope a parent graft holds the work in: this graft may raise its
 // ceiling. Note takes the lines said while systemd has not yet moved the work
 // into a new heavy scope, nil drops them.
 type Request struct {
 	Value, Source      string
-	High, HighSource   string
 	Outer, OuterSource string
 	Held               string
 	Kind               string
@@ -44,8 +42,6 @@ func (r Request) explicit() bool { return r.Value != "" || r.Outer != "" }
 type Placement struct {
 	// Message is the placement line for the user, "" for none.
 	Message string
-	// HighMessage says why a requested memory.high was not applied.
-	HighMessage string
 	// Ceiling is the memory.max graft holds the work under and Source what
 	// set it; 0 when graft set none.
 	Ceiling int64
@@ -61,29 +57,13 @@ type Placement struct {
 
 // Configure moves the current process into the shared heavy-work slice when
 // its current systemd scope can safely be moved, and gives the scope the
-// requested memory ceiling and page-cache high; a scope graft already holds
+// requested memory ceiling; a scope graft already holds
 // only gets its ceiling raised.
 // Other platforms do nothing. procRoot, when set, stands for /proc and
 // /sys/fs/cgroup (procRoot/cgroup) of a test's machine: without a cgroup file
 // there it does nothing.
 func Configure(ctx context.Context, pid int, procRoot string, req Request) (Placement, error) {
 	return configure(ctx, pid, procRoot, req)
-}
-
-// ValidateMemoryHigh checks an optional high against the requested/default
-// memory ceiling without inspecting or changing the current cgroup.
-func ValidateMemoryHigh(procRoot string, req Request) (int64, error) {
-	if req.High == "" {
-		return 0, nil
-	}
-	_, ceiling, source, high, highSource, err := memoryLimits(procRoot, req)
-	if err != nil {
-		return 0, err
-	}
-	if err := validateHigh(high, ceiling, highSource, source); err != nil {
-		return 0, err
-	}
-	return high, nil
 }
 
 // Bytes is n for the user: GiB with one decimal, MiB below a GiB.

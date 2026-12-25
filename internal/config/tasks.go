@@ -185,14 +185,17 @@ type Task struct {
 	AwaitsNode yaml.Node `yaml:"awaits" json:"-"`
 	// MemoryMax sets the memory ceiling of heavy work started by this task.
 	MemoryMax yaml.Node `yaml:"memory_max"`
-	// MemoryHigh limits page cache reclaimed by heavy work.
-	MemoryHigh yaml.Node `yaml:"memory_high"`
+	// MemoryHigh is always empty: the key it held is gone, but a task's cache
+	// key is made of this struct's JSON, and without the field every pass
+	// recorded before would be lost. Drop it when the number in taskCacheFormat
+	// is raised.
+	MemoryHigh yaml.Node `yaml:"-"`
 	// Remote false keeps a heavy task on this machine though the project has
 	// remote_heavy: a task whose steps write files it needs here. True sends
 	// a heavy task's every step, and lets a split gate send the go test and
 	// go vet steps of any task: the project vouches they pass on the host.
-	// Unset, under the user's remote_heavy with when: always, a task goes to
-	// the host when graft sees nothing binding its steps to this machine.
+	// Unset, under the user's remote_heavy, a task goes to the host when graft
+	// sees nothing binding its steps to this machine.
 	Remote *bool `yaml:"remote"`
 	// Tests names the test report of the steps: TestsGo reads go test -json
 	// on stdout, records every test and prints what plain go test would;
@@ -595,9 +598,6 @@ func (c *Config) validateTask(name string, t *Task) error {
 	if err := validateTaskMemoryMax(name, t); err != nil {
 		return err
 	}
-	if err := validateTaskMemoryHigh(name, t); err != nil {
-		return err
-	}
 	if t.Dir != "" {
 		if err := checkRelPath(where+".dir", t.Dir); err != nil {
 			return err
@@ -690,60 +690,6 @@ func validateTaskMemoryMax(name string, t *Task) error {
 	}
 	if _, _, err := memorymax.Parse(t.MemoryMax.Value); err != nil {
 		return fmt.Errorf("tasks.%s.memory_max %q: %w", name, t.MemoryMax.Value, err)
-	}
-	return nil
-}
-
-func validateTaskMemoryHigh(name string, t *Task) error {
-	if t.MemoryHigh.Kind == 0 {
-		return nil
-	}
-	if !t.Heavy {
-		return fmt.Errorf("tasks.%s.memory_high: requires heavy: true", name)
-	}
-	if t.MemoryHigh.Tag == "!!null" || t.MemoryHigh.Kind != yaml.ScalarNode {
-		return fmt.Errorf("tasks.%s.memory_high: expected a size or percentage", name)
-	}
-	if _, _, err := memorymax.Parse(t.MemoryHigh.Value); err != nil {
-		return fmt.Errorf("tasks.%s.memory_high %q: %w", name, t.MemoryHigh.Value, err)
-	}
-	if t.MemoryMax.Kind != 0 {
-		if err := validateTaskMemoryHighMax(name, t.MemoryHigh.Value, t.MemoryMax.Value); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateTaskMemoryHighMax(name, high, ceiling string) error {
-	highBytes, highPercent, err := memorymax.Parse(high)
-	if err != nil {
-		return fmt.Errorf("tasks.%s.memory_high %q: %w", name, high, err)
-	}
-	maxBytes, maxPercent, err := memorymax.Parse(ceiling)
-	if err != nil {
-		return fmt.Errorf("tasks.%s.memory_max %q: %w", name, ceiling, err)
-	}
-	if highPercent == maxPercent {
-		if highBytes > maxBytes || highPercent > maxPercent {
-			return fmt.Errorf("tasks.%s.memory_high %s exceeds memory_max %s", name, high, ceiling)
-		}
-		return nil
-	}
-	total, err := memorymax.Total("")
-	if err != nil {
-		return fmt.Errorf("compare tasks.%s.memory_high %s with memory_max %s: %w", name, high, ceiling, err)
-	}
-	resolvedHigh, err := memorymax.Resolve(high, total)
-	if err != nil {
-		return fmt.Errorf("tasks.%s.memory_high %q: %w", name, high, err)
-	}
-	resolvedMax, err := memorymax.Resolve(ceiling, total)
-	if err != nil {
-		return fmt.Errorf("tasks.%s.memory_max %q: %w", name, ceiling, err)
-	}
-	if resolvedHigh > resolvedMax {
-		return fmt.Errorf("tasks.%s.memory_high %s exceeds memory_max %s", name, high, ceiling)
 	}
 	return nil
 }

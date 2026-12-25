@@ -98,10 +98,8 @@ type ExecOptions struct {
 	Cores float64
 	// MemoryMax overrides the default ceiling for this heavy command.
 	MemoryMax string
-	// MemoryHigh limits reclaimable page cache for this heavy command.
-	MemoryHigh string
-	Class      string
-	Form       string
+	Class     string
+	Form      string
 	// Again is the runner's ExecAgain.
 	Again string
 }
@@ -216,7 +214,6 @@ func (a *App) configureExecRunner(r *tasks.Runner, root string, cfg *config.Conf
 	}
 	r.PastLoad = opts.PastLoad
 	r.ExecMemoryMax = opts.MemoryMax
-	r.ExecMemoryHigh = opts.MemoryHigh
 	r.ExecClass, r.ExecForm = opts.Class, opts.Form
 	return nil
 }

@@ -179,7 +179,7 @@ func TestReview4NoReserveStats(t *testing.T) {
 	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
 		return loadgate.Admission{}, func() error { return nil }, nil
 	}
-	leave, err := r.enterHeavy(t.Context(), "synthetic", "", "")
+	leave, err := r.enterHeavy(t.Context(), "synthetic", "")
 	if err != nil {
 		t.Fatal(err)
 	}

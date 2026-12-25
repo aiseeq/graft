@@ -36,8 +36,6 @@ type RemoteHeavy struct {
 	// there migrates that server from the tree and gives the step its DSN.
 	// nil keeps such a task here.
 	TestDB []string `yaml:"test_db"`
-	// Load prints the host's /proc/loadavg line; nil leaves host load unknown.
-	Load []string `yaml:"load"`
 	// Programs are the names of programs of the home directory that need
 	// nothing else of it: a step that runs one goes to the host while its
 	// copy there is the one install.hosts recorded.
@@ -45,8 +43,8 @@ type RemoteHeavy struct {
 	// Threads fills {threads} and GRAFT_THREADS of a step run there; 0
 	// leaves them to the host, and a step that uses {threads} is refused.
 	Threads int `yaml:"threads"`
-	// When selects whether this host is always used or only when this
-	// machine is busy. Project settings default to always.
+	// When says when the host takes the work: always, the default and the
+	// only value.
 	When string `yaml:"when"`
 	// BrokenExit is the exit status run uses when it could not carry a
 	// command to the host; graft then runs the task here. The user's
@@ -84,11 +82,11 @@ const TestDBPlaceholder = "{test_db}"
 // failures.
 const DefaultBrokenExit = 125
 
-// Normalize fills an unset when with defaultWhen and an unset broken_exit
-// with defaultBroken, then validates r.
-func (r *RemoteHeavy) Normalize(defaultWhen string, defaultBroken int) error {
+// Normalize fills an unset when with always and an unset broken_exit with
+// defaultBroken, then validates r.
+func (r *RemoteHeavy) Normalize(defaultBroken int) error {
 	if r.When == "" {
-		r.When = defaultWhen
+		r.When = "always"
 	}
 	if r.BrokenExit == 0 {
 		r.BrokenExit = defaultBroken
@@ -121,12 +119,10 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
 	case r.TestDB != nil && (len(r.TestDB) == 0 || r.TestDB[0] == ""):
 		return errors.New("remote_heavy.test_db: a command that brings the test database up on the host and prints its port or the directory of its socket, such as [ssh, -o, BatchMode=yes, pc, graft, testdb, server]")
-	case r.Load != nil && (len(r.Load) == 0 || r.Load[0] == ""):
-		return errors.New("remote_heavy.load: a command that prints the host's /proc/loadavg line")
 	case r.Threads < 0:
 		return fmt.Errorf("remote_heavy.threads: %d is below 0", r.Threads)
-	case r.When != "always" && r.When != "busy":
-		return fmt.Errorf("remote_heavy.when: want always or busy, got %q", r.When)
+	case r.When != "always":
+		return fmt.Errorf("remote_heavy.when: want always, got %q", r.When)
 	case r.BrokenExit < 0 || r.BrokenExit > 255:
 		return fmt.Errorf("remote_heavy.broken_exit: %d is not an exit code", r.BrokenExit)
 	}
@@ -200,5 +196,5 @@ func (c *Config) validateRemoteHeavy() error {
 	// A project's command may exit 125 of its own, as graft exec, docker run
 	// or timeout do: the fallback here, which runs the task again, is the
 	// project's to ask for.
-	return r.Normalize("always", 0)
+	return r.Normalize(0)
 }

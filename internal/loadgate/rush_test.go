@@ -863,8 +863,8 @@ func TestRushWaitReadsOncePerPoll(t *testing.T) {
 }
 
 // TestRushAdmissionsRecord: the admission's record and its line name the rush
-// and its ticket, not the project's past_load key, whose field stays the
-// key's; the key works as ever without the mode.
+// and its ticket, not the reason --past-load gave, whose field stays the
+// flag's; the flag works as ever without the mode.
 func TestRushAdmissionsRecord(t *testing.T) {
 	busyCPU(t)
 	r := fakeRush(t)
@@ -884,24 +884,24 @@ func TestRushAdmissionsRecord(t *testing.T) {
 		recs := admissions(t)
 		return recs[len(recs)-1]
 	}
-	if rec := admit("key"); rec.PastLoad != pastLoadReason || rec.Rush != "" || rec.RushProject != "" || rec.RushTicket != "" || !rec.Priority {
-		t.Errorf("admitted by the key = %+v", rec)
+	if rec := admit("flag"); rec.PastLoad != pastLoadReason || rec.Rush != "" || rec.RushProject != "" || rec.RushTicket != "" || !rec.Priority {
+		t.Errorf("admitted by the flag = %+v", rec)
 	}
 	r.on()
 	if rec := admit("rush"); rec.Verdict != "admitted" || rec.Rush != "pass" || rec.RushProject != common || rec.RushTicket != "proj-123" || rec.PastLoad != "" || !rec.Priority {
 		t.Errorf("admitted in rush = %+v", rec)
 	}
-	withKey := receiveOutcome(t, startIn(t.Context(), r.dir, "rush-key", path, pastLoadReason, log), 5*time.Second, "rush with a project past_load key")
-	if withKey.err != nil {
-		t.Fatal(withKey.err)
+	withFlag := receiveOutcome(t, startIn(t.Context(), r.dir, "rush-flag", path, pastLoadReason, log), 5*time.Second, "rush with --past-load")
+	if withFlag.err != nil {
+		t.Fatal(withFlag.err)
 	}
-	releaseOutcome(t, withKey)
+	releaseOutcome(t, withFlag)
 	recs := admissions(t)
 	if last := recs[len(recs)-1]; last.Verdict != "admitted" || last.Rush != "pass" || last.PastLoad != "" {
-		t.Errorf("admitted in rush with the key = %+v; want the rush reason", last)
+		t.Errorf("admitted in rush with the flag = %+v; want the rush reason", last)
 	}
 	for _, want := range []string{
-		"graft: key: passed CPU load limit by --past-load (" + pastLoadReason + ")",
+		"graft: flag: passed CPU load limit by --past-load (" + pastLoadReason + ")",
 		"graft: rush: passed CPU load limit by rush (projectA, ticket proj-123)",
 	} {
 		if strings.Count(log.String(), want) != 1 {

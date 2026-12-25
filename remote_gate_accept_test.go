@@ -66,57 +66,6 @@ func waitNestedCommand(cmd *exec.Cmd) error {
 	}
 }
 
-func TestNestedBusyGateSplits(t *testing.T) {
-	f, state, statsFile := nestedGateFixture(t)
-	cmd, out := startNestedGate(t, f, state, graftBin+" gate")
-	err := waitNestedCommand(cmd)
-	text := out.String()
-	calls := callsOf(t, state)
-	if err != nil || !strings.Contains(calls, "go test -count=1 ./...") || readFile(t, f.path("out")) != "here\n" {
-		t.Fatalf("nested gate did not split go and shell steps (exit %v):\n%s\ncalls: %q", err, text, calls)
-	}
-	if !strings.Contains(text, "the rest runs under the admitted task") || strings.Contains(text, "starting after") || strings.Contains(text, "waiting in the load.lock queue") {
-		t.Errorf("nested split message or admission is wrong:\n%s", text)
-	}
-	found := false
-	for _, rec := range readStats(t, statsFile) {
-		if rec.Kind == "task" && rec.Task == "gate" && rec.Here == tasks.WhyGateSplit {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("nested gate stats lack WhyGateSplit: %+v", readStats(t, statsFile))
-	}
-}
-
-func TestNestedCalmGateStaysHere(t *testing.T) {
-	f, state, statsFile := nestedGateFixture(t)
-	ready := filepath.Join(state, "parent-ready")
-	script := "echo ready > " + yamlQuote(ready) + "; while [ ! -e " + yamlQuote(filepath.Join(state, "start-nested")) + "; do sleep 0.01; done; " + graftBin + " gate"
-	cmd, out := f.start(f.work, "exec", "--heavy", "--", "sh", "-c", script)
-	waitFor(t, func() bool { _, err := os.Stat(ready); return err == nil })
-	markers, err := filepath.Glob(filepath.Join(state, "cache", "graft", "load.lock.*.admitted"))
-	if err != nil || len(markers) != 1 {
-		t.Fatalf("parent admission markers %v, %v", markers, err)
-	}
-	writeFile(t, filepath.Join(state, "start-nested"), "")
-	if err := waitNestedCommand(cmd); err != nil {
-		t.Fatalf("nested calm gate: %v\n%s", err, out.String())
-	}
-	if callsOf(t, state) != "" {
-		t.Errorf("calm nested gate called remote run: %q", callsOf(t, state))
-	}
-	found := false
-	for _, rec := range readStats(t, statsFile) {
-		if rec.Kind == "task" && rec.Task == "gate" && rec.Here == tasks.WhyInsideHeavy {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("calm nested gate lacks WhyInsideHeavy: %+v", readStats(t, statsFile))
-	}
-}
-
 func TestNestedGateHeavyLocal(t *testing.T) {
 	f, state, _ := nestedGateFixture(t)
 	cmd, out := startNestedGate(t, f, state, "GRAFT_HEAVY=local "+graftBin+" gate")
@@ -161,21 +110,19 @@ func TestNestedGateHostFailureStaysAdmitted(t *testing.T) {
 	}
 }
 
-// TestNestedGateWhenAlways: with when: always a nested gate is split too,
-// busy or not: its remote: true task's go test goes to the host, and the
-// script that writes a file of the tree runs here under the admitted task.
-func TestNestedGateWhenAlways(t *testing.T) {
+// TestNestedGateSplits: a gate inside an admitted heavy task is split too:
+// its go test goes to the host, and the script that writes a file of the tree
+// runs here under the admitted task, without queueing again.
+func TestNestedGateSplits(t *testing.T) {
 	f, state, statsFile := nestedGateFixture(t)
-	// userRemoteRepo's user config, with when: always.
-	for _, kv := range f.env {
-		if dir, ok := strings.CutPrefix(kv, "XDG_CONFIG_HOME="); ok {
-			writeFile(t, filepath.Join(dir, "graft", "config.yaml"), testLoadConfigSixThreads+"remote_heavy: {host: pc, up: [sh, "+yamlQuote(filepath.Join(state, "up.sh"))+"], run: [sh, "+yamlQuote(filepath.Join(state, "run.sh"))+"], threads: 8, when: always}\n")
-			writeTestPressure(t, dir)
-		}
-	}
 	cmd, out := startNestedGate(t, f, state, graftBin+" gate")
-	if err := waitNestedCommand(cmd); err != nil {
-		t.Fatalf("nested gate with when: always: %v\n%s", err, out.String())
+	err := waitNestedCommand(cmd)
+	text := out.String()
+	if err != nil {
+		t.Fatalf("nested gate: %v\n%s", err, text)
+	}
+	if !strings.Contains(text, "the rest runs under the admitted task") || strings.Contains(text, "starting after") || strings.Contains(text, "waiting in the load.lock queue") {
+		t.Errorf("nested split message or admission is wrong:\n%s", text)
 	}
 	found := false
 	for _, rec := range readStats(t, statsFile) {
@@ -183,55 +130,35 @@ func TestNestedGateWhenAlways(t *testing.T) {
 			found = true
 		}
 	}
-	if !found || !strings.Contains(out.String(), "the rest runs under the admitted task") {
-		t.Errorf("nested gate with when: always was not split under the admitted task:\n%s\n%+v", out.String(), readStats(t, statsFile))
+	if !found {
+		t.Errorf("nested gate stats lack WhyGateSplit: %+v", readStats(t, statsFile))
 	}
 	if calls := callsOf(t, state); !strings.Contains(calls, "go test -count=1 ./...") || strings.Contains(calls, "echo here") {
-		t.Errorf("host got %q, want the go test only\n%s", calls, out.String())
+		t.Errorf("host got %q, want the go test only\n%s", calls, text)
 	}
-	if !strings.Contains(readFile(t, f.path("out")), "here") {
-		t.Errorf("the script did not run here:\n%s", out.String())
+	if got := readFile(t, f.path("out")); got != "here\n" {
+		t.Errorf("the script did not run here: out = %q\n%s", got, text)
 	}
 }
 
-func TestNestedNonGateTaskStaysInsideHeavy(t *testing.T) {
+func TestNestedTaskGoesToTheHost(t *testing.T) {
 	f, state := userRemoteRepo(t, "  unit:\n    heavy: true\n    remote: true\n    run: [[go, vet, ./...]]\n")
 	cmd, out := startNestedGate(t, f, state, graftBin+" unit")
 	if err := waitNestedCommand(cmd); err != nil {
 		t.Fatalf("nested task: %v\n%s", err, out.String())
 	}
-	found := false
-	for _, rec := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
-		if rec.Kind == "task" && rec.Task == "unit" && rec.Here == tasks.WhyInsideHeavy {
-			found = true
-		}
-	}
-	if callsOf(t, state) != "" || !found {
-		t.Errorf("nested task behavior changed (inside reason recorded=%v):\n%s\ncalls: %q", found, out.String(), callsOf(t, state))
+	if !strings.Contains(callsOf(t, state), "go vet ./...") || strings.Contains(out.String(), "starting after") {
+		t.Errorf("the task inside an admitted one did not go to pc:\n%s\ncalls: %q", out.String(), callsOf(t, state))
 	}
 }
 
-// TestBusyGateSendsItsGoStepsToTheHost: a gate that would wait for this
-// machine sends the go test and go vet steps that write no file of its
-// remote: true tasks to the user's remote_heavy host, nested tasks' too, and
-// runs every other step here, the gate's own go vet included, under one
-// admission of this machine's queue; on a calm machine the whole gate runs
-// here.
-func TestBusyGateSendsItsGoStepsToTheHost(t *testing.T) {
+// TestSplitGateSendsItsGoStepsToTheHost: a gate sends its built-in
+// go vet and the go test and go vet steps that write no file of its tasks to
+// the user's remote_heavy host, nested tasks' too, and runs the steps that
+// need this machine here, under one admission of its queue.
+func TestSplitGateSendsItsGoStepsToTheHost(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", splitGateConfig)
-
-	if out := f.mustGraft("gate"); callsOf(t, state) != "" {
-		t.Fatalf("a calm machine sent gate steps to pc:\n%s\ncalls: %q", out, callsOf(t, state))
-	}
-	if err := os.Remove(f.path("out")); err != nil {
-		t.Fatal(err)
-	}
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:gate\x00go vet ./...":           {100},
-		"work:unit\x00go test -count=1 ./...": {100},
-		"work:unit\x00go vet ./...":           {100},
-	})
 
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
@@ -247,7 +174,7 @@ func TestBusyGateSendsItsGoStepsToTheHost(t *testing.T) {
 	if got := readFile(t, f.path("out")); got != "here\n" {
 		t.Errorf("the script step did not run here: out = %q\n%s", got, out)
 	}
-	if !strings.Contains(out, "graft: gate: busy here: built-in go vet and go test and go vet steps of remote: true tasks on pc, the rest waits for this machine, not held over host steps") {
+	if !strings.Contains(out, "graft: gate: built-in go vet and go test and go vet steps of its tasks on pc, the rest waits for this machine, not held over host steps") {
 		t.Errorf("the gate does not say it split:\n%s", out)
 	}
 	// The steps kept here waited for this machine.
@@ -260,7 +187,7 @@ func TestBusyGateSendsItsGoStepsToTheHost(t *testing.T) {
 			gateHere = append(gateHere, l.Here)
 		}
 	}
-	if want := []string{tasks.WhyNotBusy, tasks.WhyGateSplit}; !slices.Equal(gateHere, want) {
+	if want := []string{tasks.WhyGateSplit}; !slices.Equal(gateHere, want) {
 		t.Errorf("gate lines here = %q, want %q", gateHere, want)
 	}
 }
@@ -269,15 +196,11 @@ const builtinSplitGateConfig = "schema: 1\nversion: {mode: none}\ngo_fix: {enabl
 	"gate:\n  - task: script\ntasks:\n" +
 	"  script:\n    run: [[sh, -c, 'echo here >> out']]\n"
 
-// TestBusyGateSendsBuiltinVetToTheHost sends the read-only built-in Go
+// TestSplitGateSendsBuiltinVetToTheHost sends the read-only built-in Go
 // checks to the user's host while gofmt and configured scripts stay here.
-func TestBusyGateSendsBuiltinVetToTheHost(t *testing.T) {
+func TestSplitGateSendsBuiltinVetToTheHost(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", builtinSplitGateConfig)
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:gate\x00go vet ./...":       {100},
-		"work:gate\x00go fix -diff ./...": {100},
-	})
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
 	calls := callsOf(t, state)
@@ -300,9 +223,9 @@ func TestBusyGateSendsBuiltinVetToTheHost(t *testing.T) {
 	}
 }
 
-// TestBusyGateBuiltinVetBackHereWhenThePathBreaks reruns a built-in vet here
+// TestSplitGateBuiltinVetBackHereWhenThePathBreaks reruns a built-in vet here
 // after the host path breaks and lets the gate pass.
-func TestBusyGateBuiltinVetBackHereWhenThePathBreaks(t *testing.T) {
+func TestSplitGateBuiltinVetBackHereWhenThePathBreaks(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", builtinSplitGateConfig)
 	goPath, err := exec.LookPath("go")
@@ -341,7 +264,7 @@ func TestBusyGateBuiltinVetBackHereWhenThePathBreaks(t *testing.T) {
 	}
 }
 
-func TestBusyGateDescriptionOmitsBuiltinKeptInSubdirectory(t *testing.T) {
+func TestSplitGateDescriptionOmitsBuiltinKeptInSubdirectory(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"gate:\n  - task: lint\n  - task: script\ntasks:\n"+
@@ -354,14 +277,9 @@ func TestBusyGateDescriptionOmitsBuiltinKeptInSubdirectory(t *testing.T) {
 	f.write("sub/a.go", "package sub\n")
 	path, sum := fakeGlint(t, f)
 	writeHostGlint(t, state, "pc", path, sum)
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:gate\x00go vet ./...":       {100},
-		"work:gate\x00go fix -diff ./...": {100},
-		"work:lint\x00glint check ./...":  {100},
-	})
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
-	if !strings.Contains(out, "glint check steps of remote: true tasks") || strings.Contains(out, "built-in go vet") {
+	if !strings.Contains(out, "glint check steps of its tasks") || strings.Contains(out, "built-in go vet") {
 		t.Errorf("the description named a built-in check kept in the subdirectory:\n%s", out)
 	}
 	if calls := callsOf(t, state); !strings.Contains(calls, "glint check ./...") || strings.Contains(calls, "go vet") {
@@ -369,21 +287,16 @@ func TestBusyGateDescriptionOmitsBuiltinKeptInSubdirectory(t *testing.T) {
 	}
 }
 
-func TestBusyGateDescriptionNamesRemoteGlint(t *testing.T) {
+func TestSplitGateDescriptionNamesRemoteGlint(t *testing.T) {
 	f, state := userRemoteRepo(t, "  lint:\n    heavy: true\n    remote: true\n    run: [[glint, check, ./...]]\n")
 	cfg := strings.Replace(builtinSplitGateConfig, "gate:\n  - task: script\n", "gate:\n  - task: lint\n  - task: script\n", 1) +
 		"  lint:\n    heavy: true\n    remote: true\n    run: [[glint, check, ./...]]\n"
 	f.write(".graft.yaml", cfg)
 	path, sum := fakeGlint(t, f)
 	writeHostGlint(t, state, "pc", path, sum)
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:gate\x00go vet ./...":       {100},
-		"work:gate\x00go fix -diff ./...": {100},
-		"work:lint\x00glint check ./...":  {100},
-	})
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
-	if !strings.Contains(out, "glint check steps of remote: true tasks") {
+	if !strings.Contains(out, "glint check steps of its tasks") {
 		t.Errorf("the description omitted the eligible glint step:\n%s", out)
 	}
 	if !strings.Contains(callsOf(t, state), "glint check ./...") {
@@ -391,9 +304,9 @@ func TestBusyGateDescriptionNamesRemoteGlint(t *testing.T) {
 	}
 }
 
-// TestBusyGateBuiltinVetStaysWithProjectRemoteHeavy keeps the built-in vet
+// TestSplitGateBuiltinVetStaysWithProjectRemoteHeavy keeps the built-in vet
 // local when the project has its own remote_heavy setting.
-func TestBusyGateBuiltinVetStaysWithProjectRemoteHeavy(t *testing.T) {
+func TestSplitGateBuiltinVetStaysWithProjectRemoteHeavy(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"go_fix: {enabled: true}\n"+
@@ -404,15 +317,15 @@ func TestBusyGateBuiltinVetStaysWithProjectRemoteHeavy(t *testing.T) {
 	if calls := callsOf(t, state); calls != "" {
 		t.Errorf("built-in checks went to the user's host: %q\n%s", calls, out)
 	}
-	if strings.Contains(out, "gate: busy here") {
+	if strings.Contains(out, "the rest waits for this machine") {
 		t.Errorf("project remote_heavy gate was split:\n%s", out)
 	}
 }
 
-// TestBusyGateWaitsForThisMachineOnce: the steps a split gate keeps here in
+// TestSplitGateWaitsForThisMachineOnce: the steps a split gate keeps here in
 // a row share one admission, taken by the first of them: a busy machine does
 // not hold each cheap step of the gate in the queue again.
-func TestBusyGateWaitsForThisMachineOnce(t *testing.T) {
+func TestSplitGateWaitsForThisMachineOnce(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	proc := filepath.Join(state, "proc")
 	// The first step here loads the machine again, as the other tasks of a
@@ -425,10 +338,6 @@ func TestBusyGateWaitsForThisMachineOnce(t *testing.T) {
 		"  unit:\n    heavy: true\n    remote: true\n    run: [[go, test, -count=1, ./...]]\n"+
 		"  first:\n    run: [[sh, "+yamlQuote(filepath.Join(state, "first.sh"))+"]]\n"+
 		"  second:\n    run: [[sh, -c, 'echo second >> out']]\n")
-	seedGatePlacementCosts(t, f, state, map[string][]float64{
-		"work:gate\x00go vet ./...":           {100},
-		"work:unit\x00go test -count=1 ./...": {100},
-	})
 	loaded(t, state)
 	g := startWaitingForMachine(t, f, "gate")
 	setRunnable(t, proc, 1)
@@ -462,9 +371,9 @@ func TestBusyGateWaitsForThisMachineOnce(t *testing.T) {
 	}
 }
 
-// TestBusyGateBrokenPathRunsTheStepHere: a go step whose path to the host
+// TestSplitGateBrokenPathRunsTheStepHere: a go step whose path to the host
 // breaks runs here, admitted by this machine's queue, and the gate passes.
-func TestBusyGateBrokenPathRunsTheStepHere(t *testing.T) {
+func TestSplitGateBrokenPathRunsTheStepHere(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", splitGateConfig)
 	writeFile(t, filepath.Join(state, "broken"), "")
@@ -484,7 +393,7 @@ func TestBusyGateBrokenPathRunsTheStepHere(t *testing.T) {
 	}
 }
 
-func TestBusyGateBrokenPathRetriesSingleRemoteShellHere(t *testing.T) {
+func TestSplitGateBrokenPathRetriesSingleRemoteShellHere(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"go_vet: {enabled: false, reason: disabled in this test}\ngo_fix: {enabled: false}\ngo_fmt: {enabled: false, reason: disabled in this test}\n"+
@@ -514,7 +423,7 @@ func TestBusyGateBrokenPathRetriesSingleRemoteShellHere(t *testing.T) {
 	}
 }
 
-func TestBusyGateBrokenPathReportsEachLaterRemoteTask(t *testing.T) {
+func TestSplitGateBrokenPathReportsEachLaterRemoteTask(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"go_vet: {enabled: false, reason: disabled in this test}\ngo_fix: {enabled: false}\ngo_fmt: {enabled: false, reason: disabled in this test}\n"+
@@ -580,5 +489,52 @@ func TestExecOfGraftLetsTheInnerGraftPlaceIt(t *testing.T) {
 	}
 	if got := readFile(t, f.path("out")); got != "here\n" {
 		t.Errorf("out = %q", got)
+	}
+}
+
+const vetGateConfig = "schema: 1\nversion: {mode: none}\ngo_fix: {enabled: false}\n" +
+	"gate: [{task: script}]\ntasks:\n  script:\n    run: [[sh, -c, 'echo local >> out']]\n"
+
+// TestGateLineSaysWhyItWasNotSplit: a gate with a host that is not split by
+// step says why on its task line: GRAFT_HEAVY=local, a project's own remote_heavy,
+// no step that may go to the host, or a host that does not answer. One inside
+// an admitted heavy task is split like any other, on a calm machine too.
+func TestGateLineSaysWhyItWasNotSplit(t *testing.T) {
+	cases := []struct {
+		name string
+		set  func(f *fixture, state string)
+		want string
+	}{
+		{"split", func(*fixture, string) {}, tasks.WhyGateSplit},
+		{"local", func(f *fixture, _ string) { f.env = append(f.env, tasks.HeavyEnv+"=local") }, tasks.HeavyEnv + "=local (from the caller)"},
+		{"admitted", func(f *fixture, _ string) { f.env = append(f.env, tasks.AdmittedEnv+"=1") }, tasks.WhyGateSplit},
+		{"no step for the host", func(f *fixture, _ string) {
+			f.write(".graft.yaml", strings.Replace(vetGateConfig, "gate:", "go_vet: {enabled: false, reason: none here}\ngate:", 1))
+		}, tasks.WhyGateNoStepForHost},
+		{"host down", func(_ *fixture, state string) {
+			if err := os.Remove(filepath.Join(state, "up")); err != nil {
+				t.Fatal(err)
+			}
+		}, "pc did not answer (no route to pc)"},
+		{"project host", func(f *fixture, _ string) {
+			f.write(".graft.yaml", strings.Replace(vetGateConfig, "gate:", "remote_heavy: {host: box, up: [sh, -c, 'true'], run: [sh, -c, 'exec \"$@\"', run], threads: 4}\ngate:", 1))
+		}, tasks.WhyGateProjectHost},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, state := userRemoteRepo(t, "")
+			f.write(".graft.yaml", vetGateConfig)
+			c.set(f, state)
+			f.mustGraft("gate")
+			var got []string
+			for _, l := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
+				if l.Kind == "task" && l.Task == stats.GateTask {
+					got = append(got, l.Here)
+				}
+			}
+			if !slices.Equal(got, []string{c.want}) {
+				t.Errorf("gate lines here = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
