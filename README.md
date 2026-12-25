@@ -471,10 +471,11 @@ says 255. `--cores <n>` is accepted for compatibility and changes nothing.
 if `.graft.yaml` does not mark it so. Other graft commands started this way run
 without an admission; `gate` takes its own.
 
-A program that passes its own command to `graft exec`, such as a script named
-`go` on `PATH`, must start the real one by its full path. graft refuses a command
-that a `graft exec` above it already runs in the same directory: the two would
-call each other without end.
+A wrapper on `PATH`, such as a script named `go` that runs `graft exec --heavy --
+go "$@"`, gets each command queued once. A command it hands back while graft is
+already running it, and what graft or the program of `remote_heavy` asks `go`
+itself, go at once to the next `go` on `PATH`. If there is none, `graft exec`
+exits 125 and names the wrapper.
 
 ## remote_heavy
 

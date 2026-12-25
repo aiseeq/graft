@@ -4854,7 +4854,7 @@ func (r *Runner) stepGoflags(cmd *exec.Cmd, words []string) (string, error) {
 		return "", nil
 	}
 	goenv := exec.Command("go", "env", "GOFLAGS")
-	goenv.Env, goenv.Dir = cmd.Env, cmd.Dir
+	goenv.Env, goenv.Dir = asksGo(cmd.Environ()), cmd.Dir
 	out, err := goenv.Output()
 	return string(out), err
 }
@@ -5300,6 +5300,8 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	if err != nil {
 		return nil, err
 	}
+	// Both the command as given and as it starts: a wrapper hands on the latter.
+	env = withExecChain(env, execLink(dir, argv), execLink(dir, commandArgv))
 	cmd := exec.CommandContext(ctx, commandArgv[0], commandArgv[1:]...)
 	cmd.Dir, cmd.Env = dir, env
 	r.stopLocalCommand(cmd, !remote)
@@ -6668,7 +6670,7 @@ func (r *Runner) inheritedGoFlags() (string, error) {
 			// The go env file's, read by the go of this machine:
 			// GOTOOLCHAIN=local keeps a go.mod from switching it.
 			cmd := exec.Command("go", "env", goFlagsEnv)
-			cmd.Dir, cmd.Env = r.Root, append(slices.Clone(r.base), "GOTOOLCHAIN=local")
+			cmd.Dir, cmd.Env = r.Root, append(slices.Clone(asksGo(r.base)), "GOTOOLCHAIN=local")
 			out, err := cmd.Output()
 			if err != nil && !errors.Is(err, exec.ErrNotFound) {
 				return "", fmt.Errorf("go env GOFLAGS: %w", err)
@@ -6837,7 +6839,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(commandChain(os.Environ()), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.
@@ -8554,7 +8556,7 @@ func goFlags(env []string, dir string) (string, error) {
 		return v, nil
 	}
 	cmd := exec.Command("go", "env", "GOFLAGS")
-	cmd.Env, cmd.Dir = env, dir
+	cmd.Env, cmd.Dir = asksGo(env), dir
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("go env GOFLAGS: %w", err)

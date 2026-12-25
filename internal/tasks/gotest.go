@@ -246,7 +246,7 @@ func goEnvOutput(ctx context.Context, dir string, env []string, args ...string) 
 	if err != nil {
 		return nil, fmt.Errorf("go env %s: %w", strings.Join(args, " "), err)
 	}
-	cmd.Dir, cmd.Env = dir, env
+	cmd.Dir, cmd.Env = dir, asksGo(env)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
