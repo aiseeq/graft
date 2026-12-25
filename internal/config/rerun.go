@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
 var rerunField = regexp.MustCompile(`\{[a-zA-Z_][a-zA-Z_0-9]*\}`)
@@ -54,7 +56,10 @@ func (t *Task) RerunTemplate(name string) *Rerun {
 				argv = words
 			}
 		}
-		if len(argv) >= 2 && argv[0] == "go" && argv[1] == "test" && slices.Contains(argv, ArgsPlaceholder) {
+		if len(argv) == 0 || argv[0] != "go" || !slices.Contains(argv, ArgsPlaceholder) {
+			continue
+		}
+		if at, _ := proc.GoSubcommand(argv); at > 0 && argv[at] == "test" {
 			return &Rerun{Task: name, Args: []string{"-run", "{test_re}", "{package}"}}
 		}
 	}

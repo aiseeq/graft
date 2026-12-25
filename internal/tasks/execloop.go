@@ -119,8 +119,7 @@ func programsOnPath(name string) []string {
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
-		if err != nil {
-			// As a shell looks for it: what cannot be read is not the program.
+		if err != nil { //nolint:silent-error-handling // As a shell looks for it: what cannot be read is not the program.
 			continue
 		}
 		if info.IsDir() || info.Mode()&0o111 == 0 || slices.ContainsFunc(seen, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {

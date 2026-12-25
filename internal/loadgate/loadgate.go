@@ -1753,11 +1753,11 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	}
 	m.recordLoadDecision(v)
 	m.lastView, m.haveView = v, true
-	var b busyness
 	if v.Measure == pressure.CPU {
 		return m.cpuWait(v), nil
 	}
-	if b := sliceWait(v, ownSlice, otherSlice); b.why != "" {
+	b := sliceWait(v, ownSlice, otherSlice)
+	if b.why != "" {
 		return b, nil
 	}
 	if v.Busy() {

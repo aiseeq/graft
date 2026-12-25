@@ -998,6 +998,10 @@ func TestIsDirectGoTestRecognizesWrappersAndShells(t *testing.T) {
 		{"env", []string{"env", "X=1", "go", "test", "./..."}, true},
 		{"shell", []string{"sh", "-c", "go test ./..."}, true},
 		{"shell cd and and", []string{"bash", "-c", "cd x && go test ./..."}, true},
+		{"chdir", []string{"go", "-C", "x", "test", "./..."}, true},
+		{"chdir in one word", []string{"go", "-C=x", "test", "./..."}, true},
+		{"chdir behind nice", []string{"nice", "go", "-C", "x", "test", "./..."}, true},
+		{"chdir to a directory called test", []string{"go", "-C", "test", "vet", "./..."}, false},
 		{"unrelated", []string{"echo", "go test ./..."}, false},
 		{"unparsed shell", []string{"sh", "-c", "if then go test"}, false},
 	} {
@@ -1056,6 +1060,7 @@ func TestExecHeavyGoTestGitMemoryIgnoresFlags(t *testing.T) {
 		want                            string
 	}{
 		{"another timeout and packages", ExecTask, "go test -timeout 10m ./a", "", "hostA", hostGitRule, goTest, ExecTask, "run_git"},
+		{"another directory", ExecTask, "go -C x test -run ^(TestA|TestB)$ ./a", "", "hostA", hostGitRule, []string{"go", "-C", "x", "test", "-run", "^(TestC|TestD)$", "./a"}, ExecTask, "run_git"},
 		{"another repository", ExecTask, "go test -timeout 10m ./a", "/other/.git", "hostA", hostGitRule, goTest, ExecTask, "run"},
 		{"a task's step", "unit", "go test -timeout 10m ./a", "", "hostA", hostGitRule, goTest, ExecTask, "run"},
 		{"another command used Git", ExecTask, "go vet ./a", "", "hostA", hostGitRule, goTest, ExecTask, "run"},

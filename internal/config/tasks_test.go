@@ -616,3 +616,21 @@ tasks:
 		}
 	}
 }
+
+func TestRerunTemplateOfAGoTestInAnotherDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"go", "test", ArgsPlaceholder}, true},
+		{[]string{"go", "-C", "sub", "test", ArgsPlaceholder}, true},
+		{[]string{"go", "-C", "test", "vet", ArgsPlaceholder}, false},
+		{[]string{"go", "-C", "sub", "test", "./..."}, false},
+		{[]string{ArgsPlaceholder}, false},
+	} {
+		task := &Task{Tests: TestsGo, Run: []Step{{Argv: tc.argv}}}
+		if got := task.RerunTemplate("unit") != nil; got != tc.want {
+			t.Errorf("%q has a template: %v, want %v", tc.argv, got, tc.want)
+		}
+	}
+}
