@@ -799,7 +799,8 @@ run_git: [worker, pc, --queue-timeout, 3m, --status-file, "{status}", --control-
 
 After the host's queue refuses a step, it keeps its place in the local queue
 while graft tries the host again every 60–75 seconds. The first machine to admit
-it wins.
+it wins. The command starts once the host has admitted it, so a graft inside it
+does not wait there again.
 
 `--queue-first={first}` puts the steps of a rush project and of a deploy ahead of
 the ordinary ones in the host's queue; among themselves they go by arrival. A
