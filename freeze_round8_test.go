@@ -9,6 +9,7 @@ import (
 )
 
 func TestFreezeReportsEveryRefusedCommitAndJournalsAll(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -31,6 +32,7 @@ func TestFreezeReportsEveryRefusedCommitAndJournalsAll(t *testing.T) {
 // is journaled, whether its push goes or not; the deploy of the commit, once
 // pushed, journals it.
 func TestFreezeCommitPushFailureRecordsNoAdvisory(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -61,6 +63,7 @@ func TestFreezeCommitPushFailureRecordsNoAdvisory(t *testing.T) {
 }
 
 func TestFreezeThawRetainsFreezeWhenJournalDeletionFails(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -96,6 +99,7 @@ func TestFreezeThawRetainsFreezeWhenJournalDeletionFails(t *testing.T) {
 // took it over, so it neither journals an advisory failure nor takes back a
 // record; the commit it amends made none.
 func TestFreezeAmendLeavesTheJournalAlone(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -124,6 +128,7 @@ func TestFreezeAmendLeavesTheJournalAlone(t *testing.T) {
 }
 
 func TestCommitStillFollowsAnnotatedTagsWithoutFreeze(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"), "origin")
 	f.mustGraft("commit", "-m", "feat: initial")
 	f.git("config", "push.followTags", "true")
@@ -136,6 +141,7 @@ func TestCommitStillFollowsAnnotatedTagsWithoutFreeze(t *testing.T) {
 }
 
 func TestFreezePreflightChecksAdvisoryOfInactiveFreeze(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := freezeConfig(state, q)
 		prod := "    prod:\n"
@@ -177,6 +183,7 @@ func withoutEnv(env []string, key string) []string {
 }
 
 func TestFreezeRefusesMultipleTagsForTarget(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.freeze()
 	d.git("tag", "-a", "freeze/prod/9.9.9", "HEAD", "-m", "version: Product v9.9.9", "-m", "branch: release/9.9.9", "-m", "time: 2026-10-20T10:00:00Z")
@@ -188,6 +195,7 @@ func TestFreezeRefusesMultipleTagsForTarget(t *testing.T) {
 }
 
 func TestFreezeRefusesSecondTargetRequiringFrozenTarget(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := freezeConfig(state, q)
 		prod := "    prod:\n"

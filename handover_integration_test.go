@@ -10,6 +10,7 @@ import (
 )
 
 func TestDeployHandoverNamedDeployedItem(t *testing.T) {
+	t.Parallel()
 	t.Run("accepts an ordinary configured transition without require_comment", func(t *testing.T) {
 		d := newDeployFixture(t, deployConfig)
 		d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
@@ -292,6 +293,7 @@ func TestDeployHandoverSubtasksWaitForTheirOwnCommits(t *testing.T) {
 // and the next deploy move a held item once the comment is there, and let go
 // of one moved by hand.
 func TestDeployRequireComment(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "keep_assignee_labels: [internal]}", "keep_assignee_labels: [internal], require_comment: How to check}", 1)
 	})
@@ -360,6 +362,7 @@ func TestDeployRequireComment(t *testing.T) {
 // deploy held, which the deploy moves once its comment is written though no
 // new commit names it, and leaves it held: the check only reads.
 func TestDeployCheckNamesHeldItems(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "keep_assignee_labels: [internal]}", "keep_assignee_labels: [internal], require_comment: How to check}", 1)
 	})

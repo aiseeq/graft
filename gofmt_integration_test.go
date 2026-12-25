@@ -11,6 +11,7 @@ const fmtBad = "package main\n\nfunc main()  {}\n"
 // TestLightGofmtPrintsTheFilesAndTheGatePasses: the files gofmt would change
 // are printed whole and the gate passes.
 func TestLightGofmtPrintsTheFilesAndTheGatePasses(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "checks: {ignored_sources: {exceptions: [{path: 'gen/**', reason: generated fixture}]}}\n", map[string]string{
 		"go.mod": vetGoMod, "main.go": fmtBad,
 		"crlf.go": "package main\r\n\r\nfunc f() {}\r\n", "testdata/bad.go": fmtBad,
@@ -34,6 +35,7 @@ func TestLightGofmtPrintsTheFilesAndTheGatePasses(t *testing.T) {
 // TestGofmtRunsWithoutVetAndSkipsExcludedModules: the check takes the
 // modules go vet would, go_vet.exclude included, and runs with vet off.
 func TestGofmtRunsWithoutVetAndSkipsExcludedModules(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "go_vet: {enabled: false, reason: synthetic test project}\n", map[string]string{
 		"go.mod": vetGoMod, "main.go": fmtBad,
 	})
@@ -53,6 +55,7 @@ func TestGofmtRunsWithoutVetAndSkipsExcludedModules(t *testing.T) {
 // TestGofmtCanBeTurnedOff: go_fmt.enabled: false skips the check, and says so
 // when it has no reason; a project without go.mod has no check.
 func TestGofmtCanBeTurnedOff(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "go_fmt: {enabled: false, reason: synthetic test project}\n", map[string]string{"go.mod": vetGoMod, "main.go": fmtBad})
 	if out := f.mustGraft("gate"); strings.Contains(out, "gofmt") {
 		t.Errorf("go_fmt.enabled: false must skip the check:\n%s", out)

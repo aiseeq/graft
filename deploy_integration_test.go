@@ -868,6 +868,7 @@ func (d *deployFixture) stateExists(name string) bool {
 }
 
 func TestDeployRefusesUnpublishedWork(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.write("extra.txt", "x\n")
 	if out, code := d.graft("", "deploy", "test"); code == 0 || !strings.Contains(out, "not clean") {
@@ -884,6 +885,7 @@ func TestDeployRefusesUnpublishedWork(t *testing.T) {
 }
 
 func TestDeployRunsScriptAndPostsReleaseNotes(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	out := d.mustGraft("deploy", "test", "--", "--skip-tests", "two words")
 	head := d.git("rev-parse", "HEAD")
@@ -954,6 +956,7 @@ func TestDeployRunsScriptAndPostsReleaseNotes(t *testing.T) {
 }
 
 func TestDeployJiraFailureRefusesTest(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	d.write("a.txt", "a\n")
@@ -968,6 +971,7 @@ func TestDeployJiraFailureRefusesTest(t *testing.T) {
 // TestDeployPassesWhenJiraFailsAtTheNotes: the release is live by then, so it
 // is recorded and the deploy succeeds with a warning.
 func TestDeployPassesWhenJiraFailsAtTheNotes(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "uat")
 	d.write("a.txt", "a\n")
@@ -989,6 +993,7 @@ func TestDeployPassesWhenJiraFailsAtTheNotes(t *testing.T) {
 // neither it nor a commit it reverts in the same deploy posts a release note;
 // an item another commit names still gets one.
 func TestDeployReleaseNotesSkipReverts(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	d.write("a.txt", "a\n")
@@ -1023,6 +1028,7 @@ func TestDeployReleaseNotesSkipReverts(t *testing.T) {
 // are docs, test, style or ci only changes nothing on the target, so it gets
 // no release note and stays where it is; one with any other commit gets both.
 func TestDeployReleaseNotesSkipQuietCommits(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	d.write("a.txt", "a\n")
@@ -1104,6 +1110,7 @@ func (j *fakeJira) setApprovers(approvers map[string][]string) {
 // of its own goes out when its parent is in an approved version, and not when
 // the parent's version still waits for an approval.
 func TestDeployApprovedReleaseSubtaskByParentVersion(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-30": {"10030"}})
 	d.jira.setApprovers(map[string][]string{"10030": {"APPROVED", "PENDING"}})
@@ -1126,6 +1133,7 @@ func TestDeployApprovedReleaseSubtaskByParentVersion(t *testing.T) {
 // TestDeployApprovedRelease: a target with approved_release lets out only
 // commits whose items are in a version every approver approved.
 func TestDeployApprovedRelease(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-1": {"10010"}, "PROJ-5": {"10030"}, "PROJ-6": {"10001"}})
 	d.jira.setApprovers(map[string][]string{"10010": {"APPROVED", "APPROVED"}, "10030": {"APPROVED", "PENDING"}, "10001": {"APPROVED"}})
@@ -1196,6 +1204,7 @@ func TestDeployApprovedRelease(t *testing.T) {
 // item it names, or the parent of a subtask it names, is in one of them. A
 // revert of a revert brings the work back and is checked like any commit.
 func TestDeployApprovedReleaseByStatus(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-8"] = "Ready for release"
@@ -1243,6 +1252,7 @@ func TestDeployApprovedReleaseByStatus(t *testing.T) {
 }
 
 func TestDeployApprovedReleaseGoesOut(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-1": {"10010"}})
 	d.jira.setApprovers(map[string][]string{"10010": {"APPROVED", "APPROVED"}})
@@ -1265,6 +1275,7 @@ func TestDeployApprovedReleaseGoesOut(t *testing.T) {
 // noted on the item. An attribution the repository contradicts stops graft
 // check and the deploy.
 func TestDeployApprovedReleaseAttribute(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-8"] = "Ready for release"
@@ -1365,6 +1376,7 @@ func TestDeployApprovedReleaseAttribute(t *testing.T) {
 // the reviewer included; a subtask further on, or elsewhere, stays, and an
 // item of skip_keys is left alone with its subtasks.
 func TestDeploySubtasksFollowParents(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.mu.Lock()
 	maps.Copy(d.jira.statuses, map[string]string{"PROJ-20": "In Progress", "PROJ-21": "In Progress", "PROJ-22": "Done", "PROJ-23": "In Progress", "PROJ-24": "In Progress",
@@ -1427,6 +1439,7 @@ func TestDeploySubtasksFollowParents(t *testing.T) {
 // empty subtask follows its parent, while worked subtasks follow only when
 // their commits are present in the deployed history.
 func TestDeploySubtasksFollowOnlyWhenTheirCommitsAreOnTarget(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	subtaskWork(d)
 	checkSubtasksFollowed(t, d, d.mustGraft("deploy", "sub"))
@@ -1480,6 +1493,7 @@ func checkSubtasksFollowed(t *testing.T, d *deployFixture, out string) {
 // TestDeployAssignFailureFailsTheDeploy: an item moved but left on its
 // developer is reported, and the deploy exits non-zero.
 func TestDeployAssignFailureFailsTheDeploy(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.mu.Lock()
 	d.jira.failAssign = []string{"PROJ-1"}
@@ -1497,6 +1511,7 @@ func TestDeployAssignFailureFailsTheDeploy(t *testing.T) {
 }
 
 func TestDeployScriptFailurePassesExitCode(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.env = append(d.env, "DEPLOY_EXIT=3")
 	out, code := d.graft("", "deploy", "test")
@@ -1509,6 +1524,7 @@ func TestDeployScriptFailurePassesExitCode(t *testing.T) {
 }
 
 func TestDeployRefusesWhenHeadMoves(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.env = append(d.env, "MOVE_HEAD=1")
 	out, code := d.graft("", "deploy", "test")
@@ -1544,6 +1560,7 @@ func TestDeployStopsBeforeTheScriptWhenHeadMoved(t *testing.T) {
 }
 
 func TestDeployRequiresVersionOnRequiredTarget(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	writeFile(t, filepath.Join(d.state, "test-version"), "0.9.0\n")
 	out, code := d.graft("", "deploy", "stage")
@@ -1593,6 +1610,7 @@ func prependSetuidSudo(t *testing.T, d *deployFixture) string {
 // Without a terminal sudo can still confirm without typing (a fingerprint,
 // cached credentials): the deploy goes on.
 func TestDeployConfirmWithoutTerminalBySudo(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	calls := d.fakeSudo(t, 0)
@@ -1611,6 +1629,7 @@ func TestDeployConfirmWithoutTerminalBySudo(t *testing.T) {
 // Without a terminal a fingerprint reader that refused (no finger in time) is
 // asked again, and the deploy goes on once it accepts.
 func TestDeployConfirmWithoutTerminalAsksTheReaderAgain(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	calls := d.fakeSudoScript(t, `if [ "$n" -lt 3 ]; then echo "Verification timed out"; exit 1; fi`)
@@ -1629,6 +1648,7 @@ func TestDeployConfirmWithoutTerminalAsksTheReaderAgain(t *testing.T) {
 }
 
 func TestDeployFingerprintAttemptLimit(t *testing.T) {
+	t.Parallel()
 	for _, accept := range []bool{false, true} {
 		name := "refused"
 		if accept {
@@ -1660,6 +1680,7 @@ func TestDeployFingerprintAttemptLimit(t *testing.T) {
 }
 
 func TestDeployConfirmWithoutTerminalAsksAgainForRefusalOnStderr(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	calls := d.fakeSudoScript(t, `if [ "$n" -lt 3 ]; then echo "Failed to match fingerprint" >&2; exit 1; fi`)
@@ -1681,6 +1702,7 @@ func TestDeployConfirmWithoutTerminalAsksAgainForRefusalOnStderr(t *testing.T) {
 // reader ends the deploy after one attempt: asking again where nobody can type
 // would wait forever.
 func TestDeployConfirmWithoutTerminalRefused(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	calls := d.fakeSudo(t, 1)
@@ -1733,6 +1755,7 @@ func TestDeployConfirmWaitsForABusyReader(t *testing.T) {
 
 // The same sudo output with no reader: refused at once, with the reason.
 func TestDeployConfirmNoReaderRefusedAtOnce(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	calls := d.fakeSudoScript(t, sudoNotAskedReader)
@@ -1750,6 +1773,7 @@ func TestDeployConfirmNoReaderRefusedAtOnce(t *testing.T) {
 }
 
 func TestDeployStatusAndLogs(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	out := d.mustGraft("deploy", "status", "test")
@@ -1780,6 +1804,7 @@ func TestDeployStatusAndLogs(t *testing.T) {
 }
 
 func TestDeployKeysAndCommandArguments(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1
@@ -1835,6 +1860,7 @@ deploy:
 }
 
 func TestDeploySharesTaskConfirmation(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	order := filepath.Join(state, "order")
 	bin := t.TempDir()
@@ -1891,6 +1917,7 @@ deploy:
 }
 
 func TestDeployRunsDepsFirst(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
 	f := newRepo(t, map[string]string{
@@ -1990,6 +2017,7 @@ deploy:
 }
 
 func TestDeployRequiresBeforeDeps(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
 	f := newRepo(t, map[string]string{
@@ -2033,6 +2061,7 @@ deploy:
 // A deploy of the commit the target already runs (deployed_sha) is refused
 // before deps, sudo and the script, unless --redeploy asks for it.
 func TestDeployRefusesSameCommit(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
 	sudoDir := t.TempDir()
@@ -2253,6 +2282,7 @@ deploy:
 // the items of the commits outside the approved release among them, and
 // deploys and records nothing; with nothing to refuse it passes.
 func TestDeployCheck(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-1": {"10010"}, "PROJ-5": {"10030"}})
 	d.jira.setApprovers(map[string][]string{"10010": {"APPROVED", "APPROVED"}, "10030": {"APPROVED", "PENDING"}})
@@ -2299,6 +2329,7 @@ func TestDeployCheck(t *testing.T) {
 }
 
 func TestDeployCheckSummaryReadOnly(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "uat")
 	d.write("summary.txt", "synthetic\n")
@@ -2326,6 +2357,7 @@ func TestDeployCheckSummaryReadOnly(t *testing.T) {
 }
 
 func TestDeployCheckWithoutDormantDoesNotAddJiraPreviewRead(t *testing.T) {
+	t.Parallel()
 	configure := func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		return strings.Replace(cfg,
@@ -2353,6 +2385,7 @@ func TestDeployCheckWithoutDormantDoesNotAddJiraPreviewRead(t *testing.T) {
 }
 
 func TestDeployVersions(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	subject := d.git("log", "-1", "--format=%h %s (%cs)")
@@ -2380,6 +2413,7 @@ func TestDeployVersions(t *testing.T) {
 // graft deploy check print the version, the commit and the branch the
 // target runs, then the commits the deploy brings and those it takes back.
 func TestDeployShowsWhatTheTargetRuns(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	trunk := d.git("rev-parse", "--abbrev-ref", "HEAD")
 
@@ -2445,6 +2479,7 @@ func sweepConfig(state string, q func(string) string) string {
 // it lists the items git contradicts, and leaves alone an item a commit only
 // refers to.
 func TestDeploySweep(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, sweepConfig)
 	cache := t.TempDir()
 	d.env = append(d.env, "GRAFT_NOW="+time.Now().Add(5*24*time.Hour+time.Hour).UTC().Format(time.RFC3339), "XDG_CACHE_HOME="+cache)
@@ -2584,6 +2619,7 @@ func TestDeploySweep(t *testing.T) {
 // moves an item whose work the target runs only once its version is
 // approved: code deployed past the check is not a release.
 func TestDeploySweepApprovedRelease(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), `approved_release: {prefix: "Product v", ignore_paths: ["docs/**", "*.md"]}`,
 			`approved_release: {prefix: "Product v", ignore_paths: ["docs/**", "*.md"]}
@@ -2613,6 +2649,7 @@ func TestDeploySweepApprovedRelease(t *testing.T) {
 // stay with theirs as they move with their parents. A subtask of a standing
 // item (skip_keys) moves alone and keeps its assignee by its parent's label.
 func TestDeployKeepAssigneeLabelOfParent(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.jira.mu.Lock()
 	maps.Copy(d.jira.statuses, map[string]string{"PROJ-40": "In Progress", "PROJ-41": "In Progress", "PROJ-70": "In Progress", "PROJ-71": "In Progress", "PROJ-72": "In Progress", "PROJ-73": "In Progress"})
@@ -2642,6 +2679,7 @@ func TestDeployKeepAssigneeLabelOfParent(t *testing.T) {
 // is an item like any other: the deploy notes and moves it, and the sweep
 // lists it done before the target runs its work.
 func TestDeploySkipKeysSubtaskOwnCommit(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, sweepConfig)
 	d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
 	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
@@ -2680,6 +2718,7 @@ func TestDeploySkipKeysSubtaskOwnCommit(t *testing.T) {
 // left out is on it, and one with both kinds of commit says how many ship
 // nothing.
 func TestDeploySweepByContent(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), `approved_release: {prefix: "Product v", ignore_paths: ["docs/**", "*.md"]}`,
 			`approved_release: {prefix: "Product v", ignore_paths: ["docs/**", "*.md"]}
@@ -2747,6 +2786,7 @@ func TestDeploySweepByContent(t *testing.T) {
 }
 
 func TestDeploySweepStaleRebase(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, sweepConfig)
 	trunk := d.git("branch", "--show-current")
 	d.git("remote", "set-head", "origin", trunk)
@@ -2800,6 +2840,7 @@ func TestDeploySweepStaleRebase(t *testing.T) {
 // when all its work is on the target and stale_days old; an item in
 // skip_statuses, put aside by hand, is listed with commits in the trunk.
 func TestDeploySweepStatusesNoTransitionNames(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		c := strings.ReplaceAll(sweepConfig(state, q), "{from: [In Progress], to: Testing, assign: qa, keep_assignee_labels: [internal]}, ", "")
 		return strings.ReplaceAll(c, "{transitions: [{from: [In Progress], to: Testing}]", "{transitions: [{from: [Ready for release], to: Done}]")
@@ -2858,6 +2899,7 @@ func (j *fakeJira) listComments(w http.ResponseWriter, key string) {
 // TestDeployReleaseNotesMergeOfDeployedBranch: a merge brings nothing the
 // target has already run, so merging a branch deployed before posts no note.
 func TestDeployReleaseNotesMergeOfDeployedBranch(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	trunk := d.git("rev-parse", "--abbrev-ref", "HEAD")
@@ -2878,6 +2920,7 @@ func TestDeployReleaseNotesMergeOfDeployedBranch(t *testing.T) {
 }
 
 func TestDeployNoNewPrivsAllowsFakeSudo(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setpriv"); err != nil {
 		t.Skipf("setpriv is unavailable: %v", err)
 	}
@@ -2909,6 +2952,7 @@ deploy:
 }
 
 func TestDeployCheckNoNewPrivsSkipsSudoSHA(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setpriv"); err != nil {
 		t.Skipf("setpriv is unavailable: %v", err)
 	}
@@ -2944,6 +2988,7 @@ deploy:
 }
 
 func TestDeployCheckNoNewPrivsSudo(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setpriv"); err != nil {
 		t.Skipf("setpriv is unavailable: %v", err)
 	}
@@ -2994,6 +3039,7 @@ const sudoNoNewPrivsMessage = `"no new privileges" flag`
 // TestDeployNoNewPrivsSudo checks local confirmation before sudo and leaves
 // remote deployed_sha sudo to run on the remote host.
 func TestDeployNoNewPrivsSudo(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setpriv"); err != nil {
 		t.Skipf("setpriv is unavailable: %v", err)
 	}

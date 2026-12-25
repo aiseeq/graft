@@ -127,6 +127,7 @@ func TestMergeOctopusToPublicRemoteRefusedBeforeGate(t *testing.T) {
 
 // The push of these takes the octopus merge, so graft merge takes it too.
 func TestMergeOctopusThatPushAcceptsIsMerged(t *testing.T) {
+	t.Parallel()
 	t.Run("private remote", func(t *testing.T) {
 		wantTopicMerged(t, octopusRepo(t, false, nil, "origin"))
 	})
@@ -186,6 +187,7 @@ func TestMergeOctopusThatPushAcceptsIsMerged(t *testing.T) {
 
 // git push stops when the hook refuses any push URL of the remote.
 func TestMergeOctopusRefusedForSecondPushURL(t *testing.T) {
+	t.Parallel()
 	f := octopusRepo(t, false, []string{"mirror"}, "origin", "mirror")
 	f.git("remote", "remove", "mirror")
 	f.git("config", "--add", "remote.origin.pushurl", f.remote("origin"))
@@ -195,6 +197,7 @@ func TestMergeOctopusRefusedForSecondPushURL(t *testing.T) {
 
 // A push target that does not answer before the gate is left to the push.
 func TestMergeOctopusUnansweredIsLeftToPush(t *testing.T) {
+	t.Parallel()
 	f := octopusRepo(t, false, []string{"gone"}, "origin")
 	f.git("config", "remote.origin.pushurl", f.remote("gone"))
 	out, code := f.graft("", "merge", "topic")
@@ -205,6 +208,7 @@ func TestMergeOctopusUnansweredIsLeftToPush(t *testing.T) {
 
 // With nothing to push there is no refusal: the trunk has the content already.
 func TestMergeOctopusAlreadyMergedByContent(t *testing.T) {
+	t.Parallel()
 	f := octopusRepo(t, false, []string{"origin"}, "origin")
 	f.git("merge", "-q", "--squash", "topic")
 	f.mustPlainCommit("feat: topic squashed")
@@ -220,6 +224,7 @@ func TestMergeOctopusAlreadyMergedByContent(t *testing.T) {
 // A mirror that refuses the merge does not keep the primary remote from it:
 // graft merge says so before the gate and goes on.
 func TestMergeOctopusRefusedByMirrorOnlyWarnsBeforeGate(t *testing.T) {
+	t.Parallel()
 	f := octopusRepo(t, false, []string{"mirror"}, "origin", "mirror")
 	topic := f.git("rev-parse", "topic")
 	out, code := f.graft("", "merge", "topic")
@@ -235,6 +240,7 @@ func TestMergeOctopusRefusedByMirrorOnlyWarnsBeforeGate(t *testing.T) {
 // A mirror behind the trunk lacks the trunk's own octopus merges: no fault of
 // the branch being merged.
 func TestMergeOctopusOfTrunkIsNotBlamedOnBranch(t *testing.T) {
+	t.Parallel()
 	f := octopusRepo(t, false, []string{"mirror"}, "origin", "mirror")
 	f.git("merge", "-q", "--ff-only", "topic")
 	f.git("push", "-q", "origin", "main")

@@ -118,6 +118,7 @@ func readTests(t *testing.T, path string) []testsLine {
 // graft stats --tests ranks the slow ones and names a test that failed and
 // passed on the same tree.
 func TestGoTestsAreRecordedPerTest(t *testing.T) {
+	t.Parallel()
 	stream := filepath.Join(t.TempDir(), "stream.json")
 	writeFile(t, stream, failingRun)
 	f, statsFile := statsRepo(t, "tasks:\n  test:\n    tests: go\n    run: ["+helperStep("cat", stream, "1")+"]\n  test-ok:\n    tests: go\n    run: ["+helperStep("cat", stream)+"]\n")
@@ -251,6 +252,7 @@ func TestGoTestsAreRecordedPerTest(t *testing.T) {
 // TestGoTestOverlayHasItsOwnTree: an overlay run and a normal run share the
 // repository tree but must not be counted as flaky.
 func TestGoTestOverlayHasItsOwnTree(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "tasks:\n  overlay:\n    tests: go\n    run: [[go, test, -json, -count=1, -overlay, overlay.json, .]]\n  plain:\n    tests: go\n    run: [[go, test, -json, -count=1, .]]\n")
 	f.write("go.mod", "module projectA\n\ngo 1.23\n")
 	f.write("case_test.go", "package projectA\nimport \"testing\"\nfunc TestOverlayCase(t *testing.T) {}\n")
@@ -286,6 +288,7 @@ func TestGoTestOverlayHasItsOwnTree(t *testing.T) {
 // replacements relative to it, as go reads them, and the mutants live where
 // git does not look: only the overlay's contents tell its runs apart.
 func TestGoTestOverlayOfTaskDir(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "tasks:\n  overlay:\n    tests: go\n    dir: sub\n    run: [[go, test, -json, -count=1, -overlay, mutants/overlay.json, .]]\n")
 	f.write("go.mod", "module projectA\n\ngo 1.23\n")
 	f.write(".gitignore", "mutants/\n")
@@ -312,6 +315,7 @@ func TestGoTestOverlayOfTaskDir(t *testing.T) {
 // TestUnreadableGoTestOverlayHasNoTree: an unreadable overlay warns and
 // leaves its recorded run out of flaky comparisons.
 func TestUnreadableGoTestOverlayHasNoTree(t *testing.T) {
+	t.Parallel()
 	stream := filepath.Join(t.TempDir(), "stream.json")
 	writeFile(t, stream, passingRun)
 	command := helperBin + " cat " + stream + "; true -overlay absent.json"
@@ -332,6 +336,7 @@ func TestUnreadableGoTestOverlayHasNoTree(t *testing.T) {
 // the tests in it; the terminal output is the runner's own. A test a retry
 // passed within the run is flaky by itself.
 func TestReportFileTestsAreRecorded(t *testing.T) {
+	t.Parallel()
 	fixture := func(name string) string {
 		path, err := filepath.Abs(filepath.Join("internal", "testreport", "testdata", name))
 		if err != nil {

@@ -13,6 +13,7 @@ import (
 // remote_heavy ask go, and the command that comes back, go to the real one at
 // once. The wrapper's own guard ends a chain that would go on without end.
 func TestExecPassesAWrapperOnPath(t *testing.T) {
+	t.Parallel()
 	const guard = 20
 	const remote = "remote_heavy: {host: hosta, up: [sh, -c, 'true'], threads: 4, broken_exit: 75, run: [sh, -c, 'go env GOWORK >&2; go mod graph >&2; "
 	for _, tc := range []struct {
@@ -100,6 +101,7 @@ func TestExecPassesAWrapperOnPath(t *testing.T) {
 // to the real program, and programs that are no wrappers but come to graft exec
 // again. $1 of the wrapper's body is go's own word; $GRAFT is graft.
 func TestExecWrapperForms(t *testing.T) {
+	t.Parallel()
 	const remote = "remote_heavy: {host: hosta, up: [sh, -c, 'true'], threads: 4, broken_exit: 75, run: [sh, -c, '"
 	heavyTest := []string{"--heavy", "--local", "--", "go", "test", "./..."}
 	for _, tc := range []struct {
@@ -174,6 +176,7 @@ func copyProgram(t *testing.T, from, to string) {
 // TestExecInAStepIsAdmitted: a wrapper is told by what comes back, not by a
 // graft exec inside another.
 func TestExecInAStepIsAdmitted(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "tasks:\n  checks: {run: ["+yamlQuote(graftBin+" exec --heavy -- sh -c 'echo inner-ran'")+"]}\n")
 	for _, argv := range [][]string{{"checks"}, {"exec", "--heavy", "--", graftBin, "exec", "--heavy", "--", "sh", "-c", "echo inner-ran"}} {
 		out, code := f.graft("", argv...)

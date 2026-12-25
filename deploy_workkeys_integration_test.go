@@ -53,6 +53,7 @@ func wantLines(t *testing.T, out string, wants, unwanted []string) {
 // The gate counts the work of a commit, all of it, and a key it only mentions
 // lets nothing out.
 func TestDeployWorkKeysGate(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.statuses(map[string]string{"PROJ-8": "Ready for release"}, nil)
 	d.mustGraft("deploy", "--unapproved", "gate")
@@ -79,6 +80,7 @@ func TestDeployWorkKeysGate(t *testing.T) {
 // An attribution ties a commit that only mentions the item to it, and passes
 // in spite of the neighbour its subject names.
 func TestDeployWorkKeysAttribute(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.statuses(map[string]string{"PROJ-8": "Ready for release"}, nil)
 	d.mustGraft("deploy", "--unapproved", "gate")
@@ -94,6 +96,7 @@ func TestDeployWorkKeysAttribute(t *testing.T) {
 // The note goes to the work of the deploy, a done item too, whose status
 // stays; a mention gets none, and {project} names the product.
 func TestDeployWorkKeysNotes(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.mustGraft("deploy", "--unapproved", "uat")
 	d.commits(
@@ -119,6 +122,7 @@ func TestDeployWorkKeysNotes(t *testing.T) {
 
 // {project} without the name is a config error, in the target's comment too.
 func TestDeployProjectPlaceholderNeedsName(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	for _, replaced := range []string{
 		strings.Replace(d.read(".graft.yaml"), "    skip_keys: [PROJ-40]\n", "    skip_keys: [PROJ-40]\n    comment: \"{project}\"\n", 1),
@@ -134,6 +138,7 @@ func TestDeployProjectPlaceholderNeedsName(t *testing.T) {
 // A parent ready with any subtask not in Done keeps itself and those subtasks
 // in. A subtask goes out with its parent alone, and a standing item is left alone.
 func TestDeployWorkKeysOpenParent(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.statuses(map[string]string{
 		"PROJ-8": "Ready for release", "PROJ-9": "Done", "PROJ-10": "Ready for release",
@@ -179,6 +184,7 @@ func TestDeployWorkKeysOpenParent(t *testing.T) {
 // A hotfix goes out by its work: a mention is no way in, and every item of its
 // work has the label.
 func TestReleaseHotfixWorkKeys(t *testing.T) {
+	t.Parallel()
 	d := releaseRepo(t)
 	prod := strings.TrimSpace(d.stateFile("prod-sha"))
 	d.at("2026-10-21 18:30")
@@ -201,6 +207,7 @@ func TestReleaseHotfixWorkKeys(t *testing.T) {
 
 // In a freeze every item of a commit's work is in the release, not one.
 func TestFreezeWorkKeysAllItemsInTheRelease(t *testing.T) {
+	t.Parallel()
 	d := freezeRepoWith(t, func(state string, q func(string) string) string {
 		return freezeConfig(state, q)
 	})
@@ -214,6 +221,7 @@ func TestFreezeWorkKeysAllItemsInTheRelease(t *testing.T) {
 
 // A sentence of its own is work: its key goes through the gate.
 func TestDeployWorkKeysSentence(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.statuses(map[string]string{"PROJ-8": "Ready for release"}, nil)
 	d.mustGraft("deploy", "--unapproved", "gate")
@@ -228,6 +236,7 @@ func TestDeployWorkKeysSentence(t *testing.T) {
 // Skipping the done status would take the note from a done item whose work
 // ships: a config error, not a silence.
 func TestDeployWorkKeysSkipStatusesNamesDone(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.write(".graft.yaml", strings.NewReplacer(
 		"skip_statuses: [Blocked]", `skip_statuses: [Done, "Won't do"]`,
@@ -242,6 +251,7 @@ func TestDeployWorkKeysSkipStatusesNamesDone(t *testing.T) {
 // A done parent only learns what shipped: its subtasks have their own commits
 // to go by.
 func TestDeployDoneParentSubtasks(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.statuses(map[string]string{"PROJ-70": "Ready for release"}, map[string]string{"PROJ-70": "PROJ-2"})
 	d.mustGraft("deploy", "--unapproved", "sub")
@@ -256,6 +266,7 @@ func TestDeployDoneParentSubtasks(t *testing.T) {
 
 // A done parent with open subtasks keeps them out under an approved version.
 func TestDeployWorkKeysDoneParentOnVersionTarget(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-44": {"10010"}})
 	d.jira.setApprovers(map[string][]string{"10010": {"APPROVED"}})
@@ -279,6 +290,7 @@ func TestDeployWorkKeysDoneParentOnVersionTarget(t *testing.T) {
 
 // The refusal of an open parent says what gets the commit out.
 func TestDeployWorkKeysOpenParentWords(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.statuses(map[string]string{"PROJ-8": "Ready for release", "PROJ-9": "In Progress"}, map[string]string{"PROJ-9": "PROJ-8"})
 	d.mustGraft("deploy", "--unapproved", "gate")
@@ -292,6 +304,7 @@ func TestDeployWorkKeysOpenParentWords(t *testing.T) {
 
 // A subtask in the release by its parent is not named as outside it.
 func TestFreezeWorkKeysNamesTheItemOutside(t *testing.T) {
+	t.Parallel()
 	d := freezeRepoWith(t, func(state string, q func(string) string) string {
 		return freezeConfig(state, q)
 	})
@@ -312,6 +325,7 @@ func TestFreezeWorkKeysNamesTheItemOutside(t *testing.T) {
 // following its parent, and needs no comment for it; the parent is handed over
 // as before.
 func TestDeploySubtaskKeepsAssignee(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.jira.mu.Lock()
 	maps.Copy(d.jira.statuses, map[string]string{"PROJ-70": "In Progress", "PROJ-71": "In Progress", "PROJ-72": "In Progress", "PROJ-73": "In Progress"})
@@ -336,6 +350,7 @@ func TestDeploySubtaskKeepsAssignee(t *testing.T) {
 
 // require_comment holds the handover, and a subtask is handed over no more.
 func TestDeploySubtaskNeedsNoComment(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.write(".graft.yaml", strings.Replace(d.read(".graft.yaml"), "assign: qa,", `assign: qa, require_comment: "How to check",`, 1))
 	d.mustFixtureCommit("docs: PROJ-2 ask for the comment")
@@ -359,6 +374,7 @@ func into(status string, n int) []fakeStatusMove {
 
 // Reviewer acceptance does not close a subtask; every subtask must reach Done.
 func TestDeployWorkKeysSubtasksMustBeDone(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.statuses(map[string]string{
 		"PROJ-8": "Ready for release", "PROJ-9": "Testing",
@@ -398,6 +414,7 @@ func TestDeployWorkKeysSubtasksMustBeDone(t *testing.T) {
 
 // The sweep leaves subtasks accepted with their parent in their current status.
 func TestDeploySweepAcceptedSubtasksStayPut(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return sweepConfig(state, q)
 	})
@@ -487,6 +504,7 @@ func TestDeploySweepParentWaitsForSubtaskWork(t *testing.T) {
 // A pre-rebase copy of a subtask commit that is already on trunk and target
 // does not keep its parent open or appear as missing from trunk.
 func TestDeploySweepParentClosesForPreRebaseCopy(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	trunk := d.git("branch", "--show-current")
 	d.statuses(map[string]string{"PROJ-23": "Ready for release", "PROJ-24": "Done"}, map[string]string{"PROJ-24": "PROJ-23"})
@@ -512,6 +530,7 @@ func TestDeploySweepParentClosesForPreRebaseCopy(t *testing.T) {
 // A subtask commit with genuinely different content on a remote branch keeps
 // its parent open and identifies that commit in the hand-review line.
 func TestDeploySweepParentNamesOffTrunkSubtaskWork(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	trunk := d.git("branch", "--show-current")
 	d.statuses(map[string]string{"PROJ-23": "Ready for release", "PROJ-24": "Done"}, map[string]string{"PROJ-24": "PROJ-23"})
@@ -537,6 +556,7 @@ func TestDeploySweepParentNamesOffTrunkSubtaskWork(t *testing.T) {
 
 // A parent is reported when its subtask has not reached Done.
 func TestDeploySweepParentNamesUndoneSubtask(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.statuses(map[string]string{"PROJ-23": "Ready for release", "PROJ-24": "Testing"}, map[string]string{"PROJ-24": "PROJ-23"})
 	d.pushCommits("feat: PROJ-24 released work")
@@ -552,6 +572,7 @@ func TestDeploySweepParentNamesUndoneSubtask(t *testing.T) {
 }
 
 func TestDeploySweepParentListsApprovalReadError(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.write(".graft.yaml", strings.Replace(d.read(".graft.yaml"),
 		`release_notes: {transitions: [{from: [Ready for release], to: Done}], sweep: {}}`,
@@ -575,6 +596,7 @@ func TestDeploySweepParentListsApprovalReadError(t *testing.T) {
 }
 
 func TestDeploySweepParentListsTransitionError(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.statuses(map[string]string{"PROJ-23": "Ready for release", "PROJ-24": "Done"}, map[string]string{"PROJ-24": "PROJ-23"})
 	d.pushCommits("feat: PROJ-24 released work")
@@ -605,6 +627,7 @@ func TestDeploySweepParentListsTransitionError(t *testing.T) {
 }
 
 func TestDeploySweepParentExplainsOwnership(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.statuses(map[string]string{"PROJ-23": "Ready for release", "PROJ-24": "Done"}, map[string]string{"PROJ-24": "PROJ-23"})
 	d.jira.mu.Lock()
@@ -631,6 +654,7 @@ func gitShort(sha string) string {
 
 // A subtask of a done parent stays in its status after a sweep.
 func TestDeploySweepDoneParentLeavesSubtaskStatusAlone(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.statuses(map[string]string{"PROJ-80": "Done", "PROJ-81": "Testing"}, map[string]string{"PROJ-81": "PROJ-80"})
 	d.jira.mu.Lock()
@@ -652,6 +676,7 @@ func TestDeploySweepDoneParentLeavesSubtaskStatusAlone(t *testing.T) {
 
 // A subtask of a parent in skip_keys stays untouched by the sweep.
 func TestDeploySweepSubtaskOfSkippedParentStaysPut(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.write(".graft.yaml", strings.Replace(d.read(".graft.yaml"), "skip_keys: [PROJ-40]", "skip_keys: [PROJ-40, PROJ-80]", 1))
 	d.statuses(map[string]string{"PROJ-80": "Ready for release", "PROJ-81": "Testing"}, map[string]string{"PROJ-81": "PROJ-80"})
@@ -675,6 +700,7 @@ func TestDeploySweepSubtaskOfSkippedParentStaysPut(t *testing.T) {
 // A parent put aside or not started that has a commit of its own is told about
 // once: judged by its subtasks, it is not judged again by the commit.
 func TestDeploySweepParentAsideListedOnce(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"Paused", "To Do"} {
 		t.Run(status, func(t *testing.T) {
 			d := sweepRepo(t)
@@ -698,6 +724,7 @@ func TestDeploySweepParentAsideListedOnce(t *testing.T) {
 
 // A done item whose history cannot be read loses its note, not the deploy.
 func TestDeployWorkKeysDoneItemUnreadHistory(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.mustGraft("deploy", "--unapproved", "uat")
 	d.jira.mu.Lock()
@@ -711,6 +738,7 @@ func TestDeployWorkKeysDoneItemUnreadHistory(t *testing.T) {
 
 // Nobody reviews a standing item, so its subtask still goes to the reviewer.
 func TestDeploySubtaskOfStandingItemHandedOver(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.jira.mu.Lock()
 	maps.Copy(d.jira.statuses, map[string]string{"PROJ-40": "In Progress", "PROJ-41": "In Progress"})
@@ -728,6 +756,7 @@ func TestDeploySubtaskOfStandingItemHandedOver(t *testing.T) {
 
 // A subtask with its own deployed work stays in its current status during sweep.
 func TestDeploySweepAcceptedSubtaskWithOwnWorkStaysPut(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return sweepConfig(state, q)
 	})
@@ -755,6 +784,7 @@ func TestDeploySweepAcceptedSubtaskWithOwnWorkStaysPut(t *testing.T) {
 }
 
 func TestDeployWorkKeysQuietNotes(t *testing.T) {
+	t.Parallel()
 	t.Run("quiet subtasks and labels", func(t *testing.T) {
 		d, out := runWorkKeysQuietDeploy(t, true, "")
 		assertQuietDeployResults(t, d, out, true, "")

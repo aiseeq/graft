@@ -107,6 +107,7 @@ func releaseRepo(t *testing.T) *deployFixture {
 // release branch, prod takes the branch in the window, and the trunk keeps
 // the work, which the next release checks again.
 func TestReleaseWithheld(t *testing.T) {
+	t.Parallel()
 	d := releaseRepo(t)
 	trunk := d.git("branch", "--show-current")
 
@@ -163,6 +164,7 @@ func TestReleaseWithheld(t *testing.T) {
 }
 
 func TestWithheldRevertPersistsOnNonBuildBranch(t *testing.T) {
+	t.Parallel()
 	d := releaseRepo(t)
 	d.at("2026-10-20 10:00")
 	d.commitFile("checked.txt", "feat: PROJ-8 checked work")
@@ -201,6 +203,7 @@ func TestWithheldRevertPersistsOnNonBuildBranch(t *testing.T) {
 // and out of the window; the next release takes it only once the trunk has
 // merged it.
 func TestReleaseHotfix(t *testing.T) {
+	t.Parallel()
 	d := releaseRepo(t)
 	trunk := d.git("branch", "--show-current")
 	prod := strings.TrimSpace(d.stateFile("prod-sha"))
@@ -277,6 +280,7 @@ func (d *deployFixture) fixVersionsOf(key string) []string {
 // of its items out and is released with its build; a hotfix gets a version of
 // its own.
 func TestReleaseVersions(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, versionConfig)
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-8"] = "In Progress"
@@ -378,6 +382,7 @@ func TestReleaseVersions(t *testing.T) {
 // TestReleasePageApprovedVersions: without windows the approved versions the
 // release took its items from name the page; without them nothing does.
 func TestReleasePageApprovedVersions(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), `approved_release: {prefix: "Product v", ignore_paths: ["docs/**", "*.md"]}`,
 			`approved_release: {prefix: "Product v", ignore_paths: ["docs/**", "*.md"]}
@@ -402,6 +407,7 @@ func TestReleasePageApprovedVersions(t *testing.T) {
 // row. An unlisted parent carrying a technical label is one technical row;
 // any other unlisted parent is listed with its own summary and type.
 func TestReleasePageGroupsTechnicalSubtasks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                  string
 		parentIsListed, label bool
@@ -461,6 +467,7 @@ func TestReleasePageGroupsTechnicalSubtasks(t *testing.T) {
 // the release by its window for the release page and the notes, and leaves
 // the Jira versions alone: no permission is needed.
 func TestReleaseNameWithoutVersions(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(releaseConfig(state, q), "      approved_release:",
 			`      release_version: {enabled: false, name: "Product {dd}.{mm}.{yy}", hotfix: "Product {dd}.{mm}.{yy} hotfix"}
@@ -498,6 +505,7 @@ func TestReleaseNameWithoutVersions(t *testing.T) {
 // and listed as the item's on the release page; the next release
 // checks it again and takes it out as the item's.
 func TestReleaseAttribute(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(releaseConfig(state, q), "      approved_release:",
 			`      release_version: {enabled: false, name: "Product {dd}.{mm}.{yy}"}
@@ -568,6 +576,7 @@ func TestReleaseAttribute(t *testing.T) {
 // trunk's tree, the withheld work with it; a fix made on the release branch
 // that the trunk lacks stops the merge, which would drop it.
 func TestReleaseMergeIntoTrunk(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(releaseConfig(state, q), "      deployed_sha: {path: "+q("prod-sha")+"}\n",
 			"      deployed_sha: {path: "+q("prod-sha")+"}\n      merge_into_trunk: true\n", 1)
@@ -615,6 +624,7 @@ func TestReleaseMergeIntoTrunk(t *testing.T) {
 // the trunk has it by content, a commit of its own, the next deploy merges,
 // and so does a hash-linked port of trunk work.
 func TestDeployMergeIntoTrunkKeepsFixes(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return `schema: 1
 version: {mode: file, build_branches: ['release/*']}
@@ -684,6 +694,7 @@ deploy:
 // A deploy script's own status 3 passes through as before; only its message
 // tells it from the trunk merge failure of a deploy that went live.
 func TestDeployScriptStatusThreeDoesNotCollideWithTrunkMerge(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return `schema: 1
 version: {mode: file, build_branches: ['release/*']}
@@ -706,6 +717,7 @@ deploy:
 }
 
 func TestDeployMergeIntoTrunkHashLinkedPorts(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		setup func(*deployFixture, string) (string, bool)
@@ -820,6 +832,7 @@ func TestDeployMergeIntoTrunkHashLinkedPorts(t *testing.T) {
 }
 
 func TestDeployMergeIntoTrunkForkBoundary(t *testing.T) {
+	t.Parallel()
 	t.Run("a trunk source before the fork is eligible", func(t *testing.T) {
 		d := newTrunkMergeFixture(t)
 		trunk := d.git("branch", "--show-current")

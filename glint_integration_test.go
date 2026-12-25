@@ -51,6 +51,7 @@ func (d *deployFixture) moved() []string {
 // tree of its own when the work tree is elsewhere, and --glint-ticket names
 // an open item that takes the findings.
 func TestDeployGlintHoldsItems(t *testing.T) {
+	t.Parallel()
 	d := glintRepo(t)
 	writeFile(t, filepath.Join(d.state, "found"), "2\n")
 	d.write("a.txt", "a\n")
@@ -122,6 +123,7 @@ func TestDeployGlintHoldsItems(t *testing.T) {
 // while glint finds anything in the commit the target runs, listing the
 // items instead.
 func TestSweepGlintHoldsItems(t *testing.T) {
+	t.Parallel()
 	d := glintRepo(t)
 	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
 	d.mustGraft("deploy", "sub")
@@ -148,6 +150,7 @@ func TestSweepGlintHoldsItems(t *testing.T) {
 // TestSweepGlintLinksWorktreeDependencies checks glint in a temporary copy:
 // it needs the linked directory and cleanup must leave the main tree intact.
 func TestSweepGlintLinksWorktreeDependencies(t *testing.T) {
+	t.Parallel()
 	d := glintRepo(t)
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-123"] = "Ready for release"
@@ -198,6 +201,7 @@ echo '{"summary":{"total":0}}'
 
 // A different lockfile requires the deployed commit's own setup before glint.
 func TestSweepGlintSetsUpWorktreeDependencies(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "installed", true: "setup fails"}[fail], func(t *testing.T) {
 			d := glintRepo(t)

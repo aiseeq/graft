@@ -33,6 +33,7 @@ func checksFirstRepo(t *testing.T, gate string) (f *fixture, gateRuns func() int
 // TestReleaseChecksBeforeTheGate: a release bumps before its checks and its
 // gate; the refusal puts the version files back.
 func TestCommitChecksBeforeTheGate(t *testing.T) {
+	t.Parallel()
 	f, gateRuns := checksFirstRepo(t, "")
 	head := f.git("rev-parse", "HEAD")
 	f.write("a.txt", "1\n2\n3\n")
@@ -68,6 +69,7 @@ func TestCommitChecksBeforeTheGate(t *testing.T) {
 }
 
 func TestCommitChecksVersionRollback(t *testing.T) {
+	t.Parallel()
 	f, _ := checksFirstRepo(t, "")
 	before := f.git("rev-parse", "HEAD")
 	f.write("app.txt", "version: 0.9.0\n")
@@ -84,6 +86,7 @@ func TestCommitChecksVersionRollback(t *testing.T) {
 // TestLargeFileIsPrintedAndCommitted: a file over a size limit is named once
 // by graft check and by the commit, and refuses neither.
 func TestLargeFileIsPrintedAndCommitted(t *testing.T) {
+	t.Parallel()
 	f, _ := checksFirstRepo(t, "checks: {large_files: {max_text_bytes: 1024}}\n")
 	f.write("big.txt", strings.Repeat("x\n", 1024))
 	f.git("add", "big.txt")
@@ -99,6 +102,7 @@ func TestLargeFileIsPrintedAndCommitted(t *testing.T) {
 }
 
 func TestReleaseChecksBeforeTheGate(t *testing.T) {
+	t.Parallel()
 	f, gateRuns := checksFirstRepo(t, "")
 	f.write("app.txt", "version: 1.0.0\n\x00\n")
 	f.mustPlainCommit("feat: a binary file")
@@ -120,6 +124,7 @@ func TestReleaseChecksBeforeTheGate(t *testing.T) {
 
 // TestAmendChecksBeforeTheGate: an amend is refused before its gate too.
 func TestAmendChecksBeforeTheGate(t *testing.T) {
+	t.Parallel()
 	f, gateRuns := checksFirstRepo(t, "")
 	head := f.git("rev-parse", "HEAD")
 	f.write("b.txt", "b\n")

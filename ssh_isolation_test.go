@@ -8,6 +8,7 @@ import (
 )
 
 func TestSSHIsTrapped(t *testing.T) {
+	t.Parallel()
 	ssh, err := exec.LookPath("ssh")
 	if err != nil {
 		t.Fatal(err)

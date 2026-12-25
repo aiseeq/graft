@@ -31,6 +31,7 @@ func releaseBranchRepo(t *testing.T) *fixture {
 // TestReleasePushesMergedBranchBeforeTag: main fast-forwarded to a pushed
 // feature branch goes out with its tag.
 func TestReleasePushesMergedBranchBeforeTag(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	f.git("checkout", "-q", "-b", "feature")
 	f.write("feature.txt", "feature\n")
@@ -53,6 +54,7 @@ func TestReleasePushesMergedBranchBeforeTag(t *testing.T) {
 // TestReleaseRefusesDivergedBranchWithoutTag: the branch fast-forwarded to
 // pushed work, but its remote moved on: the push fails and no tag is made.
 func TestReleaseRefusesDivergedBranchWithoutTag(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	f.git("checkout", "-q", "-b", "feature")
 	f.write("local.txt", "local\n")
@@ -82,6 +84,7 @@ func TestReleaseRefusesDivergedBranchWithoutTag(t *testing.T) {
 }
 
 func TestReleaseDetachedHeadStillRequiresPublishedCommit(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	f.git("checkout", "-q", "--detach", "HEAD")
 	f.write("detached.txt", "detached\n")
@@ -96,6 +99,7 @@ func TestReleaseDetachedHeadStillRequiresPublishedCommit(t *testing.T) {
 // TestReleaseBehindBranchTagsWithoutPush: a branch behind its remote already
 // has HEAD there; release tags it without pushing the branch.
 func TestReleaseBehindBranchTagsWithoutPush(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	head := f.git("rev-parse", "HEAD")
 
@@ -124,6 +128,7 @@ func TestReleaseBehindBranchTagsWithoutPush(t *testing.T) {
 // TestReleaseLeavesBranchAbsentFromRemote: a local branch on pushed work is
 // tagged, but release does not create it on the remote.
 func TestReleaseLeavesBranchAbsentFromRemote(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	f.git("checkout", "-q", "-b", "local-prep")
 	head := f.git("rev-parse", "HEAD")
@@ -157,6 +162,7 @@ func twoRemoteRepo(t *testing.T) *fixture {
 // mirror's main, but mirror has main; release pushes it there too, so the tag
 // does not point past mirror's main.
 func TestReleaseAsksRemoteWithoutTrackingCopy(t *testing.T) {
+	t.Parallel()
 	f := twoRemoteRepo(t)
 	f.git("update-ref", "-d", "refs/remotes/mirror/main")
 	f.git("checkout", "-q", "-b", "feature")
@@ -316,6 +322,7 @@ func TestReleaseAuthorCheckStartsAfterPreviousTag(t *testing.T) {
 // TestReleasePartialBranchPushMakesNoTag: origin takes the branch, mirror
 // rejects it; no tag is made anywhere.
 func TestReleasePartialBranchPushMakesNoTag(t *testing.T) {
+	t.Parallel()
 	f := twoRemoteRepo(t)
 	f.git("checkout", "-q", "-b", "feature")
 	f.write("feature.txt", "feature\n")

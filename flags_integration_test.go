@@ -118,6 +118,7 @@ func (s *journalServer) listings() int {
 }
 
 func TestLightCommitAndAmendLeaveTheDailyFlagForTheNextTask(t *testing.T) {
+	t.Parallel()
 	f, api := flagsRepo(t)
 	f.write(".graft.yaml", f.read(".graft.yaml")+"tasks:\n  ok:\n    run: [[true]]\n")
 	out := withoutCommitAdds(f.mustGraft("commit", "-m", "feat: base"))
@@ -141,6 +142,7 @@ func TestLightCommitAndAmendLeaveTheDailyFlagForTheNextTask(t *testing.T) {
 }
 
 func TestFlagsStatusCountsAsTheDailyLook(t *testing.T) {
+	t.Parallel()
 	f, api := flagsRepo(t)
 	f.write(".graft.yaml", f.read(".graft.yaml")+"tasks:\n  ok:\n    run: [[true]]\n")
 	f.mustGraft("flags")
@@ -150,6 +152,7 @@ func TestFlagsStatusCountsAsTheDailyLook(t *testing.T) {
 }
 
 func TestTaskShowsTheFlagOnceADay(t *testing.T) {
+	t.Parallel()
 	f, api := flagsRepo(t)
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
   ok:
@@ -167,6 +170,7 @@ func TestTaskShowsTheFlagOnceADay(t *testing.T) {
 }
 
 func TestDailyFlagsSkipsHelpNestedAndFailedCommands(t *testing.T) {
+	t.Parallel()
 	t.Run("help", func(t *testing.T) {
 		f, api := flagsRepo(t)
 		f.mustGraft("help")
@@ -196,6 +200,7 @@ func TestDailyFlagsSkipsHelpNestedAndFailedCommands(t *testing.T) {
 }
 
 func TestDailyFlagsPreservesStdout(t *testing.T) {
+	t.Parallel()
 	t.Run("exec", func(t *testing.T) {
 		f, api := flagsRepo(t)
 		stdout, stderr, code := graftSeparate(f, "exec", "--", "printf", "DATA")
@@ -221,6 +226,7 @@ func TestDailyFlagsPreservesStdout(t *testing.T) {
 }
 
 func TestDailyFlagsWithUserGitIndex(t *testing.T) {
+	t.Parallel()
 	f, api := flagsRepo(t)
 	f.write(".graft.yaml", f.read(".graft.yaml")+"tasks:\n  ok:\n    run: [['sh', '-c', 'true']]\n")
 	f.env = append(f.env, "GIT_INDEX_FILE=.git/index")
@@ -251,6 +257,7 @@ func graftSeparate(f *fixture, args ...string) (stdout, stderr string, code int)
 }
 
 func TestTaskSurvivesAnUnreadableJournal(t *testing.T) {
+	t.Parallel()
 	f, api := flagsRepo(t)
 	f.write(".graft.yaml", f.read(".graft.yaml")+"tasks:\n  ok:\n    run: [[true]]\n")
 	api.mu.Lock()
@@ -266,6 +273,7 @@ func TestTaskSurvivesAnUnreadableJournal(t *testing.T) {
 }
 
 func TestDeployShowsTheFlagOfItsEnv(t *testing.T) {
+	t.Parallel()
 	_, url := startJournal(t)
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1
@@ -296,6 +304,7 @@ deploy:
 }
 
 func TestFlagsCloseWithoutAReason(t *testing.T) {
+	t.Parallel()
 	f, api := flagsRepo(t)
 	if out := f.mustGraft("flags", "ack", "ev1"); !strings.Contains(out, "closed ev1 (local): no reason given") {
 		t.Errorf("ack:\n%s", out)
@@ -316,6 +325,7 @@ func TestFlagsCloseWithoutAReason(t *testing.T) {
 }
 
 func TestFlagsCommands(t *testing.T) {
+	t.Parallel()
 	f, api := flagsRepo(t)
 	out := f.mustGraft("flags")
 	if !strings.Contains(out, "flag RAISED (local): 2 events to review, 1 muted") || !strings.Contains(out, "ev1") || strings.Contains(out, "ev3") {
@@ -352,6 +362,7 @@ func TestFlagsCommands(t *testing.T) {
 }
 
 func TestCheckValidatesFlagExceptions(t *testing.T) {
+	t.Parallel()
 	f, _ := flagsRepo(t)
 	f.git("add", "-A")
 	f.mustGraft("check")

@@ -12,6 +12,7 @@ import (
 // is kept, but the one graft gave another tree, inherited; graft worktree
 // clean --apply removes the cache of a work tree that is gone.
 func TestLintCachePerWorktree(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": `schema: 1
 version: {mode: none}
 tasks:

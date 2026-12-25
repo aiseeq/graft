@@ -28,6 +28,7 @@ import (
 )
 
 func TestLightDailyChecksSkipCommitAndAmend(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"commit", "amend"} {
 		if dailyFlagsCommand([]string{command}) {
 			t.Errorf("daily flags and sweep enabled after %s", command)
@@ -222,13 +223,20 @@ func setup(m *testing.M) (int, error) {
 			return 0, fmt.Errorf("creating template hooks directory: %w", err)
 		}
 	}
-	if err := writeTestFile(filepath.Join(dir, "userconfig", "graft", "config.yaml"), testLoadConfig); err != nil {
-		return 0, err
-	}
-	if err := writeTestFile(filepath.Join(dir, "userconfig", "akit", "pressure.yaml"), testPressureConfig); err != nil {
-		return 0, err
+	// What every test's graft and git read: no test may change them.
+	shared := []string{gitconfig}
+	for name, content := range map[string]string{"graft/config.yaml": testLoadConfig, "akit/pressure.yaml": testPressureConfig} {
+		path := filepath.Join(dir, "userconfig", filepath.FromSlash(name))
+		if err := writeTestFile(path, content); err != nil {
+			return 0, err
+		}
+		shared = append(shared, path)
 	}
 	diskSource, err := startTestDiskSource(diskSocket)
+	if err != nil {
+		return 0, err
+	}
+	before, err := readAll(shared)
 	if err != nil {
 		return 0, err
 	}
@@ -236,7 +244,28 @@ func setup(m *testing.M) (int, error) {
 	if err := diskSource.Close(); err != nil {
 		return 0, fmt.Errorf("close integration disk source: %w", err)
 	}
+	after, err := readAll(shared)
+	if err != nil {
+		return 0, err
+	}
+	for i, path := range shared {
+		if before[i] != after[i] {
+			return 0, fmt.Errorf("a test changed %s, which every test running beside it reads; give the fixture its own (setFixtureEnv):\n%s", filepath.Base(path), after[i])
+		}
+	}
 	return code, nil
+}
+
+func readAll(paths []string) ([]string, error) {
+	contents := make([]string, len(paths))
+	for i, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("reading what the tests share: %w", err)
+		}
+		contents[i] = string(data)
+	}
+	return contents, nil
 }
 
 // startTestDiskSource serves calm disk snapshots to the graft binaries that
@@ -388,7 +417,10 @@ func withoutCommitAdds(out string) string {
 // named after remotes, and writes files into it (not committed).
 func newRepo(t *testing.T, files map[string]string, remotes ...string) *fixture {
 	t.Helper()
-	f := &fixture{t: t, base: t.TempDir()}
+	// Its own cache: the locks, the queue and the caches of dead trees there
+	// are of the whole machine, and the other tests run at the same time.
+	cache := t.TempDir()
+	f := &fixture{t: t, base: t.TempDir(), env: []string{"XDG_CACHE_HOME=" + cache, "LOCALAPPDATA=" + cache}}
 	f.work = filepath.Join(f.base, "work")
 	if err := os.CopyFS(f.work, os.DirFS(repoTemplate)); err != nil {
 		t.Fatalf("copying the repository template: %v", err)
@@ -499,6 +531,7 @@ func (f *fixture) graft(stdin string, args ...string) (string, int) {
 // gatehelper's sources, and go test keys a cached result on them only when
 // the test reads them too.
 func TestChildInputsKeyTheCache(t *testing.T) {
+	t.Parallel()
 	testinputs.Env()
 	if err := testinputs.Files(filepath.Join("testdata", "gatehelper")); err != nil {
 		t.Fatal(err)
@@ -539,6 +572,7 @@ func TestUserConfigsCarryTheTestLoad(t *testing.T) {
 }
 
 func TestGateProcessRestoresOneMissingIndexAfterExit(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gateStep("ok"),
 	})
@@ -582,6 +616,7 @@ func TestGateProcessRestoresOneMissingIndexAfterExit(t *testing.T) {
 }
 
 func TestGateIndexRecoveryIsAfterCommandRun(t *testing.T) {
+	t.Parallel()
 	source, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
@@ -596,6 +631,7 @@ func TestGateIndexRecoveryIsAfterCommandRun(t *testing.T) {
 }
 
 func TestGateIndexRecoveryWarningUsesGraftProcessAndStaysOneLine(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gateStep("ok"),
 	})
@@ -654,6 +690,7 @@ func TestGateIndexRecoveryWarningUsesGraftProcessAndStaysOneLine(t *testing.T) {
 }
 
 func TestChangeDirectoryFlag(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	if out, code := f.graft("", "-C", f.work, "status"); code != 0 {
 		t.Fatalf("-C status: exit %d\n%s", code, out)
@@ -858,6 +895,7 @@ func (f *fixture) mustGraft(args ...string) string {
 }
 
 func TestFirstCommitNoRemoteEmailAndResetAuthor(t *testing.T) {
+	t.Parallel()
 	const gateMarker = "GRAFT_GATE_STARTED"
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gateStep("print", gateMarker),
@@ -1012,6 +1050,7 @@ func fileModeRepo(t *testing.T, gate string, remotes ...string) *fixture {
 }
 
 func TestCommitBumpsSyncsAndPushesEverywhere(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"), "origin", "mirror")
 	out := f.mustGraft("commit", "-m", "feat: first")
 
@@ -1053,6 +1092,7 @@ func TestCommitBumpsSyncsAndPushesEverywhere(t *testing.T) {
 }
 
 func TestCommitMessageSurvivesVerbatim(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"))
 	msg := "fix: keep $(x) $$HOME ${Y} \"quoted\" 'single' `tick` \\back\n\n# a line starting with hash\n\n\nbody with PROJ-42 already\n\nCo-Authored-By: Someone <s@example.com>"
 
@@ -1084,6 +1124,7 @@ func TestCommitMessageSurvivesVerbatim(t *testing.T) {
 }
 
 func TestPushFailureOnOneRemoteStillPushesTheOthers(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"), "zeta")
 	f.git("remote", "add", "alpha", filepath.Join(f.base, "missing.git"))
 
@@ -1100,6 +1141,7 @@ func TestPushFailureOnOneRemoteStillPushesTheOthers(t *testing.T) {
 }
 
 func TestSecretBlocksCommitAndRollsBackVersion(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"))
 	f.write("config.go", "package main\n\nconst id = \"AKIA"+strings.Repeat("Q", 16)+"\"\n")
 	out, code := f.graft("", "commit", "-m", "feat: x")
@@ -1127,6 +1169,7 @@ func TestSecretBlocksCommitAndRollsBackVersion(t *testing.T) {
 }
 
 func TestBinaryFileBlocked(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"))
 	f.write("tool", "\x7fELF\x00\x00binary")
 	out, code := f.graft("", "commit", "-m", "feat: x")
@@ -1138,6 +1181,7 @@ func TestBinaryFileBlocked(t *testing.T) {
 // A symlink to an absolute path, made by mistake inside the tree, is
 // refused; a relative one is a link the repository carries.
 func TestAbsoluteSymlinkBlocked(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"))
 	lib := t.TempDir()
 	if err := os.Symlink(lib, f.path("lib")); err != nil {
@@ -1179,6 +1223,7 @@ func newHookRepo(t *testing.T, gate string, graftBase bool) *fixture {
 }
 
 func TestHookRefusesPlainCommit(t *testing.T) {
+	t.Parallel()
 	f := hookRepo(t, gateStep("ok"))
 	f.write("shared.txt", "changed\n")
 	f.git("add", "-A")
@@ -1195,6 +1240,7 @@ func TestHookRefusesPlainCommit(t *testing.T) {
 }
 
 func TestLightHookLetsLocalBranchCommitAfterChecks(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "gate-ran")
 	f := hookRepoWithGraftedBase(t, gateStep("touch", marker))
 	cfgDir := t.TempDir()
@@ -1221,6 +1267,7 @@ func TestLightHookLetsLocalBranchCommitAfterChecks(t *testing.T) {
 }
 
 func TestLightHookChecksResolvedMergeConflictWithoutGate(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "gate-ran")
 	f := hookRepoWithGraftedBase(t, gateStep("touch", marker))
 	f.git("switch", "-q", "-c", "side")
@@ -1257,6 +1304,7 @@ func TestLightHookChecksResolvedMergeConflictWithoutGate(t *testing.T) {
 // gate, the version bump and the push; a conflict not resolved yet is
 // refused with its files.
 func TestCommitFinishesAMerge(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "gate-ran")
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\ngate:\n" + gateStep("touch", marker),
@@ -1313,6 +1361,7 @@ func TestCommitFinishesAMerge(t *testing.T) {
 }
 
 func TestPostMergeIgnoresFastForward(t *testing.T) {
+	t.Parallel()
 	flag := filepath.Join(t.TempDir(), "broken")
 	f := hookRepo(t, gateStep("failif", flag))
 	f.git("switch", "-q", "-c", "side")
@@ -1329,6 +1378,7 @@ func TestPostMergeIgnoresFastForward(t *testing.T) {
 }
 
 func TestAmendRefusesPublishedCommit(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"), "origin")
 	f.mustPlainCommit("feat: x")
 	f.git("push", "-u", "origin", "HEAD")
@@ -1340,6 +1390,7 @@ func TestAmendRefusesPublishedCommit(t *testing.T) {
 }
 
 func TestAmendFoldsIntoLocalCommit(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"))
 	f.write("VERSION", "1.2.4\n")
 	f.write("web/package.json", "{\n  \"name\": \"web\",\n  \"version\": \"1.2.4\"\n}\n")
@@ -1362,6 +1413,7 @@ func TestAmendFoldsIntoLocalCommit(t *testing.T) {
 }
 
 func TestGitTagMode(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion:\n  mode: git-tag\ngate:\n" + gateStep("ok"),
 		"main.go":     "package main\n",
@@ -1410,6 +1462,7 @@ func TestGitTagMode(t *testing.T) {
 }
 
 func TestReleaseNeedsPushedHead(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion:\n  mode: git-tag\ngate: []\n",
 		"main.go":     "package main\n",
@@ -1426,6 +1479,7 @@ func TestReleaseNeedsPushedHead(t *testing.T) {
 }
 
 func TestFileModeReleaseAndTagOnCommit(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion:\n  mode: file\n  tag_on_commit: true\ngate: []\n",
 		"VERSION":     "0.9.0\n",
@@ -1446,6 +1500,7 @@ func TestFileModeReleaseAndTagOnCommit(t *testing.T) {
 }
 
 func TestInitIsIdempotentAndRewritesAbsoluteHooksPath(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion:\n  mode: none\n"})
 	if err := os.MkdirAll(filepath.Join(f.work, ".githooks"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1471,6 +1526,7 @@ func TestInitIsIdempotentAndRewritesAbsoluteHooksPath(t *testing.T) {
 }
 
 func TestInitRefusesForeignHooks(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":          "schema: 1\nversion:\n  mode: none\n",
 		".githooks/pre-commit": "#!/bin/sh\necho custom\n",
@@ -1491,6 +1547,7 @@ func TestInitRefusesForeignHooks(t *testing.T) {
 }
 
 func TestInitRefusesToDisableDefaultHooks(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion:\n  mode: none\n"})
 	hook := filepath.Join(f.work, ".git", "hooks", "pre-push")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -1506,6 +1563,7 @@ func TestInitRefusesToDisableDefaultHooks(t *testing.T) {
 }
 
 func TestShimFailsClosedWithoutGraft(t *testing.T) {
+	t.Parallel()
 	f := hookRepo(t, gateStep("ok"))
 	f.write("shared.txt", "changed\n")
 	f.git("add", "-A")
@@ -1532,6 +1590,7 @@ func TestShimFailsClosedWithoutGraft(t *testing.T) {
 }
 
 func TestCheckAndGateCommands(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"))
 	f.git("add", "-A")
 	f.mustGraft("check")
@@ -1545,6 +1604,7 @@ func TestCheckAndGateCommands(t *testing.T) {
 }
 
 func TestMissingConfig(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{"a.txt": "a\n"})
 	out, code := f.graft("", "commit", "-m", "feat: x")
 	if code == 0 || !strings.Contains(out, ".graft.yaml not found") {
@@ -1553,6 +1613,7 @@ func TestMissingConfig(t *testing.T) {
 }
 
 func TestCommitWarnsAboutOutdatedHooks(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\ngraft: '>=0.1.0'\nversion:\n  mode: none\ngate: []\n",
 		"a.txt":       "a\n",
@@ -1578,6 +1639,7 @@ func TestCommitWarnsAboutOutdatedHooks(t *testing.T) {
 // as bypass beside the refusals; graft's own commit, a merge and a branch of
 // commit.local_branches are not, with --no-verify too.
 func TestNoVerifyCommitIsRecordedAsBypass(t *testing.T) {
+	t.Parallel()
 	f := hookRepo(t, gateStep("ok"))
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "commit: {local_branches: ['nightly/*']}\n")
@@ -1624,6 +1686,7 @@ func TestNoVerifyCommitIsRecordedAsBypass(t *testing.T) {
 // naming the session, the tree and the branch, graft stats --refused shows it,
 // and the refusal itself stays as it was. graft's own commit leaves no line.
 func TestRefusedCommitIsRecorded(t *testing.T) {
+	t.Parallel()
 	f := hookRepo(t, gateStep("ok"))
 	cache := t.TempDir()
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "CLAUDE_CODE_SESSION_ID=session-of-the-test")
@@ -1678,6 +1741,7 @@ func TestRefusedCommitIsRecorded(t *testing.T) {
 // TestRefusedCommitUnrecordedStillRefuses: a log that cannot be written warns;
 // the commit is refused with the same hint.
 func TestRefusedCommitUnrecordedStillRefuses(t *testing.T) {
+	t.Parallel()
 	f := hookRepo(t, gateStep("ok"))
 	blocked := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(blocked, nil, 0o644); err != nil {

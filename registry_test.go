@@ -37,6 +37,7 @@ func entryFor(entries []registryCommand, path string) *registryCommand {
 }
 
 func TestRegistryJSON(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	a := &app.App{Dir: t.TempDir(), Stdout: &out}
 	if err := helpCmd(a, []string{"--json"}); err != nil {
@@ -54,6 +55,7 @@ func TestRegistryJSON(t *testing.T) {
 // The registry records flag sets before Parse; check every source flag reaches
 // at least one path, including flags on a shared subcommand parser.
 func TestRegistryFlagSets(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	seen := map[string]bool{}
 	for _, spec := range registrySpecs {
@@ -92,6 +94,7 @@ func TestRegistryFlagSets(t *testing.T) {
 // Exec's handwritten parser switches define accepted spellings; comparing
 // their case labels with the registry catches additions and stale entries.
 func TestRegistryExecParser(t *testing.T) {
+	t.Parallel()
 	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +142,7 @@ func syntaxFlags(s string) []string {
 }
 
 func TestRegistryHelpSyntax(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	global := []string{"-C", "--help", "-h", "-v"}
 	listed := map[string][]string{}
@@ -184,6 +188,7 @@ func TestRegistryHelpSyntax(t *testing.T) {
 }
 
 func TestRegistryExecAccepted(t *testing.T) {
+	t.Parallel()
 	for _, name := range entryFor(registryForTest(t), "exec").Flags {
 		args := []string{name}
 		switch name {
@@ -206,6 +211,7 @@ func TestRegistryExecAccepted(t *testing.T) {
 }
 
 func TestRegistryProjectTasks(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "tasks:\n  test:\n    desc: test\n    run: [true]\n  lint:\n    run: [true]\n", nil)
 	out, code := f.exec(f.base, "", graftBin, "-C", f.work, "help", "--json")
 	if code != 0 {
@@ -229,6 +235,7 @@ func TestRegistryProjectTasks(t *testing.T) {
 }
 
 func TestRegistryManualParsers(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	checks := []struct {
 		file, function, path string
@@ -276,6 +283,7 @@ func TestRegistryManualParsers(t *testing.T) {
 }
 
 func TestRegistryDispatchPaths(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
@@ -316,6 +324,7 @@ func TestRegistryDispatchPaths(t *testing.T) {
 // for its rest exactly when an unknown word after it is a usage error, so
 // a misspelt subcommand in the docs is not taken for an argument.
 func TestRegistryGroupRest(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	for _, e := range entries {
 		hasChild := slices.ContainsFunc(entries, func(c registryCommand) bool {
@@ -338,6 +347,7 @@ func TestRegistryGroupRest(t *testing.T) {
 // run as graft <name>: those marked heavy. A light task with a heavy dep or
 // task step is refused when run so, and is not listed.
 func TestRegistryHeavyTasks(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "tasks:\n"+
 		"  build:\n    heavy: true\n    run: [true]\n"+
 		"  unit:\n    deps: [build]\n    run: [true]\n"+
@@ -367,6 +377,7 @@ func TestRegistryHeavyTasks(t *testing.T) {
 // database address, the default one included; a project without them has an
 // empty object, not null.
 func TestRegistryTestDBTasks(t *testing.T) {
+	t.Parallel()
 	const tasks = "tasks:\n" +
 		"  store:\n    test_db: true\n    run: [true]\n" +
 		"  all:\n    deps: [store]\n    run: [true]\n"

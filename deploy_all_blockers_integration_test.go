@@ -51,6 +51,7 @@ func windowGateFixture(t *testing.T) *deployFixture {
 // approval, and of the version's items only PROJ-3, which no commit of the
 // release delivers; --unapproved does not check the version contents.
 func TestDeployUnapprovedPendingApprovalNoFalseVersionContents(t *testing.T) {
+	t.Parallel()
 	d := windowGateFixture(t)
 	d.jira.setVersions([]map[string]any{{"id": "window", "name": "Product 22.10.26"}}, map[string][]string{
 		"PROJ-1": {"window"}, "PROJ-2": {"window"}, "PROJ-3": {"window"},
@@ -89,6 +90,7 @@ func TestDeployUnapprovedPendingApprovalNoFalseVersionContents(t *testing.T) {
 // A target with confirm that already runs the commit: deploy check names the
 // same-commit refusal and what graft deploy --redeploy would refuse next.
 func TestDeployCheckSameCommitNamesRedeployBlockers(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q),
 			"      approved_release: {statuses: [Ready for release, Done]}",
@@ -120,6 +122,7 @@ func TestDeployCheckSameCommitNamesRedeployBlockers(t *testing.T) {
 // A Jira read that fails for one commit refuses that commit and leaves the
 // others checked, in deploy check and in the deploy.
 func TestDeployJiraReadFailureOfOneCommitKeepsTheOthersChecked(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, gate string
 		want       []string
@@ -167,6 +170,7 @@ func TestDeployJiraReadFailureOfOneCommitKeepsTheOthersChecked(t *testing.T) {
 // The deploy names requires and the approved release in one refusal, as
 // deploy check does.
 func TestDeployNamesRequiresAndApprovedReleaseTogether(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, releaseConfig)
 	d.at("2026-10-22 15:30")
 	writeFile(t, filepath.Join(d.state, "prod-sha"), d.git("rev-parse", "HEAD")+"\n")
@@ -188,6 +192,7 @@ func TestDeployNamesRequiresAndApprovedReleaseTogether(t *testing.T) {
 // A failed Jira read for the outside_version advice is named with the
 // refusals of the commits, not instead of them.
 func TestDeployOutsideAdviceReadFailureKeepsCommitRefusals(t *testing.T) {
+	t.Parallel()
 	d := liveFixture(t, entry60("Product v1.2.10"), map[string][]string{"PROJ-10": {"10010"}})
 	d.jira.mu.Lock()
 	d.jira.failIssues = map[string]int{"PROJ-60": 500}
@@ -210,6 +215,7 @@ func TestDeployOutsideAdviceReadFailureKeepsCommitRefusals(t *testing.T) {
 // approved release too; when sudo -n needs the password, it names what it
 // did not check.
 func TestDeployAfterRefusalReadsWithoutSudoPassword(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, sudo string
 		want       string
@@ -250,6 +256,7 @@ func TestDeployAfterRefusalReadsWithoutSudoPassword(t *testing.T) {
 // item the target runs, one tied to its commit by attribute, one a revert
 // without its key took out, one no commit names.
 func TestDeployRedeployLeavesVersionContentsUnchecked(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(windowGateConfig(state, q), "      approved_release:", "      confirm: sudo\n      approved_release:", 1)
 	})
@@ -297,6 +304,7 @@ func TestDeployRedeployLeavesVersionContentsUnchecked(t *testing.T) {
 // Without version, --unapproved warns that the approved release could not
 // be collected when a Jira read fails, as the release page needs it.
 func TestDeployUnapprovedWarnsOfJiraReadFailureWithoutVersion(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, deployConfig)
 	writeFile(t, filepath.Join(d.state, "gate-sha"), d.git("rev-parse", "HEAD")+"\n")
 	d.jira.mu.Lock()
@@ -314,6 +322,7 @@ func TestDeployUnapprovedWarnsOfJiraReadFailureWithoutVersion(t *testing.T) {
 // A head that lacks the commit the target runs and a commit the approved
 // release refuses are named together.
 func TestDeployNamesMissingDeployedCommitAndApprovedReleaseTogether(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, releaseConfig)
 	d.at("2026-10-22 15:30")
 	d.git("switch", "-q", "-c", "hotfix/side")
@@ -336,6 +345,7 @@ func TestDeployNamesMissingDeployedCommitAndApprovedReleaseTogether(t *testing.T
 // deploy check names the missing .env keys of the target and those of an
 // advisory dep, as the deploy does before anything else.
 func TestDeployCheckNamesMissingKeysOfTargetAndAdvisoryDeps(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(freezeConfig(state, q), "run: [[sh, -c, '[ ! -e ", "run: [[sh, -c, 'echo ${SYNTH_LINT_KEY}; [ ! -e ", 1)
 		return strings.Replace(cfg, "      deps: [lint]\n      requires: acc\n", "      deps: [lint]\n      requires: acc\n      dotenv: [SYNTH_TARGET_KEY]\n", 1)
@@ -349,6 +359,7 @@ func TestDeployCheckNamesMissingKeysOfTargetAndAdvisoryDeps(t *testing.T) {
 // A deploy that went live while its merge into the trunk failed exits 3 and
 // still shows the daily flag, as a complete deploy does.
 func TestDeployTrunkMergeFailureStillShowsDailyFlag(t *testing.T) {
+	t.Parallel()
 	f, _ := flagsRepo(t)
 	sha := filepath.Join(t.TempDir(), "prod-sha")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`deploy:
@@ -407,6 +418,7 @@ func sudoProdConfig(confirm string) func(string, func(string) string) string {
 // .withheld record under sudo -n: only the read of the deployed commit,
 // before any refusal, may ask for the password.
 func TestDeployRefusalBeforeApprovedReleaseReadsWithheldWithoutPassword(t *testing.T) {
+	t.Parallel()
 	const anySudo = `[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`
 	lacksDeployed := func(d *deployFixture) string {
 		d.git("switch", "-q", "-c", "hotfix/side")
@@ -454,6 +466,7 @@ func TestDeployRefusalBeforeApprovedReleaseReadsWithheldWithoutPassword(t *testi
 // reads the frozen target's record: that read goes under sudo -n, and when it
 // wants the password the check is named not checked beside the refusal.
 func TestDeployFreezeBranchRefusalReadsRecordWithoutPassword(t *testing.T) {
+	t.Parallel()
 	d := freezeRepoWith(t, func(state string, q func(string) string) string {
 		return strings.Replace(freezeConfig(state, q), "deployed_sha: {path: "+q("prod-sha")+"}", "deployed_sha: {path: "+q("prod-sha")+", sudo: true}", 1)
 	})
@@ -482,6 +495,7 @@ func TestDeployFreezeBranchRefusalReadsRecordWithoutPassword(t *testing.T) {
 // Each --redeploy refusal marks the run before the freeze issue check reads
 // the frozen target's sudo-protected record.
 func TestDeployRedeployRefusalsReadFreezeRecordWithoutPassword(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, value string
 		directory   bool

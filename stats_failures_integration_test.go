@@ -12,6 +12,7 @@ import (
 )
 
 func TestStatsFailures(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "tasks:\n  broken:\n    run: ["+helperStep("fail")+"]\n")
 	if _, code := f.graft("", "broken"); code == 0 {
 		t.Fatal("broken task passed")
@@ -25,6 +26,7 @@ func TestStatsFailures(t *testing.T) {
 }
 
 func TestStatsFailuresSinceFiltersRotatedRecords(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "")
 	if err := os.MkdirAll(filepath.Dir(statsFile), 0o755); err != nil {
 		t.Fatal(err)
@@ -56,6 +58,7 @@ func TestStatsFailuresSinceFiltersRotatedRecords(t *testing.T) {
 }
 
 func TestGateSaysTheSameReason(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "gate:\n  - task: broken\ntasks:\n  broken:\n    run: ["+helperStep("fail")+"]\n", nil)
 	for attempt := 1; attempt <= 2; attempt++ {
 		out, code := f.graft("", "gate")
@@ -69,6 +72,7 @@ func TestGateSaysTheSameReason(t *testing.T) {
 }
 
 func TestReasonSkipsGraftAndWarnings(t *testing.T) {
+	t.Parallel()
 	got := stats.CleanReason("graft: running step\nwarning: result cache off\nsource.go:8: failed check\n")
 	if got != "source.go:8: failed check" {
 		t.Fatalf("CleanReason() = %q", got)

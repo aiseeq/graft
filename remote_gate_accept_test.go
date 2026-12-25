@@ -68,6 +68,7 @@ func waitNestedCommand(cmd *exec.Cmd) error {
 }
 
 func TestNestedGateHeavyLocal(t *testing.T) {
+	t.Parallel()
 	f, state, _ := nestedGateFixture(t)
 	cmd, out := startNestedGate(t, f, state, "GRAFT_HEAVY=local "+graftBin+" gate")
 	if err := waitNestedCommand(cmd); err != nil {
@@ -82,6 +83,7 @@ func TestNestedGateHeavyLocal(t *testing.T) {
 }
 
 func TestNestedGateHostFailureStaysAdmitted(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"up unavailable", "broken exit"} {
 		t.Run(mode, func(t *testing.T) {
 			f, state, _ := nestedGateFixture(t)
@@ -115,6 +117,7 @@ func TestNestedGateHostFailureStaysAdmitted(t *testing.T) {
 // its go test goes to the host, and the script that writes a file of the tree
 // runs here under the admitted task, without queueing again.
 func TestNestedGateSplits(t *testing.T) {
+	t.Parallel()
 	f, state, statsFile := nestedGateFixture(t)
 	cmd, out := startNestedGate(t, f, state, graftBin+" gate")
 	err := waitNestedCommand(cmd)
@@ -143,6 +146,7 @@ func TestNestedGateSplits(t *testing.T) {
 }
 
 func TestNestedTaskGoesToTheHost(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "  unit:\n    heavy: true\n    remote: true\n    run: [[go, vet, ./...]]\n")
 	cmd, out := startNestedGate(t, f, state, graftBin+" unit")
 	if err := waitNestedCommand(cmd); err != nil {
@@ -158,6 +162,7 @@ func TestNestedTaskGoesToTheHost(t *testing.T) {
 // the user's remote_heavy host, nested tasks' too, and runs the steps that
 // need this machine here, under one admission of its queue.
 func TestSplitGateSendsItsGoStepsToTheHost(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", splitGateConfig)
 
@@ -200,6 +205,7 @@ const builtinSplitGateConfig = "schema: 1\nversion: {mode: none}\ngo_fix: {enabl
 // TestSplitGateSendsBuiltinVetToTheHost sends the read-only built-in Go
 // checks to the user's host while gofmt and configured scripts stay here.
 func TestSplitGateSendsBuiltinVetToTheHost(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", builtinSplitGateConfig)
 	loaded(t, state)
@@ -227,6 +233,7 @@ func TestSplitGateSendsBuiltinVetToTheHost(t *testing.T) {
 // TestSplitGateBuiltinVetBackHereWhenThePathBreaks reruns a built-in vet here
 // after the host path breaks and lets the gate pass.
 func TestSplitGateBuiltinVetBackHereWhenThePathBreaks(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", builtinSplitGateConfig)
 	goPath, err := exec.LookPath("go")
@@ -266,6 +273,7 @@ func TestSplitGateBuiltinVetBackHereWhenThePathBreaks(t *testing.T) {
 }
 
 func TestSplitGateDescriptionOmitsBuiltinKeptInSubdirectory(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"gate:\n  - task: lint\n  - task: script\ntasks:\n"+
@@ -289,6 +297,7 @@ func TestSplitGateDescriptionOmitsBuiltinKeptInSubdirectory(t *testing.T) {
 }
 
 func TestSplitGateDescriptionNamesRemoteGlint(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "  lint:\n    heavy: true\n    remote: true\n    run: [[glint, check, ./...]]\n")
 	cfg := strings.Replace(builtinSplitGateConfig, "gate:\n  - task: script\n", "gate:\n  - task: lint\n  - task: script\n", 1) +
 		"  lint:\n    heavy: true\n    remote: true\n    run: [[glint, check, ./...]]\n"
@@ -308,6 +317,7 @@ func TestSplitGateDescriptionNamesRemoteGlint(t *testing.T) {
 // TestSplitGateBuiltinVetStaysWithProjectRemoteHeavy keeps the built-in vet
 // local when the project has its own remote_heavy setting.
 func TestSplitGateBuiltinVetStaysWithProjectRemoteHeavy(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"go_fix: {enabled: true}\n"+
@@ -375,6 +385,7 @@ func TestSplitGateWaitsForThisMachineOnce(t *testing.T) {
 // TestSplitGateBrokenPathRunsTheStepHere: a go step whose path to the host
 // breaks runs here, admitted by this machine's queue, and the gate passes.
 func TestSplitGateBrokenPathRunsTheStepHere(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", splitGateConfig)
 	writeFile(t, filepath.Join(state, "broken"), "")
@@ -395,6 +406,7 @@ func TestSplitGateBrokenPathRunsTheStepHere(t *testing.T) {
 }
 
 func TestSplitGateBrokenPathRetriesSingleRemoteShellHere(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"go_vet: {enabled: false, reason: disabled in this test}\ngo_fix: {enabled: false}\ngo_fmt: {enabled: false, reason: disabled in this test}\n"+
@@ -425,6 +437,7 @@ func TestSplitGateBrokenPathRetriesSingleRemoteShellHere(t *testing.T) {
 }
 
 func TestSplitGateBrokenPathReportsEachLaterRemoteTask(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\n"+
 		"go_vet: {enabled: false, reason: disabled in this test}\ngo_fix: {enabled: false}\ngo_fmt: {enabled: false, reason: disabled in this test}\n"+
@@ -464,6 +477,7 @@ func TestSplitGateBrokenPathReportsEachLaterRemoteTask(t *testing.T) {
 // as the exec asked, sends it to the host when it may, and else waits for
 // this machine once.
 func TestExecOfGraftLetsTheInnerGraftPlaceIt(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "  vet:\n    run: [[go, vet, ./...]]\n  script:\n    run: [[sh, -c, 'echo here >> out']]\n")
 	loaded(t, state)
 	// The machine stays loaded until the exec ends: one that queued itself
@@ -501,6 +515,7 @@ const vetGateConfig = "schema: 1\nversion: {mode: none}\ngo_fix: {enabled: false
 // no step that may go to the host, or a host that does not answer. One inside
 // an admitted heavy task is split like any other, on a calm machine too.
 func TestGateLineSaysWhyItWasNotSplit(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		set  func(f *fixture, state string)

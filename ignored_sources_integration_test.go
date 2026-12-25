@@ -5,9 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
 func TestIgnoredSourcesAlternateIndex(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig})
 	f.git("add", ".graft.yaml")
 	f.git("commit", "-m", "initial")
@@ -33,6 +36,7 @@ func TestIgnoredSourcesAlternateIndex(t *testing.T) {
 }
 
 func TestIgnoredSourcesUntrackedIgnoreCancelsRule(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig})
 	f.git("add", ".graft.yaml")
 	f.git("commit", "-m", "initial")
@@ -47,6 +51,7 @@ func TestIgnoredSourcesUntrackedIgnoreCancelsRule(t *testing.T) {
 }
 
 func TestIgnoredSourcesOtherWorktreeIgnores(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, initial, rootRule, nested string
 		stageNested                     bool
@@ -73,6 +78,7 @@ func TestIgnoredSourcesOtherWorktreeIgnores(t *testing.T) {
 }
 
 func TestIgnoredSourcesSelfIgnoringUntrackedIgnore(t *testing.T) {
+	t.Parallel()
 	t.Run("local rules remain in HEAD comparison", func(t *testing.T) {
 		f := newRepo(t, map[string]string{
 			".graft.yaml": ignoredConfig,
@@ -165,6 +171,7 @@ func TestIgnoredSourcesSelfIgnoringUntrackedIgnore(t *testing.T) {
 }
 
 func TestIgnoredSourcesSkipsExcludedIgnoreFiles(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": ignoredConfig + "checks: {ignored_sources: {exceptions: [{path: 'generated/**', reason: generated}]}}\n",
 	})
@@ -182,6 +189,7 @@ func TestIgnoredSourcesSkipsExcludedIgnoreFiles(t *testing.T) {
 }
 
 func TestIgnoredSourcesDeletedIgnoreTriggersComparison(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "*.log\n"})
 	f.git("add", ".")
 	f.git("commit", "-m", "initial")
@@ -193,6 +201,7 @@ func TestIgnoredSourcesDeletedIgnoreTriggersComparison(t *testing.T) {
 }
 
 func TestIgnoredSourcesMissingTrackedIgnore(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, "cmd/.gitignore": "*.go\n"})
 	f.git("add", ".")
 	f.git("commit", "-m", "initial")
@@ -207,6 +216,7 @@ func TestIgnoredSourcesMissingTrackedIgnore(t *testing.T) {
 }
 
 func TestIgnoredSourcesStagedIgnoreInExcludedDirectory(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":          ignoredConfig + "checks: {ignored_sources: {exceptions: [{path: 'generated/**', reason: generated}]}}\n",
 		"generated/.gitignore": "old\n",
@@ -224,6 +234,7 @@ func TestIgnoredSourcesStagedIgnoreInExcludedDirectory(t *testing.T) {
 const ignoredConfig = "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\n"
 
 func TestIgnoredSourcesNewRules(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, rule, file string
 		blocked          bool
@@ -256,6 +267,7 @@ func TestIgnoredSourcesNewRules(t *testing.T) {
 }
 
 func TestIgnoredSourcesOldRuleAndAudit(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "jwt-*\n", "README.md": "initial\n"})
 	f.git("add", ".")
 	f.git("commit", "-m", "initial")
@@ -271,6 +283,7 @@ func TestIgnoredSourcesOldRuleAndAudit(t *testing.T) {
 }
 
 func TestIgnoredSourcesStagedDiffers(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "jwt-*\n"})
 	f.write("cmd/jwt-helper/main.go", "package main\n")
 	f.git("add", ".graft.yaml", ".gitignore")
@@ -281,6 +294,7 @@ func TestIgnoredSourcesStagedDiffers(t *testing.T) {
 }
 
 func TestIgnoredSourcesChangedNestedRule(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, "web/.gitignore": "old-*\n"})
 	f.git("add", ".")
 	f.git("commit", "-m", "initial")
@@ -295,6 +309,7 @@ func TestIgnoredSourcesChangedNestedRule(t *testing.T) {
 }
 
 func TestIgnoredSourcesAuditWithoutConfig(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".gitignore": "jwt-*\n"})
 	f.write("cmd/jwt-helper/main.go", "package main\n")
 	if out, code := f.graft("", "check", "--ignored-sources"); code == 0 || !strings.Contains(out, "cmd/jwt-helper/main.go") || strings.Contains(out, "add an exception") {
@@ -303,6 +318,7 @@ func TestIgnoredSourcesAuditWithoutConfig(t *testing.T) {
 }
 
 func TestIgnoredSourcesAuditWhenDisabled(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": ignoredConfig + "checks: {ignored_sources: {enabled: false}}\n",
 		".gitignore":  "jwt-*\n",
@@ -321,6 +337,7 @@ func TestIgnoredSourcesAuditWhenDisabled(t *testing.T) {
 // --unified=0: the new rule's line number counts them, or the finding is
 // dropped as an old rule's.
 func TestIgnoredSourcesInterHunkContext(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old-a\nold-b\nold-c\n"})
 	f.git("config", "diff.interHunkContext", "10")
 	f.git("add", ".")
@@ -338,6 +355,7 @@ func TestIgnoredSourcesInterHunkContext(t *testing.T) {
 // added rules are found by comparing contents, not diff text, so no diff
 // setting moves a new rule's line number.
 func TestIgnoredSourcesDiffSettings(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old-a\n\nold-b\n"})
 	f.git("config", "diff.interHunkContext", "10")
 	f.git("config", "diff.suppressBlankEmpty", "true")
@@ -363,6 +381,7 @@ func TestIgnoredSourcesDiffSettings(t *testing.T) {
 // are new: a rule repeated after its negation, or a negation moved above
 // the rule, starts hiding a source; a rule moved without effect does not.
 func TestIgnoredSourcesRepeatedAndReorderedRules(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ before, after string }{
 		{"jwt-*\n!jwt-*\n", "jwt-*\n!jwt-*\njwt-*\n"},
 		{"jwt-*\n!jwt-*\n", "!jwt-*\njwt-*\n"},
@@ -390,6 +409,7 @@ func TestIgnoredSourcesRepeatedAndReorderedRules(t *testing.T) {
 
 // A source info/exclude hid before the commit is not the commit's finding.
 func TestIgnoredSourcesInfoExcludeBefore(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old\n"})
 	f.git("add", ".")
 	f.git("commit", "-m", "initial")
@@ -406,6 +426,7 @@ func TestIgnoredSourcesInfoExcludeBefore(t *testing.T) {
 // core.excludesFile replaces the global one, which the empty repository of
 // HEAD's rules would otherwise read.
 func TestIgnoredSourcesRepositoryExcludesFile(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig})
 	f.git("add", ".graft.yaml")
 	f.git("commit", "-m", "initial")
@@ -413,7 +434,11 @@ func TestIgnoredSourcesRepositoryExcludesFile(t *testing.T) {
 	if err := os.WriteFile(global, []byte("*.go\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.git("config", "--global", "core.excludesFile", global)
+	config := filepath.Join(f.base, "global.gitconfig")
+	if err := gittest.WriteGlobalConfig(config, "[core]\n\texcludesFile = "+global+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	setFixtureEnv(f, "GIT_CONFIG_GLOBAL="+config)
 	f.git("config", "core.excludesFile", os.DevNull)
 	f.write("cmd/jwt-helper/main.go", "package main\n")
 	f.write(".gitignore", "jwt-*\n")
@@ -433,6 +458,7 @@ func TestIgnoredSourcesRepositoryExcludesFile(t *testing.T) {
 // git reads no rules through a symlinked .gitignore, so neither do HEAD's
 // rules: the link's target is not a rule. The commit makes it a regular file.
 func TestIgnoredSourcesSymlinkedIgnoreInHead(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig})
 	if err := os.MkdirAll(filepath.Join(f.work, "cmd"), 0o755); err != nil {
 		t.Fatal(err)
@@ -457,6 +483,7 @@ func TestIgnoredSourcesSymlinkedIgnoreInHead(t *testing.T) {
 // A core.excludesFile whose name ends in a space is that file, not the one
 // without the space.
 func TestIgnoredSourcesExcludesFileNameWithSpace(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, "exclude ": "", "exclude": "*.go\n"})
 	f.git("config", "core.excludesFile", "exclude ")
 	f.git("add", ".graft.yaml")
@@ -472,6 +499,7 @@ func TestIgnoredSourcesExcludesFileNameWithSpace(t *testing.T) {
 // An indexed .gitignore missing with its whole directory differs from the
 // index all the same.
 func TestIgnoredSourcesMissingIgnoreDirectory(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, "cmd/.gitignore": "jwt-*\n"})
 	f.git("add", ".")
 	f.git("commit", "-m", "initial")
@@ -488,6 +516,7 @@ func TestIgnoredSourcesMissingIgnoreDirectory(t *testing.T) {
 // A symlinked .gitignore is refused for what it is: git reads no rules through
 // it and warns, so the check cannot tell what it hides.
 func TestIgnoredSourcesSymlinkedIgnoreRefused(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, "rules": "# rules\n"})
 	if err := os.Symlink("rules", filepath.Join(f.work, ".gitignore")); err != nil {
 		t.Fatal(err)

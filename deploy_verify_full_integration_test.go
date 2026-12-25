@@ -9,6 +9,7 @@ import (
 )
 
 func TestDeployVerifyFullRequiresRunOnTree(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		cfg = strings.Replace(cfg, "deploy:\n", "verify:\n  full: [unit]\ntasks:\n  unit:\n    run: [true]\n  release-dep:\n    run: ["+helperStep("append", ".git/dep-ran", "ran")+"]\ndeploy:\n", 1)
@@ -51,6 +52,7 @@ func TestDeployVerifyFullRequiresRunOnTree(t *testing.T) {
 }
 
 func TestDeployVerifyFullSuggestsFailedTestBeforeWholeTask(t *testing.T) {
+	t.Parallel()
 	d := newVerifyDeployFixture(t, "unit", fullFailReport, false, true)
 	config := strings.Replace(d.read(".graft.yaml"), "    tests: jest\n", "    tests: jest\n    rerun: {task: unit, args: ['{package}', -t, '{test_re}']}\n", 1)
 	d.write(".graft.yaml", config)
@@ -73,6 +75,7 @@ func TestDeployVerifyFullSuggestsFailedTestBeforeWholeTask(t *testing.T) {
 // The refusal lists what to run in the order graft verify --full does: the
 // single tests of every task, then the whole tasks.
 func TestDeployVerifyFullListsSingleTestsOfEveryTaskFirst(t *testing.T) {
+	t.Parallel()
 	d := newVerifyDeployFixture(t, "unit, web, lint", fullFailReport, false, true)
 	config := d.read(".graft.yaml")
 	for _, task := range []string{"unit", "web"} {
@@ -159,6 +162,7 @@ func deployCheckOutput(d *deployFixture) (string, int) {
 }
 
 func TestDeployVerifyFullRejectsRedPartialAndChangedTree(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		report  string
@@ -202,6 +206,7 @@ func TestDeployVerifyFullRejectsRedPartialAndChangedTree(t *testing.T) {
 }
 
 func TestDeployVerifyFullOnlyNamesUnpassedTask(t *testing.T) {
+	t.Parallel()
 	d := newVerifyDeployFixture(t, "unit, lint", fullPassReport, false, true)
 	setVerifyDeployReport(d, fullPassReport)
 	d.mustGraft("unit")
@@ -212,6 +217,7 @@ func TestDeployVerifyFullOnlyNamesUnpassedTask(t *testing.T) {
 }
 
 func TestDeployVerifyFullAcceptsSkippedAndTaskEnvironment(t *testing.T) {
+	t.Parallel()
 	d := newVerifyDeployFixture(t, "unit", fullSkipReport, true, true)
 	setVerifyDeployReport(d, fullSkipReport)
 	d.mustGraft("unit")
@@ -224,6 +230,7 @@ func TestDeployVerifyFullAcceptsSkippedAndTaskEnvironment(t *testing.T) {
 }
 
 func TestDeployWithoutVerifyFullKeepsBehavior(t *testing.T) {
+	t.Parallel()
 	d := newVerifyDeployFixture(t, "unit", fullPassReport, false, false)
 	setVerifyDeployReport(d, fullPassReport)
 	if out, code := deployCheckOutput(d); code != 0 || !strings.Contains(out, "passes its checks now") {
@@ -234,6 +241,7 @@ func TestDeployWithoutVerifyFullKeepsBehavior(t *testing.T) {
 // The version a commit raises is masked: the full run before the commit
 // counts. A file of the task's cache.files outside git does not.
 func TestDeployVerifyFullGoesByVersionlessTreeAndCacheFiles(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", "verify: {full: [unit]}\ntasks:\n  unit: {cache: {files: [.git/input]}, run: [[true]]}\ndeploy:\n", 1)
 		return strings.Replace(cfg, "      requires: test\n      confirm: sudo", "      verify: full", 1)
@@ -254,6 +262,7 @@ func TestDeployVerifyFullGoesByVersionlessTreeAndCacheFiles(t *testing.T) {
 // A pass graft could not look up is not a pass that is missing: running the
 // task again may record nothing, so the refusal says what stopped the lookup.
 func TestDeployVerifyFullNamesWhyAPassWasNotLookedUp(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", `verify:
   full: [unit, e2e]
@@ -304,6 +313,7 @@ deploy:
 // A pass cannot be recorded either while the task's cache key does not come
 // out, so the advice to run the task comes after that to fix the key.
 func TestDeployVerifyFullTellsOneCauseOnce(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", `verify:
   full: [unit, e2e, e2e-two]
@@ -336,6 +346,7 @@ deploy:
 // A deploy takes a run made with a source Git ignores, also in a project whose
 // install does not.
 func TestDeployVerifyFullTakesRunWithIgnoredSource(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", "verify: {full: [unit]}\ntasks:\n  unit: {run: [[true]]}\n  install: {verify: full, run: [{install: deploy.sh}]}\ndeploy:\n", 1)
 		return strings.Replace(cfg, "      requires: test\n      confirm: sudo", "      verify: full", 1)

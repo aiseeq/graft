@@ -25,6 +25,7 @@ func (d *deployFixture) renameVersion(id, name string) {
 // refuses others and late ones, and refusals say the name Jira has now. The
 // branch and the tag keep the name they were cut with, and prod ends the freeze.
 func TestFreezeFollowsARenamedVersion(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -68,6 +69,7 @@ func TestFreezeFollowsARenamedVersion(t *testing.T) {
 // refused like those of the first, a rename of one leaves the other in force,
 // and only when every one is gone is the version gone.
 func TestFreezeHoldsTheVersionOfEveryProject(t *testing.T) {
+	t.Parallel()
 	d := freezeRepoWith(t, func(state string, q func(string) string) string {
 		return strings.Replace(freezeConfig(state, q), "project_keys: [PROJ]", "project_keys: [PROJ, OTHER]", 1)
 	})
@@ -113,6 +115,7 @@ func TestFreezeHoldsTheVersionOfEveryProject(t *testing.T) {
 // TestFreezeRefusesWhenItsVersionIsGone: a version deleted from Jira under the
 // freeze is an error naming it, not a refusal of every item as "not in".
 func TestFreezeRefusesWhenItsVersionIsGone(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -140,6 +143,7 @@ func TestFreezeRefusesWhenItsVersionIsGone(t *testing.T) {
 // cannot say which version it holds. The deploy says so and how to freeze again;
 // thaw still ends it.
 func TestFreezeTagWithoutVersionIDNamesTheWayOut(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	d.freeze()

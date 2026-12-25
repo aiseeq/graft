@@ -13,6 +13,7 @@ import (
 )
 
 func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "unit-started")
 	parentMarker := filepath.Join(t.TempDir(), "check-started")
 	continuedMarker := filepath.Join(t.TempDir(), "continued")
@@ -180,6 +181,7 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 }
 
 func TestExecClassHistoryIsMachineWideAndLightFormOverrides(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.mod":      "module projectA\n\ngo 1.23\n",
@@ -212,6 +214,7 @@ func TestExecClassHistoryIsMachineWideAndLightFormOverrides(t *testing.T) {
 }
 
 func TestExecRefusalsDoNotCreateLightHistory(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.mod":      "module projectA\n\ngo 1.23\n",
@@ -247,6 +250,7 @@ func TestExecRefusalsDoNotCreateLightHistory(t *testing.T) {
 }
 
 func TestHeavyRefusalExitCode(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "exec-started")
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
@@ -335,6 +339,7 @@ func TestHeavyRefusalExitCode(t *testing.T) {
 }
 
 func TestSlice2RefusalMarkerPathsAndExecStatus(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
 			"  nestedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
@@ -399,6 +404,7 @@ func TestSlice2RefusalMarkerPathsAndExecStatus(t *testing.T) {
 }
 
 func TestExecRefusalIsBypassedOnHeavyRemoteHost(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.mod":      "module projectA\n\ngo 1.23\n",
@@ -423,6 +429,7 @@ func TestExecRefusalIsBypassedOnHeavyRemoteHost(t *testing.T) {
 // by the history of its own runs lets a light command through and runs without
 // the queue.
 func TestSlice2DependencyAdmission(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
 			"  nestedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
@@ -457,6 +464,7 @@ func TestSlice2DependencyAdmission(t *testing.T) {
 // --heavy refuses, and "runs without the queue" exactly when a marked task
 // runs without it, with slow runs on the remote_heavy host in the history.
 func TestSlice2StatsLinesMatchAdmission(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
 			"  slowhost:\n    run: [{sh: 'true'}]\n" +

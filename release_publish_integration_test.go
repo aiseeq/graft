@@ -47,6 +47,7 @@ func (f *fixture) requireNoRemoteTag() {
 // tags the committed version; a HEAD no remote has is refused like in
 // git-tag mode, and nothing goes out.
 func TestReleaseFileTagNeedsPublishedHead(t *testing.T) {
+	t.Parallel()
 	f := publishedRepo(t, "file", "true", map[string]string{"VERSION": "1.0.0\n"})
 	published := f.git("rev-parse", "HEAD")
 	f.write("main.go", "package main // local\n")
@@ -64,6 +65,7 @@ func TestReleaseFileTagNeedsPublishedHead(t *testing.T) {
 // TestReleaseFileTagRunsTheGate: a file-mode release without a step gates
 // the HEAD it tags; a red gate leaves it untagged.
 func TestReleaseFileTagRunsTheGate(t *testing.T) {
+	t.Parallel()
 	f := publishedRepo(t, "file", "exit 1", map[string]string{"VERSION": "1.0.0\n"})
 	out, code := f.graft("", "release")
 	if code == 0 || !strings.Contains(out, "gate failed") {
@@ -76,6 +78,7 @@ func TestReleaseFileTagRunsTheGate(t *testing.T) {
 }
 
 func TestReleaseRefusesUntrackedWhenGitStatusHidesIt(t *testing.T) {
+	t.Parallel()
 	f := publishedRepo(t, "git-tag", "true", nil)
 	f.git("config", "status.showUntrackedFiles", "no")
 	f.write("local-only.txt", "untracked\n")
@@ -87,6 +90,7 @@ func TestReleaseRefusesUntrackedWhenGitStatusHidesIt(t *testing.T) {
 }
 
 func TestReleaseMarkDetectsUntrackedCreatedByGateWhenGitStatusHidesIt(t *testing.T) {
+	t.Parallel()
 	f := publishedRepo(t, "git-tag", "touch gate-output.txt", nil)
 	f.git("config", "status.showUntrackedFiles", "no")
 	out, code := f.graft("", "release")
@@ -97,6 +101,7 @@ func TestReleaseMarkDetectsUntrackedCreatedByGateWhenGitStatusHidesIt(t *testing
 }
 
 func TestReleaseREADMEListsSupportedRaiseFiles(t *testing.T) {
+	t.Parallel()
 	readme, err := os.ReadFile("README.md")
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +121,7 @@ func TestReleaseREADMEListsSupportedRaiseFiles(t *testing.T) {
 // TestReleaseRefusesACommitTheGateMade: a commit made while the gate ran is
 // gated again, but no remote has it: release refuses it rather than push it.
 func TestReleaseRefusesACommitTheGateMade(t *testing.T) {
+	t.Parallel()
 	gate := "if [ ! -e .once ]; then touch .once; git add .once; git -c core.hooksPath=/dev/null commit -q -m B; fi"
 	f := publishedRepo(t, "git-tag", gate, nil)
 	published := f.git("rev-parse", "HEAD")
@@ -135,6 +141,7 @@ func TestReleaseRefusesACommitTheGateMade(t *testing.T) {
 // TestReleaseRejectsUnmarkedRaiseCommits: manually made dependency-shaped
 // commits lack graft's provenance ref and must take the gated commit path.
 func TestReleaseRejectsUnmarkedRaiseCommits(t *testing.T) {
+	t.Parallel()
 	const raised = "module example.com/projecta\n\ngo 1.21\n\nrequire example.com/own/lib v0.2.0\n"
 	t.Run("raise", func(t *testing.T) {
 		f := publishedRepo(t, "git-tag", "true", map[string]string{"go.mod": "module example.com/projecta\n\ngo 1.21\n"})
@@ -221,6 +228,7 @@ func TestReleaseRejectsUnmarkedRaiseCommits(t *testing.T) {
 }
 
 func TestReleaseRefusalTextMatchesCommitKind(t *testing.T) {
+	t.Parallel()
 	t.Run("ordinary unpublished commit", func(t *testing.T) {
 		f := publishedRepo(t, "git-tag", "true", nil)
 		f.write("local.txt", "local\n")
@@ -259,6 +267,7 @@ func TestReleaseRefusalTextMatchesCommitKind(t *testing.T) {
 // checked; a gate that changes a tracked file, one of the release commit's
 // or another, stops it before anything is committed or pushed.
 func TestReleaseFileRefusesGateChanges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, gate, path string }{
 		{"version file", "printf '\\n' >> VERSION", "VERSION"},
 		{"other file", "printf '// gate\\n' >> main.go", "main.go"},
@@ -315,6 +324,7 @@ func (f *fixture) requirePreparatoryGate(log, raise string) {
 // TestReleaseRefusesUnpublishedHeadBeforeTheGate: a HEAD no remote has is
 // refused before the gate and before a raise, whatever the release makes of it.
 func TestReleaseRefusesUnpublishedHeadBeforeTheGate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mode string
 		args       []string

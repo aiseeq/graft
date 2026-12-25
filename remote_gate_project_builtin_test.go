@@ -22,6 +22,7 @@ func projectBuiltinRepo(t *testing.T) (*fixture, string) {
 }
 
 func TestProjectRemoteGateBuiltinPlacement(t *testing.T) {
+	t.Parallel()
 	f, state := projectBuiltinRepo(t)
 	script := filepath.Join(state, "project.sh")
 	writeFile(t, script, "echo \"$*\" >> "+yamlQuote(filepath.Join(state, "project-calls"))+"\nexec \"$@\"\n")
@@ -49,6 +50,7 @@ func TestProjectRemoteGateBuiltinPlacement(t *testing.T) {
 }
 
 func TestProjectRemoteGateBuiltinVetFailure(t *testing.T) {
+	t.Parallel()
 	f, state := projectBuiltinRepo(t)
 	script := filepath.Join(state, "project.sh")
 	writeFile(t, script, "shift\nexec \"$@\"\n")
@@ -77,6 +79,7 @@ func TestProjectRemoteGateBuiltinVetFailure(t *testing.T) {
 }
 
 func TestProjectRemoteGateBuiltinFallback(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"broken", "unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			f, state := projectBuiltinRepo(t)
@@ -121,6 +124,7 @@ func TestProjectRemoteGateBuiltinFallback(t *testing.T) {
 }
 
 func TestProjectRemoteGateBuiltinLocal(t *testing.T) {
+	t.Parallel()
 	f, state := projectBuiltinRepo(t)
 	f.env = append(f.env, "GRAFT_HEAVY=local")
 	out := f.mustGraft("gate")
@@ -145,6 +149,7 @@ func TestProjectRemoteGateBuiltinLocal(t *testing.T) {
 }
 
 func TestProjectRemoteGateBuiltinExecLocal(t *testing.T) {
+	t.Parallel()
 	f, state := projectBuiltinRepo(t)
 	out := f.mustGraft("exec", "--heavy", "--local", "--", graftBin, "gate")
 	found := map[string]bool{}
@@ -161,6 +166,7 @@ func TestProjectRemoteGateBuiltinExecLocal(t *testing.T) {
 }
 
 func TestProjectRemoteGateBuiltinFixDiff(t *testing.T) {
+	t.Parallel()
 	f, state := projectBuiltinRepo(t)
 	f.write("go.mod", fixGoMod)
 	f.write("a.go", fixDue)
@@ -177,6 +183,7 @@ func TestProjectRemoteGateBuiltinFixDiff(t *testing.T) {
 }
 
 func TestProjectRemoteGateBuiltinModules(t *testing.T) {
+	t.Parallel()
 	f, state := projectBuiltinRepo(t)
 	script := filepath.Join(state, "project.sh")
 	writeFile(t, script, "shift\nline=$(printf '%s ' \"$PWD\" $*)\nprintf '%s\\n' \"$line\" >> "+yamlQuote(filepath.Join(state, "module-calls"))+"\nexec \"$@\"\n")

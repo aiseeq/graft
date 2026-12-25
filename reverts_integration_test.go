@@ -12,6 +12,7 @@ import (
 // unless its message names that commit or the file; a revert git makes names
 // the commit and passes, and so does another change to the same file.
 func TestCommitRefusesSilentRevert(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nchecks: {reverts: {exceptions: [{path: 'gen/*', reason: generated}]}}\n",
 		"VERSION":     "1.0.0\n",
@@ -75,6 +76,7 @@ func TestCommitRefusesSilentRevert(t *testing.T) {
 // parent, so undoing part of the commit being amended is no take-back, and
 // taking back the commit before it still is.
 func TestAmendRevertsAgainstParent(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"a.txt":       "1\n2\n3\n",
@@ -104,6 +106,7 @@ func TestAmendRevertsAgainstParent(t *testing.T) {
 // committed file says, keeps the file on disk: no take-back. Deleting a file
 // still is one.
 func TestCommitTakingAFileOutOfTheIndexIsNoRevert(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -135,6 +138,7 @@ func TestCommitTakingAFileOutOfTheIndexIsNoRevert(t *testing.T) {
 // error of the check; one that an ignored symbolic link replaced keeps its
 // files on disk, no take-back.
 func TestCommitReplacingAFolderIsNoErrorOfTheTakeBackCheck(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -175,6 +179,7 @@ func TestCommitReplacingAFolderIsNoErrorOfTheTakeBackCheck(t *testing.T) {
 // a file that an ignored folder replaced, are take-backs: the files are gone
 // from the commit.
 func TestCommitReplacingRecentFilesSilentlyIsATakeBack(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",

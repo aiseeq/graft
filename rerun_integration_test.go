@@ -12,6 +12,7 @@ import (
 // An alias records its failures under its own name and reruns them by the
 // template of the task it stands for.
 func TestRerunCLI(t *testing.T) {
+	t.Parallel()
 	for name, tasks := range map[string]string{
 		"task": `
   e2e:
@@ -79,6 +80,7 @@ printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResul
 }
 
 func TestRerunNestedGraft(t *testing.T) {
+	t.Parallel()
 	f, path := statsRepo(t, `verify: {full: [unit, e2e]}
 tasks:
   unit:
@@ -146,6 +148,7 @@ echo '{"Action":"pass","Package":"projectA"}'
 // The shell hides the nested command's output. The parent sees a complete
 // report for X, so only the nested task's marker can invalidate the pass.
 func TestRerunShellStepReports(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, extra string
 		exact       bool

@@ -58,6 +58,7 @@ func (f *fixture) lines(name string) []string {
 func (f *fixture) path(name string) string { return filepath.Join(f.work, name) }
 
 func TestTaskDepsRunOnceInOrder(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -87,6 +88,7 @@ func TestTaskDepsRunOnceInOrder(t *testing.T) {
 }
 
 func TestChangeDirectoryFlagRunsTaskInSelectedDirectory(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tasks:
   working-directory:
     run: [`+helperStep("pwd", "task-pwd.txt")+`]
@@ -100,6 +102,7 @@ func TestChangeDirectoryFlagRunsTaskInSelectedDirectory(t *testing.T) {
 }
 
 func TestTaskArguments(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -138,6 +141,7 @@ func TestTaskArguments(t *testing.T) {
 }
 
 func TestTaskShellStepQuotesArguments(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tasks:
   sh:
     run:
@@ -150,6 +154,7 @@ func TestTaskShellStepQuotesArguments(t *testing.T) {
 }
 
 func TestTaskEnvironment(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", map[string]string{".env": "A=1\nB=2\n"})
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -158,7 +163,7 @@ func TestTaskEnvironment(t *testing.T) {
     env: {C: '${B}-x'}
     run: [`+helperStep("env", out, "A", "B", "C", "GRAFT_COMMIT", "FROM_SHELL")+`]
 `)
-	f.env = []string{"GRAFT_COMMIT=1", "FROM_SHELL=yes"}
+	setFixtureEnv(f, "GRAFT_COMMIT=1", "FROM_SHELL=yes")
 	f.mustGraft("env")
 	want := "A=1,B unset,C=2-x,GRAFT_COMMIT unset,FROM_SHELL=yes"
 	if got := strings.Join(f.lines("out.txt"), ","); got != want {
@@ -167,6 +172,7 @@ func TestTaskEnvironment(t *testing.T) {
 }
 
 func TestTestReportEnvironmentInTaskEnv(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -182,6 +188,7 @@ func TestTestReportEnvironmentInTaskEnv(t *testing.T) {
 }
 
 func TestPreflightFindsMissingTaskEnvBeforeDeps(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	marker := f.path("dep-ran")
 	out := f.path("out.txt")
@@ -212,6 +219,7 @@ func TestPreflightFindsMissingTaskEnvBeforeDeps(t *testing.T) {
 }
 
 func TestTaskKeepGoing(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -238,6 +246,7 @@ func TestTaskKeepGoing(t *testing.T) {
 }
 
 func TestGateRunsTaskSteps(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`gate:
@@ -253,6 +262,7 @@ tasks:
 }
 
 func TestTaskLocks(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	log := f.path("log.txt")
 	release := filepath.Join(f.base, "release")
@@ -475,6 +485,7 @@ func TestServiceRestartBuildsBeforeStop(t *testing.T) {
 // The restart whose own build makes the task heavy by its history goes on, and
 // the next one, refused for that, leaves the service up.
 func TestServiceRestartRefusedByHistoryKeepsService(t *testing.T) {
+	t.Parallel()
 	f, port := serviceRepo(t, "serve")
 	cfg, state := t.TempDir(), t.TempDir()
 	writeUserConfig(t, cfg, "limits: {light: 1ms}\n")
@@ -496,6 +507,7 @@ func TestServiceRestartRefusedByHistoryKeepsService(t *testing.T) {
 }
 
 func TestServiceStartFailures(t *testing.T) {
+	t.Parallel()
 	reservation, err := testutil.ReserveRefusedTCPAddr()
 	if err != nil {
 		t.Fatal(err)
@@ -541,6 +553,7 @@ func TestServiceStopAllContinuesAfterError(t *testing.T) {
 }
 
 func TestTools(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tools:
   linter:
     go_install: example.com/linter/cmd/linter@v1.2.0
@@ -564,7 +577,7 @@ func TestTools(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fakeBin, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + fakeBin + string(os.PathListSeparator) + binDir + string(os.PathListSeparator) + os.Getenv("PATH")}
+	setFixtureEnv(f, "PATH="+fakeBin+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, code = f.graft("", "tools", "install")
 	if code != 1 || !strings.Contains(out, "installed into "+gobin+", but PATH finds "+helperBin+" first") {
 		t.Errorf("tools install: exit %d\n%s", code, out)
@@ -579,7 +592,7 @@ func TestTools(t *testing.T) {
 	userBin, cfgHome := t.TempDir(), t.TempDir()
 	writeUserConfig(t, cfgHome, "tools:\n  bin_dir: "+userBin+"\n")
 	list := string(os.PathListSeparator)
-	f.env = []string{"XDG_CONFIG_HOME=" + cfgHome, "PATH=" + fakeBin + list + userBin + list + binDir + list + os.Getenv("PATH")}
+	setFixtureEnv(f, "XDG_CONFIG_HOME="+cfgHome, "PATH="+fakeBin+list+userBin+list+binDir+list+os.Getenv("PATH"))
 	out, _ = f.graft("", "tools", "install")
 	if !strings.Contains(out, "installing into "+userBin+" puts it on PATH ahead of "+helperBin) {
 		t.Errorf("no shadowing warning:\n%s", out)
@@ -614,6 +627,7 @@ func (f *fixture) buildGoTool(out string, tags ...string) {
 // A go_install tool without check and expect is verified by the Go build
 // info of the program PATH finds.
 func TestToolsBuildInfo(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 
 	f := tasksRepo(t, `tools:
@@ -641,7 +655,7 @@ func TestToolsBuildInfo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "script"), []byte("#!/bin/sh\necho dev\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	setFixtureEnv(f, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, code := f.graft("", "tools")
 	for _, want := range []string{
 		"tool: ok (" + filepath.Join(bin, "tool") + ")",
@@ -671,7 +685,7 @@ func TestToolsBuildInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := string(os.PathListSeparator)
-	g.env = []string{"PATH=" + fakeBin + list + gobin + list + os.Getenv("PATH")}
+	setFixtureEnv(g, "PATH="+fakeBin+list+gobin+list+os.Getenv("PATH"))
 	if out, code := g.graft("", "tools"); code != 1 || !strings.Contains(out, "tool: tool is not on PATH") {
 		t.Errorf("before install: exit %d\n%s", code, out)
 	}
@@ -686,6 +700,7 @@ func TestToolsBuildInfo(t *testing.T) {
 // A tool go install cannot provide (a system package) is checked the same
 // way; graft prints how to install it and never runs that command.
 func TestToolsManual(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tools:
   shellcheck:
     manual: sudo dnf install ShellCheck
@@ -703,7 +718,7 @@ func TestToolsManual(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fakeBin, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	setFixtureEnv(f, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cache := filepath.Join(f.base, "cache")
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
 	out, code = f.graft("", "tools", "install")
@@ -717,6 +732,7 @@ func TestToolsManual(t *testing.T) {
 }
 
 func TestTestDBRefusesForeignDSN(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	f.write(".graft.yaml", f.read(".graft.yaml")+`test_db:
   image: postgres:18-alpine
@@ -730,7 +746,7 @@ tasks:
     test_db: true
     run: [`+helperStep("ok")+`]
 `)
-	f.env = []string{"TEST_DB_DSN=postgres://app:app@127.0.0.1:5432/app_prod"}
+	setFixtureEnv(f, "TEST_DB_DSN=postgres://app:app@127.0.0.1:5432/app_prod")
 	out, code := f.graft("", "test")
 	if code != 1 || !strings.Contains(out, `TEST_DB_DSN points at database "app_prod", not the test database "app_test"`) {
 		t.Errorf("exit %d\n%s", code, out)
@@ -786,6 +802,7 @@ func deadTestDBContainers(names []string, alive func(int) (bool, error)) ([]stri
 }
 
 func TestDeadTestDBContainers(t *testing.T) {
+	t.Parallel()
 	alive := func(pid int) (bool, error) { return pid == 100, nil }
 	names := []string{"graft-it-testdb-100", "graft-it-testdb-200", "graft-it-testdb-sets-200", "graft-it-testdb-fresh-100", "graft-it-testdb-tmpfs-300", "graft-test-pg", "graft-it-testdb-sets-x"}
 	got, err := deadTestDBContainers(names, alive)
@@ -804,6 +821,7 @@ func TestDeadTestDBContainers(t *testing.T) {
 
 // A container of a dead run goes, one of a live run stays.
 func TestTestDBContainerSweep(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -832,6 +850,7 @@ func TestTestDBContainerSweep(t *testing.T) {
 
 // TestTestDB needs docker and the postgres image; graft test enables it.
 func TestTestDB(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -897,6 +916,7 @@ tasks:
 // share the container never see each other's migrations; a source unused for
 // a week is dropped with the databases made from it.
 func TestTestDBPerMigrationSet(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -964,6 +984,7 @@ func TestTestDBPerMigrationSet(t *testing.T) {
 // TestTestDBMigrateOnFreshClone: without a .env file, ${dsn_var} in migrate
 // still resolves to the DSN of the database just brought up.
 func TestTestDBMigrateOnFreshClone(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -994,6 +1015,7 @@ func TestTestDBMigrateOnFreshClone(t *testing.T) {
 // TestTestDBTmpfs: with tmpfs the data lives in RAM only, and a restarted
 // container (an empty cluster again) is migrated by the next testdb up.
 func TestTestDBTmpfs(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -1054,6 +1076,7 @@ func TestTestDBTmpfs(t *testing.T) {
 // step names itself, so graft test -- ./cmd/x tests ./cmd/x alone; flags
 // after -- keep the step's packages, and so do the values of flags.
 func TestGoTestPackagesFromArgs(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tasks:
   test:
     tests: go
@@ -1064,7 +1087,7 @@ func TestGoTestPackagesFromArgs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fakeBin, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	setFixtureEnv(f, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cache := shortCache(t)
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
 	out := f.mustGraft("test", "--", "-run", "./x", "./cmd/worker/")
@@ -1111,6 +1134,7 @@ func TestGoTestPackagesFromArgs(t *testing.T) {
 // With the real go: a test -skip takes emits no run event, so asking for it by
 // name is no more green than a mistyped name, and the tests left still pass.
 func TestGoTestRunCheckWithSkipInStep(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("runs go test")
 	}
@@ -1118,7 +1142,7 @@ func TestGoTestRunCheckWithSkipInStep(t *testing.T) {
 		"go.mod":    "module projecta\n\ngo 1.22\n",
 		"a_test.go": "package projecta\n\nimport \"testing\"\n\nfunc TestLocalData(t *testing.T) {}\nfunc TestReal(t *testing.T) {}\n",
 	})
-	f.env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GOFLAGS=", "GOCACHE=" + t.TempDir(), "XDG_CACHE_HOME=" + shortCache(t)}
+	setFixtureEnv(f, "PATH="+os.Getenv("PATH"), "HOME="+os.Getenv("HOME"), "GOFLAGS=", "GOCACHE="+t.TempDir(), "XDG_CACHE_HOME="+shortCache(t))
 	for name, words := range map[string][]string{
 		"mistyped":      {"-run", "TestNoSuch"},
 		"taken by skip": {"-run", "TestLocalData"},
@@ -1133,6 +1157,7 @@ func TestGoTestRunCheckWithSkipInStep(t *testing.T) {
 }
 
 func TestGoTestRunCheckOnlyUsesDirectArgv(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "tasks:\n  test:\n    tests: go\n    run:\n      - sh: \"go test -json -run '^TestGone$' ./...\"\n      - sh: go test -json -run TestGone ./...\n      - [sh, script.sh, -run, TestGone, --, go, test, -json, ./...]\n", map[string]string{"script.sh": strings.Join([]string{
 		`echo '{"Action":"run","Package":"projectA/pkg","Test":"TestReal"}'`,
 		`echo '{"Action":"pass","Package":"projectA/pkg","Test":"TestReal"}'`,
@@ -1149,13 +1174,14 @@ func TestGoTestRunCheckOnlyUsesDirectArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := shortCache(t)
-	f.env = []string{"PATH=" + fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"), "XDG_CACHE_HOME=" + cache, "LOCALAPPDATA=" + cache}
+	setFixtureEnv(f, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"), "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
 	if out, code := f.graft("", "test"); code != 0 || strings.Contains(out, "-run names") {
 		t.Fatalf("shell or wrapper step was checked (exit %d):\n%s", code, out)
 	}
 }
 
 func TestGoTestRunCheckNeedsEventsAndSuccessfulProcess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, extra string
 		wantWarning bool
@@ -1179,7 +1205,7 @@ func TestGoTestRunCheckNeedsEventsAndSuccessfulProcess(t *testing.T) {
 				t.Fatal(err)
 			}
 			cache := shortCache(t)
-			f.env = []string{"PATH=" + fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"), "XDG_CACHE_HOME=" + cache, "LOCALAPPDATA=" + cache}
+			setFixtureEnv(f, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"), "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
 			out, code := f.graft("", "test", "--", "-run", "TestGone", tc.extra)
 			if tc.name == "no events" && code != 0 || tc.name == "process failed" && code == 0 {
 				t.Fatalf("unexpected exit %d:\n%s", code, out)
@@ -1196,6 +1222,7 @@ func TestGoTestRunCheckNeedsEventsAndSuccessfulProcess(t *testing.T) {
 // cache; go vet and go fix do not, and neither does a command whose words or
 // GOFLAGS name -trimpath, =false too.
 func TestGoBuildsTrimPaths(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tasks:
   build:
     run: ['go build -o bin/ ./...', 'go vet ./...', 'go fix -diff ./...', 'go test -trimpath=false ./...']
@@ -1212,7 +1239,7 @@ func TestGoBuildsTrimPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fakeBin, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"), "GOROOT="}
+	setFixtureEnv(f, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"), "GOROOT=")
 	f.mustGraft("build")
 	f.mustGraft("off")
 	f.mustGraft("exec", "--", "go", "run", "./cmd/x", "-trimpath")
@@ -1228,6 +1255,7 @@ func TestGoBuildsTrimPaths(t *testing.T) {
 // of its own would drop; ${GOFLAGS} in the value, which sees the environment
 // only, does not lose the go env file's.
 func TestTaskGoFlagsKeepTheUsers(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tasks:
   tags:
     env: {GOFLAGS: -tags=special}
@@ -1238,10 +1266,10 @@ func TestTaskGoFlagsKeepTheUsers(t *testing.T) {
 `, nil)
 	goenv := filepath.Join(t.TempDir(), "go.env")
 	writeFile(t, goenv, "GOFLAGS=-p=2\n")
-	f.env = []string{"GOENV=" + goenv, "GOFLAGS=-p=3 -mod=mod"}
+	setFixtureEnv(f, "GOENV="+goenv, "GOFLAGS=-p=3 -mod=mod")
 	f.mustGraft("tags")
 	f.mustGraft("own")
-	f.env = []string{"GOENV=" + goenv, "GOFLAGS="}
+	setFixtureEnv(f, "GOENV="+goenv, "GOFLAGS=")
 	f.mustGraft("tags")
 	f.mustGraft("own")
 	want := []string{"tags -p=3 -mod=mod -tags=special", "own -p=3 -mod=mod -tags=own -p=3 -mod=mod", "tags -p=2 -tags=special", "own -p=2 -tags=own"}

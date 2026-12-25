@@ -33,6 +33,7 @@ func checkSparseIndex(t *testing.T, f *fixture) {
 }
 
 func TestCommitKeepsSparseIndexFlagsAcrossCommits(t *testing.T) {
+	t.Parallel()
 	f := sparseCommitRepo(t, "  - [sh, -c, 'true']\n")
 	if got := f.git("ls-files", "-t", "other/o.txt"); got != "S other/o.txt" {
 		t.Fatalf("test setup did not mark other/o.txt skipped: %q", got)
@@ -51,6 +52,7 @@ func TestCommitKeepsSparseIndexFlagsAcrossCommits(t *testing.T) {
 }
 
 func TestRestageOverMovedHeadKeepsSparseIndexFlags(t *testing.T) {
+	t.Parallel()
 	f := sparseCommitRepo(t, "")
 	branch := f.git("symbolic-ref", "--short", "HEAD")
 	f.git("switch", "-q", "-c", "side")
@@ -69,6 +71,7 @@ func TestRestageOverMovedHeadKeepsSparseIndexFlags(t *testing.T) {
 }
 
 func TestRestageOverMovedHeadKeepsManualSkipWorktreeChangeOut(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"keep.txt":    "base\n", "other/p.txt": "committed\n",
@@ -97,6 +100,7 @@ func TestRestageOverMovedHeadKeepsManualSkipWorktreeChangeOut(t *testing.T) {
 }
 
 func TestCommitKeepsIgnoredFileOutsideSparseCone(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":     "schema: 1\nversion: {mode: none}\n",
 		".gitignore":      "other/*.log\n",
@@ -115,6 +119,7 @@ func TestCommitKeepsIgnoredFileOutsideSparseCone(t *testing.T) {
 }
 
 func TestCommitKeepsManualSkipWorktreeAcrossCommits(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":     "schema: 1\nversion: {mode: none}\n",
 		"keep/inside.txt": "base\n",

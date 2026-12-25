@@ -11,6 +11,7 @@ import (
 // key matched, so what it installs lands in the new worktree, not in the
 // main worktree's directories.
 func TestWorktreeLinkSharedSetupNeverWritesIntoMain(t *testing.T) {
+	t.Parallel()
 	f, cache := linkRepo(t)
 	f.git("checkout", "-q", "-b", "w/one")
 	writeFile(t, filepath.Join(f.work, ".graft.yaml"), "schema: 1\nversion: {mode: none}\nworktree:\n  link:\n"+

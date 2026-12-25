@@ -94,6 +94,7 @@ func addLinkedTree(f *fixture, repo string) string {
 // take for the main worktree the checkout, or, when git knows none, the folder
 // it lists first.
 func TestMainWorktreeOutsideItsGitDirectory(t *testing.T) {
+	t.Parallel()
 	for _, layout := range mainWorktreeLayouts() {
 		t.Run(layout.name, func(t *testing.T) {
 			f := newRepo(t, nil)

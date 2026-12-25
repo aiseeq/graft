@@ -15,6 +15,7 @@ import (
 // name none, are gathered into a batch: the merge and the install find both
 // tickets by the hashes graft noted, as a rebase rewrites them too.
 func TestTicketRecordOfABatchMergedAndInstalled(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"merge", "rebase"} {
 		t.Run(mode, func(t *testing.T) {
 			dest := t.TempDir()

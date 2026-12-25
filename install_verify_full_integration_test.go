@@ -89,6 +89,7 @@ func (p *installVerify) wantRan(want string) {
 }
 
 func TestInstallVerifyFullRequiresRunOnTree(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	if out := p.refused("install"); strings.Contains(out, "uncommitted changes, which") {
 		t.Errorf("a clean tree is said to have changes:\n%s", out)
@@ -108,6 +109,7 @@ func TestInstallVerifyFullRequiresRunOnTree(t *testing.T) {
 // The version a release commits is masked, and what Git ignores is read in
 // the main tree: the clean clone has neither the file nor its record.
 func TestInstallVerifyFullCountsRunBeforeRelease(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "    cache: {files: [input], commands: [[./tool.input], [cat, input]]}\n", "")
 	p.write("input", "one\n")
 	p.write("tool.input", "#!/bin/sh\necho tool\n")
@@ -135,6 +137,7 @@ func TestInstallVerifyFullCountsRunBeforeRelease(t *testing.T) {
 // Only the check reads the ignored files of the main tree: a test in the deps
 // runs in the clone, without them, so its pass from the main tree is another.
 func TestInstallVerifyFullLeavesTheDepsInTheClone(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	probe := `  probe:
     tests: jest
@@ -156,6 +159,7 @@ func TestInstallVerifyFullLeavesTheDepsInTheClone(t *testing.T) {
 }
 
 func TestInstallVerifyFullRefusesUnreadableRecords(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	cache := t.TempDir()
 	p.env = append(p.env, "XDG_CACHE_HOME="+cache)
@@ -173,6 +177,7 @@ func TestInstallVerifyFullRefusesUnreadableRecords(t *testing.T) {
 }
 
 func TestInstallVerifyFullRefusesNewerRedRun(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	p.mustGraft("unit")
 	if err := os.WriteFile(p.red, nil, 0o600); err != nil {
@@ -188,6 +193,7 @@ func TestInstallVerifyFullRefusesNewerRedRun(t *testing.T) {
 // HEAD is what gets installed: a run on other content does not count, and a
 // run on HEAD counts whatever the tree has now.
 func TestInstallVerifyFullGoesByHeadNotByTheTree(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	p.write("run.sh", "#!/bin/sh\necho two\n")
 	p.mustGraft("unit")
@@ -207,6 +213,7 @@ func TestInstallVerifyFullGoesByHeadNotByTheTree(t *testing.T) {
 
 // A linked worktree installs from the tree itself, not from a clone.
 func TestInstallVerifyFullFromLinkedWorktree(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	linked := filepath.Join(p.base, "linked")
 	p.git("worktree", "add", "-q", "-b", "side", linked)
@@ -221,6 +228,7 @@ func TestInstallVerifyFullFromLinkedWorktree(t *testing.T) {
 // A task below another install task, or a step of the gate, requires the run
 // as well.
 func TestInstallVerifyFullHoldsForNestedInstall(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", `  outer:
     deps: [install]
     run: [{install: run.sh, to: DEST}]
@@ -250,6 +258,7 @@ func TestInstallVerifyFullHoldsForNestedInstall(t *testing.T) {
 
 // A raise would put a tree in place that no full run has seen.
 func TestInstallVerifyFullKeepsModules(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "Old")
 	f.prepareModuleInstall()
@@ -291,6 +300,7 @@ const ignoredSourceRefusal = "\n  unit: a run with ignored.go, a source Git igno
 // A green run may owe its result to a source Git ignores, at its start or its
 // end, which the commit lacks: what became of the file since changes nothing.
 func TestInstallVerifyFullRefusesRunWithIgnoredSource(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		unit    string
 		before  bool // the file is there before the run
@@ -330,6 +340,7 @@ func TestInstallVerifyFullRefusesRunWithIgnoredSource(t *testing.T) {
 // that has it. The run without it then counts, whatever appears later: the
 // clone has none of it.
 func TestInstallVerifyFullWarnsOfIgnoredSourceBeforeTheRun(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	p.hide("ignored.go")
 	if out := p.refused("install"); !strings.Contains(out, ignoredSourceRefusal) {
@@ -367,6 +378,7 @@ func TestInstallVerifyFullWarnsOfIgnoredSourceBeforeTheRun(t *testing.T) {
 
 // An install from the tree itself builds what is there now.
 func TestInstallVerifyFullRefusesIgnoredSourceInTheTreeItInstalls(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	p.hide()
 	linked := filepath.Join(p.base, "linked")
@@ -388,6 +400,7 @@ func TestInstallVerifyFullRefusesIgnoredSourceInTheTreeItInstalls(t *testing.T) 
 // What the task or its dep names in cache.files is read in the main tree on
 // purpose and is part of the key of the run.
 func TestInstallVerifyFullTakesDeclaredIgnoredSource(t *testing.T) {
+	t.Parallel()
 	for name, linked := range map[string]bool{"clone": false, "tree": true} {
 		t.Run(name, func(t *testing.T) {
 			p := newInstallVerify(t, "    cache: {files: [./gen/own.go]}\n    deps: [dep]\n", "  dep:\n    cache: {files: [dep.go]}\n    run: [[true]]\n")
@@ -422,6 +435,7 @@ func TestInstallVerifyFullTakesDeclaredIgnoredSource(t *testing.T) {
 // Only an install asks for a tree without such files, and only a project with
 // an install task looks for them.
 func TestIgnoredSourceLeavesOtherVerificationAlone(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	cache := t.TempDir()
 	p.env = append(p.env, "XDG_CACHE_HOME="+cache)
@@ -469,6 +483,7 @@ func (p *installVerify) probeTask(command string) string {
 // run's: tests that need a source Git ignores fail in the clone, without
 // verify: full as well.
 func TestInstallRunsTestsPassedWithIgnoredSource(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "  plain:\n    cache: tree\n    run: [[true]]\n")
 	p.write(".graft.yaml", strings.NewReplacer("    verify: full\n", "", "deps: [build]", "deps: [probe]").Replace(p.read(".graft.yaml"))+p.probeTask("test -e ignored.go"))
 	p.mustPlainCommit("test: a tested dep")
@@ -494,6 +509,7 @@ func TestInstallRunsTestsPassedWithIgnoredSource(t *testing.T) {
 // The source may come after the pass, into the tree that is installed itself.
 // A nested repository is no source of this one.
 func TestCachedPassDoesNotStandForTreeWithIgnoredSource(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	p.write(".graft.yaml", p.read(".graft.yaml")+p.probeTask("true"))
 	p.write(".gitignore", "nested/\n*.go\n")
@@ -520,6 +536,7 @@ func TestCachedPassDoesNotStandForTreeWithIgnoredSource(t *testing.T) {
 // The cache.files of a dep are no part of the key of a task outside
 // verify.full, so its pass does not answer for them.
 func TestCacheFilesOfADepDoNotExcuseAnIgnoredSource(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "  gen:\n    cache: {files: [ignored.go]}\n    run: [[true]]\n")
 	p.write(".graft.yaml", strings.NewReplacer("    verify: full\n", "", "deps: [build]", "deps: [probe]").Replace(p.read(".graft.yaml"))+
 		strings.Replace(p.probeTask("test -e ignored.go"), "    run:", "    deps: [gen]\n    run:", 1))
@@ -537,6 +554,7 @@ func TestCacheFilesOfADepDoNotExcuseAnIgnoredSource(t *testing.T) {
 // A run of the heavy dep would leave no pass while the source is there, so the
 // refusal does not send for one.
 func TestRefusalOfAHeavyDepWithIgnoredSourceNamesTheWayThatWorks(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "  slow:\n    heavy: true\n    cache: tree\n    run: [[true]]\n  light:\n    deps: [slow]\n    run: [[true]]\n")
 	out, code := p.graft("", "light")
 	if code != 75 || !strings.Contains(out, "Run it explicitly") {
@@ -551,6 +569,7 @@ func TestRefusalOfAHeavyDepWithIgnoredSourceNamesTheWayThatWorks(t *testing.T) {
 
 // A pass from before the install step was kept without the search.
 func TestPassFromBeforeTheInstallStepIsNotTaken(t *testing.T) {
+	t.Parallel()
 	p := newInstallVerify(t, "", "")
 	installing := p.read(".graft.yaml")
 	probe := strings.Replace(p.probeTask("true"), "cache: tree", "cache: {paths: [run.sh]}", 1)

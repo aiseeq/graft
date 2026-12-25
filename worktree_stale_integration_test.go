@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ func makeOld(t *testing.T, path string) {
 
 func staleCommit(t *testing.T, f *fixture, dir, message string) {
 	t.Helper()
+	before := slices.Clone(f.env)
 	f.env = append(f.env, "GIT_COMMITTER_DATE=2020-01-01T00:00:00Z", "GIT_AUTHOR_DATE=2020-01-01T00:00:00Z")
 	if out, code := f.exec(dir, "", "git", "add", "-A"); code != 0 {
 		t.Fatalf("stage stale commit: exit %d\n%s", code, out)
@@ -38,10 +40,11 @@ func staleCommit(t *testing.T, f *fixture, dir, message string) {
 	if out, code := f.exec(dir, "", "git", "commit", "-q", "-m", message); code != 0 {
 		t.Fatalf("create stale commit: exit %d\n%s", code, out)
 	}
-	f.env = nil
+	f.env = before
 }
 
 func TestWorktreeStaleIncludesMainAndLinkedTrees(t *testing.T) {
+	t.Parallel()
 	f := newStaleRepo(t)
 	linked := filepath.Join(f.base, "linked")
 	f.git("worktree", "add", "-q", "-b", "linked", linked, "main")
@@ -69,9 +72,12 @@ func TestWorktreeStaleIncludesMainAndLinkedTrees(t *testing.T) {
 }
 
 func TestWorktreeStaleScansCacheAndExtraCatalog(t *testing.T) {
+	t.Parallel()
 	project := newStaleRepo(t)
 	foreign := newStaleRepo(t)
-	cache := filepath.Join(currentTestTempDir(), "cache", "worktrees", filepath.Base(foreign.work), "cached")
+	home := t.TempDir()
+	setFixtureEnv(project, "XDG_CACHE_HOME="+home)
+	cache := filepath.Join(home, "worktrees", filepath.Base(foreign.work), "cached")
 	if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +102,7 @@ func TestWorktreeStaleScansCacheAndExtraCatalog(t *testing.T) {
 }
 
 func TestWorktreeStaleDoesNotFetchOrPrune(t *testing.T) {
+	t.Parallel()
 	f := newStaleRepo(t)
 	ref := strings.TrimSpace(f.git("rev-parse", "HEAD"))
 	f.git("remote", "add", "origin", filepath.Join(f.base, "missing-remote"))
@@ -111,6 +118,7 @@ func TestWorktreeStaleDoesNotFetchOrPrune(t *testing.T) {
 }
 
 func TestWorktreeStaleChecksFilesInsideSubmodule(t *testing.T) {
+	t.Parallel()
 	f := newStaleRepo(t)
 	source := filepath.Join(f.base, "submodule-source")
 	if err := os.MkdirAll(source, 0o755); err != nil {
@@ -142,6 +150,7 @@ func TestWorktreeStaleChecksFilesInsideSubmodule(t *testing.T) {
 }
 
 func TestWorktreeStaleReportsPrunableBranch(t *testing.T) {
+	t.Parallel()
 	f := newStaleRepo(t)
 	path := filepath.Join(f.base, "gone-worktree")
 	f.git("worktree", "add", "-q", "-b", "stale-topic", path, "main")
@@ -160,6 +169,7 @@ func TestWorktreeStaleReportsPrunableBranch(t *testing.T) {
 }
 
 func TestWorktreeStaleSkipsUnmergedWithoutLocalTrunk(t *testing.T) {
+	t.Parallel()
 	f := newStaleRepo(t)
 	f.git("branch", "master")
 	f.git("checkout", "-q", "-b", "feature")
@@ -178,6 +188,7 @@ func TestWorktreeStaleSkipsUnmergedWithoutLocalTrunk(t *testing.T) {
 }
 
 func TestWorktreeStaleUsesCleanContentRulesForVersionConflicts(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -205,6 +216,7 @@ func TestWorktreeStaleUsesCleanContentRulesForVersionConflicts(t *testing.T) {
 }
 
 func TestWorktreeStaleIgnoresYoungUnmergedCommit(t *testing.T) {
+	t.Parallel()
 	f := newStaleRepo(t)
 	linked := filepath.Join(f.base, "young-topic")
 	f.git("worktree", "add", "-q", "-b", "young-topic", linked, "main")
@@ -218,6 +230,7 @@ func TestWorktreeStaleIgnoresYoungUnmergedCommit(t *testing.T) {
 }
 
 func TestWorktreeStaleUsesContentToRecognizeMergedWork(t *testing.T) {
+	t.Parallel()
 	f := newStaleRepo(t)
 	branch := filepath.Join(f.base, "rewritten")
 	f.git("worktree", "add", "-q", "-b", "rewritten", branch, "main")
@@ -237,6 +250,7 @@ func TestWorktreeStaleUsesContentToRecognizeMergedWork(t *testing.T) {
 }
 
 func TestWorktreeStaleUncommittedWorksWithoutAnyCommit(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	makeOld(t, filepath.Join(f.work, "old.txt"))
 	out, code := f.graft("", "worktree", "stale", "--uncommitted", "3h")
@@ -246,6 +260,7 @@ func TestWorktreeStaleUncommittedWorksWithoutAnyCommit(t *testing.T) {
 }
 
 func TestWorktreeStaleValidatesExplicitTrunkInEmptyRepository(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	out, code := f.graft("", "worktree", "stale", "--unmerged", "24h")
 	if code != 0 || !strings.Contains(out, "nothing stale") {

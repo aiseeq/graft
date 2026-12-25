@@ -12,6 +12,7 @@ import (
 )
 
 func TestVersionDescribeAndTaskVersion(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", map[string]string{"a.txt": "a\n"})
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -58,6 +59,7 @@ func TestVersionDescribeAndTaskVersion(t *testing.T) {
 }
 
 func TestGlobalPreCommit(t *testing.T) {
+	t.Parallel()
 	runs, version, err := hooks.GitRunsConfigHooks()
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +139,7 @@ func TestGlobalPreCommit(t *testing.T) {
 }
 
 func TestVersionDescribeFileMode(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, gateStep("ok"))
 	f.git("add", "-A")
 	f.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "init")
@@ -150,6 +153,7 @@ func TestVersionDescribeFileMode(t *testing.T) {
 }
 
 func TestMinimumGraftVersion(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "graft: '>=1.2.3'\n", nil)
 	f.mustGraft("init")
 	if shim := f.read(".githooks/pre-commit"); !strings.Contains(shim, "git pull && go run . install") {
@@ -168,6 +172,7 @@ func TestMinimumGraftVersion(t *testing.T) {
 }
 
 func TestInitRewritesShimsOfOtherGraftVersions(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	old := "#!/bin/sh\n# Installed by graft init. The hook logic lives in graft itself.\nif ! command -v graft >/dev/null 2>&1; then\n\techo \"graft: not found in PATH, the pre-commit hook cannot run.\" >&2\n\techo \"Install it: go install github.com/aiseeq/graft@latest (or make install in a graft checkout)\" >&2\n\texit 1\nfi\nexec graft hook pre-commit \"$@\"\n"
 	f.write(".githooks/pre-commit", old)
@@ -178,6 +183,7 @@ func TestInitRewritesShimsOfOtherGraftVersions(t *testing.T) {
 }
 
 func TestHelpAndHookFollowTheConfig(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
   build:
@@ -217,6 +223,7 @@ func TestHelpAndHookFollowTheConfig(t *testing.T) {
 }
 
 func TestUsageErrorsAreOneLine(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	for _, args := range [][]string{{"nosuch"}, {"commit", "--bogus"}, {"testdb", "sideways"}} {
 		out, code := f.graft("", args...)
@@ -235,6 +242,7 @@ func TestUsageErrorsAreOneLine(t *testing.T) {
 }
 
 func TestUsageErrorsMatchHelpSyntax(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `services:
   web:
     systemd_unit: web.service
@@ -325,6 +333,7 @@ deploy:
 }
 
 func TestEveryCommandAnswersHelpWithItsSection(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	names := []string{"stop", "restart", "logs", "-h"}
 	for _, c := range commands {
@@ -357,6 +366,7 @@ func TestEveryCommandAnswersHelpWithItsSection(t *testing.T) {
 }
 
 func TestInitCopiesDotEnvTemplate(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":       "schema: 1\nversion:\n  mode: none\ndotenv: local.env\ndotenv_template: local.env.example\n",
 		".gitignore":        "local.env\n",

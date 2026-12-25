@@ -10,6 +10,7 @@ import (
 )
 
 func TestDeployMissingKeyPreflightRunsBeforeLockAndRequests(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		cfg = strings.Replace(cfg, "deploy:\n", "tasks:\n  needs-key:\n    run: [[sh, -c, 'echo ${NEED_KEY}']]\ndeploy:\n", 1)

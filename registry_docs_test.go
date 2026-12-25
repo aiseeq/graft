@@ -67,6 +67,7 @@ var notForAgents = map[string]string{
 }
 
 func TestRegistryGuideCoverage(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	for _, e := range entries {
 		path := strings.Join(e.Path, " ")
@@ -86,6 +87,7 @@ func TestRegistryGuideCoverage(t *testing.T) {
 }
 
 func TestREADMEDeployPriorityOrder(t *testing.T) {
+	t.Parallel()
 	readme, err := os.ReadFile("README.md")
 	if err != nil {
 		t.Fatal(err)
@@ -499,6 +501,7 @@ func configuredProjectTasks(t *testing.T) map[string]bool {
 }
 
 func TestRegistryProjectTaskCanResembleBuiltin(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	tasks := configuredProjectTasks(t)
 	tasks["comit"] = true // synthetic project task, one edit from built-in "commit"
@@ -506,6 +509,7 @@ func TestRegistryProjectTaskCanResembleBuiltin(t *testing.T) {
 }
 
 func TestRegistryAdjacentTranspositionIsOneEdit(t *testing.T) {
+	t.Parallel()
 	if !editDistanceAtMostOne("mrege", "merge") {
 		t.Fatal("adjacent transposition in mrege should be one edit from merge")
 	}
@@ -515,6 +519,7 @@ func TestRegistryAdjacentTranspositionIsOneEdit(t *testing.T) {
 }
 
 func TestRegistryDocumentation(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	for _, path := range []string{"docs/agents.md", "README.md"} {
 		data, err := os.ReadFile(path)
@@ -528,6 +533,7 @@ func TestRegistryDocumentation(t *testing.T) {
 }
 
 func TestRegistryGoHintAndAnd(t *testing.T) {
+	t.Parallel()
 	checkDocExample(t, registryForTest(t), "test", "graft init && graft amend --reset-author")
 }
 
@@ -535,6 +541,7 @@ func TestRegistryGoHintAndAnd(t *testing.T) {
 // Keep the extraction small and feed each literal through the documentation
 // parser above so paths and flags use the same registry rules.
 func TestRegistryGoHints(t *testing.T) {
+	t.Parallel()
 	entries := registryForTest(t)
 	projectTasks := configuredProjectTasks(t)
 	paths := map[string]bool{}

@@ -14,6 +14,7 @@ import (
 // what it printed, without the RUN and FAIL framing; a package that did not
 // build keeps its build errors.
 func TestFailReasonsInTestsJournal(t *testing.T) {
+	t.Parallel()
 	stream := filepath.Join(t.TempDir(), "stream.json")
 	writeFile(t, stream, failingRun)
 	f, statsFile := statsRepo(t, "tasks:\n  test:\n    tests: go\n    run: ["+helperStep("cat", stream, "1")+"]\n")
@@ -52,6 +53,7 @@ func TestFailReasonsInTestsJournal(t *testing.T) {
 // TestFailReasonsInStats: a step and its task that exit non-zero keep
 // the last lines the step wrote to stderr; a passing one has no reason.
 func TestFailReasonsInStats(t *testing.T) {
+	t.Parallel()
 	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliett",
 		"kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango"}
 	var script strings.Builder
@@ -158,6 +160,7 @@ func TestFailReasonsDoNotWaitForABackgroundChild(t *testing.T) {
 // TestFailReasonsOfAGoTestStepAreParsed: a failed step of a tests: go task has
 // the reason graft read from the go test -json stream, not the stream.
 func TestFailReasonsOfAGoTestStepAreParsed(t *testing.T) {
+	t.Parallel()
 	stream := filepath.Join(t.TempDir(), "stream.json")
 	writeFile(t, stream, failingRun)
 	f, statsFile := statsRepo(t, "tasks:\n  test:\n    tests: go\n    run: ["+helperStep("cat", stream, "1")+"]\n")
@@ -188,6 +191,7 @@ func TestFailReasonsOfAGoTestStepAreParsed(t *testing.T) {
 // closing lines; with no report, an unreadable one or none failed in it, the
 // tail of its output stays.
 func TestReportFileStepReasonFromReport(t *testing.T) {
+	t.Parallel()
 	fixture := func(name string) string {
 		path, err := filepath.Abs(filepath.Join("internal", "testreport", "testdata", name))
 		if err != nil {

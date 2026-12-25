@@ -13,6 +13,7 @@ import (
 // script here all the same, and says nothing where the caller keeps heavy work
 // here.
 func TestExecScriptTextHint(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "  none:\n    run: ['true']\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "remote_heavy: {host: pc, up: ['true'], run: [sh, "+

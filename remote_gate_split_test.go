@@ -11,6 +11,7 @@ import (
 // go test of a task whatever it says of remote: and heavy:, and keeps only
 // that of a task with remote: false here.
 func TestSplitGateSendsTheGoTestOfAnyTaskButRemoteFalse(t *testing.T) {
+	t.Parallel()
 	kinds := map[string]string{
 		"Heavy": "    heavy: true\n",
 		"Plain": "",
@@ -52,6 +53,7 @@ func TestSplitGateSendsTheGoTestOfAnyTaskButRemoteFalse(t *testing.T) {
 // TestSplitGateRecordsWhyGofmtStays: a gate splits for its built-in vet, and
 // its gofmt says in the stats why it ran here.
 func TestSplitGateRecordsWhyGofmtStays(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig, "    remote: true\n", "", 1))
 	loaded(t, state)
@@ -94,6 +96,7 @@ func TestSplitGateWithoutEligibleStepsWaitsWhole(t *testing.T) {
 // first, so a step here gets this machine's threads as GOMAXPROCS over the
 // environment's, and one on the host the host's. Neither keeps inherited -p.
 func TestSplitGateStepsGetTheirThreads(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	payload := observeRemotePayload(t, state, "go")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig, "gate:\n",
@@ -116,6 +119,7 @@ func TestSplitGateStepsGetTheirThreads(t *testing.T) {
 }
 
 func TestSplitGateSendsRemoteVouchedShellStep(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	hostDir := filepath.Join(state, "pc-work")
 	writeFile(t, filepath.Join(hostDir, "placeholder"), "")
@@ -204,6 +208,7 @@ exec "$@"
 }
 
 func TestSplitGateReportsNestedRemoteTaskReason(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig,
 		"gate:\n  - task: unit\n", "gate:\n  - task: parent\n  - task: unit\n", 1)+
@@ -227,6 +232,7 @@ func TestSplitGateReportsNestedRemoteTaskReason(t *testing.T) {
 }
 
 func TestSplitGateRemoteGoCheckWithInstallStillGoesToHost(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	f.write("cmd/tool/main.go", "package main\nfunc main() {}\n")
 	installDir := filepath.Join(state, "installed")

@@ -82,9 +82,10 @@ func diskDir(t *testing.T) string {
 // names its profile, the same from a worktree, and a graft exec's adds the
 // first word of its command.
 func TestStepDiskIO(t *testing.T) {
+	t.Parallel()
 	skipWaitInShort(t)
 	big := filepath.Join(diskDir(t), "big")
-	f, statsFile := statsRepo(t, "tasks:\n  io:\n    run:\n      - "+helperStep("write", big, "32", "1500")+"\n      - "+helperStep("ok")+"\n")
+	f, statsFile := statsRepo(t, "tasks:\n  io:\n    run:\n      - "+helperStep("write", big, "32", "2000")+"\n      - "+helperStep("ok")+"\n")
 	f.mustGraft("io")
 	lines := readIOStats(t, statsFile)
 	if len(lines) != 3 {
@@ -107,7 +108,7 @@ func TestStepDiskIO(t *testing.T) {
 		t.Errorf("a step writing 32 MB: write_mb %v", *step.WriteMB)
 	}
 	if step.PeakWrite == nil || *step.PeakWrite < 10 || *step.PeakWrite > 64 {
-		t.Errorf("32 MB in a step of 1.5 s: peak_write_mbs %v", step.PeakWrite)
+		t.Errorf("32 MB in a step of 2 s: peak_write_mbs %v", step.PeakWrite)
 	}
 	if ok.PeakWrite != nil {
 		t.Errorf("a step shorter than a second has no peak: %v", *ok.PeakWrite)

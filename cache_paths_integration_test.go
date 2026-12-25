@@ -10,6 +10,7 @@ import (
 // TestCachePaths: cache.paths keys a task on part of the tree: the
 // union of its own paths and those of its deps and inner tasks.
 func TestCachePaths(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "out.txt")
 	config := `cache_exclude: [.graft.yaml]
 tasks:
@@ -93,6 +94,7 @@ tasks:
 // TestCachePathsNeedThemOnEveryDep: a dep or inner task whose inputs
 // are the whole tree cannot be narrowed by its caller's paths.
 func TestCachePathsNeedThemOnEveryDep(t *testing.T) {
+	t.Parallel()
 	for name, config := range map[string]string{
 		"dep without cache":    "tasks:\n  shell:\n    cache: {paths: ['**/*.sh']}\n    deps: [plain]\n    run: [[true]]\n  plain:\n    run: [[true]]\n",
 		"dep with cache: tree": "tasks:\n  shell:\n    cache: {paths: ['**/*.sh']}\n    deps: [plain]\n    run: [[true]]\n  plain:\n    cache: tree\n    run: [[true]]\n",

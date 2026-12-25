@@ -12,6 +12,7 @@ import (
 // would remove from go env GOCACHE, removes it with --apply, and refuses an
 // age go's hourly mark would make wrong and a cache that is off.
 func TestGocacheTrimTakesTheCacheOfGoEnv(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	cache := t.TempDir()
 	old := filepath.Join(cache, "3f", strings.Repeat("3", 64)+"-d")
@@ -117,6 +118,7 @@ func TestGocacheTrimApplyWaitsForTheMachine(t *testing.T) {
 }
 
 func TestGocacheBatchSyncFlagAndEnvironment(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	cache := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cache, "README"), []byte("This directory holds cached build artifacts from the Go build system.\n"), 0o644); err != nil {

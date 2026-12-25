@@ -79,6 +79,7 @@ func (f *fixture) own(file, content string) {
 }
 
 func TestWorktreeCleanRemoteBranchByContent(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, "OWN@example.com, second@example.com")
 	lines := func(marker string) string { return "1\n2\n3\n4\n5\n" + marker + "\n6\n7\n8\n9\n10\n" }
 	for _, name := range []string{"later.txt", "space.txt", "outside.txt", "mode.sh", "reverted.txt", "before.txt"} {
@@ -197,6 +198,7 @@ func TestWorktreeCleanRemoteBranchByContent(t *testing.T) {
 // A merged branch that is only on the remote is not the user's to remove when
 // another person made its last commit; the copy of a local branch goes with it.
 func TestWorktreeCleanKeepsMergedBranchOfAnotherAuthor(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, ownEmail)
 	other := func(file string) func() {
 		return func() { f.write(file, "x\n"); f.commitAs("other@example.com", file) }
@@ -228,6 +230,7 @@ func TestWorktreeCleanKeepsMergedBranchOfAnotherAuthor(t *testing.T) {
 }
 
 func TestWorktreeCleanVersionTargetsCompareNonVersionContent(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, config, target, base, changed, versionOnly string
 	}{
@@ -290,6 +293,7 @@ func TestWorktreeCleanVersionTargetsCompareNonVersionContent(t *testing.T) {
 }
 
 func TestWorktreeCleanVersionTargetsCompareAfterTrunkBump(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, config, target, base, branchVersion, trunkVersion, dependency string
 	}{
@@ -378,6 +382,7 @@ func TestWorktreeCleanMalformedVersionFileDoesNotStopOtherBranches(t *testing.T)
 }
 
 func TestWorktreeCleanGitTagRemoteBranchByContent(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, ownEmail)
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: git-tag}\n")
 	f.mustPlainCommit("chore: use git tags for versions")
@@ -395,6 +400,7 @@ func TestWorktreeCleanGitTagRemoteBranchByContent(t *testing.T) {
 }
 
 func TestWorktreeCleanGoModRequireMustBeInTrunk(t *testing.T) {
+	t.Parallel()
 	for _, remote := range []bool{false, true} {
 		for _, trunkVersion := range []string{"", "v1.2.0", "v1.3.0"} {
 			name := "local"
@@ -448,6 +454,7 @@ func TestWorktreeCleanGoModRequireMustBeInTrunk(t *testing.T) {
 }
 
 func TestWorktreeCleanVersionDifferenceReasonNamesFile(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, ownEmail)
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
 	f.write("VERSION", "1.0.0\n")
@@ -472,6 +479,7 @@ func TestWorktreeCleanVersionDifferenceReasonNamesFile(t *testing.T) {
 }
 
 func TestWorktreeCleanAddedOrRemovedVersionTargetRemains(t *testing.T) {
+	t.Parallel()
 	for _, removed := range []bool{false, true} {
 		name := "added"
 		if removed {
@@ -507,6 +515,7 @@ func TestWorktreeCleanAddedOrRemovedVersionTargetRemains(t *testing.T) {
 }
 
 func TestWorktreeCleanUncomparableVersionFilesKeepRemoteBranch(t *testing.T) {
+	t.Parallel()
 	for _, local := range []bool{false, true} {
 		for _, scenario := range []string{"broken-json", "one-conflict", "two-conflicts"} {
 			t.Run(fmt.Sprintf("%s/local-%v", scenario, local), func(t *testing.T) {
@@ -560,6 +569,7 @@ func TestWorktreeCleanUncomparableVersionFilesKeepRemoteBranch(t *testing.T) {
 }
 
 func TestWorktreeCleanGoModChangesMustReachTrunk(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, path, base, branch string
 	}{
@@ -627,6 +637,7 @@ func TestWorktreeCleanGoModChangesMustReachTrunk(t *testing.T) {
 }
 
 func TestWorktreeCleanGoModDirectiveVersions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, base, branch, trunk string
 		wantKept                  bool
@@ -687,6 +698,7 @@ func TestWorktreeCleanGoModDirectiveVersions(t *testing.T) {
 }
 
 func TestWorktreeCleanTimingFortyBranches(t *testing.T) {
+	t.Parallel()
 	for _, local := range []bool{false, true} {
 		name := "remote"
 		if local {
@@ -735,6 +747,7 @@ func TestWorktreeCleanTimingFortyBranches(t *testing.T) {
 }
 
 func TestWorktreeCleanLocalPatchMatchKeepsVersionFileContentChange(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, ownEmail)
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
 	f.write("package.json", "{\n  \"version\": \"1.0.0\",\n  \"dependencies\": {}\n}\n")
@@ -758,6 +771,7 @@ func TestWorktreeCleanLocalPatchMatchKeepsVersionFileContentChange(t *testing.T)
 }
 
 func TestWorktreeCleanLocalPatchIDs(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":  "schema: 1\nversion: {mode: file}\n",
 		"VERSION":      "1.0.0\n",
@@ -926,6 +940,7 @@ func TestWorktreeCleanUnrelatedHistoryDoesNotStopRepository(t *testing.T) {
 // once had their patch under those subjects and changed the lines later does
 // not let a dirty worktree go.
 func TestWorktreeCleanSnapshotNotByPatch(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":  "schema: 1\nversion: {mode: file}\n",
 		"VERSION":      "1.0.0\n",
@@ -976,6 +991,7 @@ func TestWorktreeCleanSnapshotNotByPatch(t *testing.T) {
 // TestWorktreeCleanRemoteContentNeedsAuthors: with no authors in the user
 // config a branch goes only as an ancestor of the trunk.
 func TestWorktreeCleanRemoteContentNeedsAuthors(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, "")
 	f.pushBranch("rebased", func() { f.own("rebased.txt", "x\n") })
 	f.own("other.txt", "x\n")
@@ -990,6 +1006,7 @@ func TestWorktreeCleanRemoteContentNeedsAuthors(t *testing.T) {
 // TestWorktreeCleanRemoteContentUserSettings: the user's git settings change
 // no verdict.
 func TestWorktreeCleanRemoteContentUserSettings(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, ownEmail)
 	f.write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")
 	f.write("ю.txt", "1\n")
@@ -1021,6 +1038,7 @@ func TestWorktreeCleanRemoteContentUserSettings(t *testing.T) {
 // stays, and so does one of a host that could not be asked; the host is asked
 // once a run. The remote is reached by ssh, whose command runs here.
 func TestWorktreeCleanRemoteContentOpenPRs(t *testing.T) {
+	t.Parallel()
 	gh := func(fork, list string) string {
 		return `echo "$*" >> "$GH_CALLS"
 case "$1" in
@@ -1091,6 +1109,7 @@ esac`
 // TestWorktreeCleanRemoteContentTrunkMoved: a trunk force-pushed back while
 // the pull requests are asked no longer has the branch's work.
 func TestWorktreeCleanRemoteContentTrunkMoved(t *testing.T) {
+	t.Parallel()
 	f := contentRepo(t, ownEmail)
 	base := strings.TrimSpace(f.git("rev-parse", "main"))
 	f.pushBranch("one", func() { f.own("one.txt", "x\n") })

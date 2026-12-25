@@ -523,7 +523,7 @@ func TestPilotGateTaskWiring(t *testing.T) {
 	t.Setenv("GRAFT_PILOT", pilot)
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("GOWORK", "off")
-	f.env = []string{"GRAFT_PILOT=" + pilot, "TMPDIR=" + os.Getenv("TMPDIR"), "GOWORK=off"}
+	setFixtureEnv(f, "GRAFT_PILOT="+pilot, "TMPDIR="+os.Getenv("TMPDIR"), "GOWORK=off")
 	if err := os.MkdirAll(f.path("bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -556,6 +556,7 @@ func TestPilotGateTaskWiring(t *testing.T) {
 }
 
 func TestToolsInstallDirUsesUserConfig(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	configured := f.path("configured-bin")
 	cfgHome := filepath.Join(f.base, "userconfig")
@@ -568,6 +569,7 @@ func TestToolsInstallDirUsesUserConfig(t *testing.T) {
 }
 
 func TestToolsInstallDirHelp(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "tools: {}\n", nil)
 	out, code := f.graft("", "help", "tools")
 	if code != 0 || !strings.Contains(out, "graft tools install-dir") {
@@ -576,6 +578,7 @@ func TestToolsInstallDirHelp(t *testing.T) {
 }
 
 func TestPilotGateInstallDirUsesUserConfig(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	configured := f.path("configured-bin")
 	cfgHome := filepath.Join(f.base, "userconfig")

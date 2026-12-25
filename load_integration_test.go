@@ -126,6 +126,7 @@ tasks:
 // request it again through its expanded env, including ${GOFLAGS}.
 // A dotenv key supplied by the caller still belongs to the caller.
 func TestHeavyTaskThreadsOverInherited(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
 	echo := func(name string) string {
@@ -204,6 +205,7 @@ gate:
 }
 
 func TestExecHeavyGOFLAGS(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n  show:\n    run: [[sh, -c, 'echo threads={threads} flags=$(go env GOFLAGS)']]\n",
 	})
@@ -229,6 +231,7 @@ func TestExecHeavyGOFLAGS(t *testing.T) {
 // environment does not set is the task's, over an admitted task's threads; a
 // variable of the environment that differs in case only is not it.
 func TestHeavyTaskKeepsItsDotenvThreads(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
 	f := newRepo(t, map[string]string{
@@ -265,6 +268,7 @@ tasks:
 // the task's; a lowercase gomaxprocs of a heavy task is not its GOMAXPROCS
 // where names are case-sensitive.
 func TestTaskKeysTheBaseDrops(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
 	f := newRepo(t, map[string]string{
@@ -295,6 +299,7 @@ tasks:
 
 // A heavy parent takes one admission for its nested heavy dependencies.
 func TestHeavyParentAdmissionCoversNestedHeavyTask(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n  outer:\n    heavy: true\n    deps: [build]\n    run: [" + helperStep("ok") + "]\n  build:\n    heavy: true\n    deps: [prep]\n    run: [" + helperStep("ok") + "]\n  prep:\n    run: [" + helperStep("ok") + "]\n",
 	})
@@ -468,6 +473,7 @@ func TestExecHeavyWaitsForLoad(t *testing.T) {
 // the signal for one a signal ended, and its own failures as env does: 125
 // graft, 126 a command that cannot be started, 127 one not found.
 func TestExecExitStatus(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n", "plain": "echo\n"})
 	f.env = append(f.env, "XDG_CACHE_HOME="+t.TempDir())
 	for _, c := range []struct {

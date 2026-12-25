@@ -196,6 +196,7 @@ func TestCallerGoneIntervalRejectsInvalidValue(t *testing.T) {
 }
 
 func TestIgnoredHangupKeepsRunning(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "finished")
 	cmd := exec.Command("sh", "-c", "trap '' HUP; exec \"$1\" exec -- sh -c 'sleep 0.15; : > \"$1\"' sh \"$2\"", "sh", graftBin, marker)
 	cmd.Dir = t.TempDir()
@@ -318,6 +319,7 @@ func TestCallerGoneBeforeGraftOverSSH(t *testing.T) {
 // TestHeadOverSSHKeepsRunning: behind a pipe of the remote shell a closed
 // stdout is not that of sshd.
 func TestHeadOverSSHKeepsRunning(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "finished")
 	cmd, _, _ := sshCommand(t, "sh", "-c", `{ "$0" exec -- sh -c 'echo first; sleep 0.3; : > "$1"' sh "$1"; echo "$?" > "$1.code"; } | head -1; while [ ! -s "$1.code" ]; do sleep 0.02; done`, graftBin, marker)
 	if err := waitProcess(t, cmd); err != nil {
@@ -519,6 +521,7 @@ func TestSlowReaderOfAStoppedGraft(t *testing.T) {
 // TestSigtermWithStderrFullFromTheStart: graft waits for room for its first
 // message when the signal comes.
 func TestSigtermWithStderrFullFromTheStart(t *testing.T) {
+	t.Parallel()
 	cfgDir := t.TempDir()
 	writeTestPressure(t, cfgDir)
 	_, writer := streamEnds(t, "pipe")
@@ -607,6 +610,7 @@ func TestSigtermWhileWaitingDoesNotStart(t *testing.T) {
 }
 
 func TestLocalStepTreeKilledAfterGrace(t *testing.T) {
+	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, "sh", "-c", `trap '' TERM; (sh -c 'echo "$$" > "$1"; exec sleep 20' sh "$1") & wait`, "sh", pidFile)

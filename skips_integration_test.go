@@ -9,6 +9,7 @@ import (
 // following local task receives this attempt's skips, including subtests
 // of passing parents. A caller's selection has its own local placement.
 func TestRemoteGoSkipsAndSelectedTask(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, `  suite:
     run: [['{task}', full, selected, '{args}']]
   full:
@@ -57,6 +58,7 @@ func TestRemoteGoSkipsAndSelectedTask(t *testing.T) {
 // A child that doesn't run still separates the producer from the reader.
 // Neither a cached task nor a second reference can leave the old report live.
 func TestGoSkipsCannotCrossChildTask(t *testing.T) {
+	t.Parallel()
 	const events = `{"Action":"start","Package":"example/pkg"}
 {"Action":"run","Package":"example/pkg","Test":"TestOld"}
 {"Action":"skip","Package":"example/pkg","Test":"TestOld"}

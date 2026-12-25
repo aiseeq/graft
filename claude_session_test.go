@@ -137,6 +137,7 @@ func freePid(t *testing.T) int {
 // a dead session, the tests' own is alive, and a process without one is an
 // error rather than a live session.
 func TestDeadClaudeSessionTellsAMadeUpSession(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc")
 	}

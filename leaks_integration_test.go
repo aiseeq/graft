@@ -51,6 +51,7 @@ func leakRepoWithSource(t *testing.T, publicPrefix, extra string) (*fixture, str
 }
 
 func TestPublicCommitSeesUpdatedPrivateNames(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"committed", "working tree"} {
 		t.Run(state, func(t *testing.T) {
 			f, private := leakRepoWithSource(t, "/", "")
@@ -84,6 +85,7 @@ func TestPublicCommitSeesUpdatedPrivateNames(t *testing.T) {
 }
 
 func TestCommitRefusesPrivateNamesInPublicRepo(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "")
 	f.write("main.go", "package main\n\n// Mirrors s.SettleInvoice of the payment service.\nfunc main() {}\n")
 	out, code := f.graft("", "commit", "-m", "feat: settle like AcmePay does")
@@ -135,6 +137,7 @@ func TestCommitRefusesPrivateNamesInPublicRepo(t *testing.T) {
 }
 
 func TestCommitChecksPublicPushURLWithPrivateFetchURL(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "")
 	publicPush := "git@github.com:someone/tool.git"
 	f.git("remote", "set-url", "origin", f.remote("origin"))
@@ -147,6 +150,7 @@ func TestCommitChecksPublicPushURLWithPrivateFetchURL(t *testing.T) {
 }
 
 func TestCommitChecksSecondPublicPushURL(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "")
 	secondPublicPush := "git@github.com:someone/mirror.git"
 	f.git("remote", "set-url", "origin", f.remote("origin"))
@@ -160,6 +164,7 @@ func TestCommitChecksSecondPublicPushURL(t *testing.T) {
 }
 
 func TestCommitOnPrivateRemotePasses(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "")
 	f.git("remote", "set-url", "origin", f.remote("origin"))
 	f.git("remote", "set-url", "--push", "origin", f.remote("origin"))
@@ -170,6 +175,7 @@ func TestCommitOnPrivateRemotePasses(t *testing.T) {
 }
 
 func TestCommitRemovesLeakProofAfterPushResult(t *testing.T) {
+	t.Parallel()
 	for _, failPush := range []bool{false, true} {
 		name := "success"
 		if failPush {
@@ -203,6 +209,7 @@ func TestCommitRemovesLeakProofAfterPushResult(t *testing.T) {
 }
 
 func TestPrePushScansNewlyOutgoingCommit(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
@@ -218,6 +225,7 @@ func TestPrePushScansNewlyOutgoingCommit(t *testing.T) {
 }
 
 func TestPrePushDoesNotRescanPublishedAncestors(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
@@ -247,6 +255,7 @@ func TestPrePushDoesNotRescanPublishedAncestors(t *testing.T) {
 }
 
 func TestGraftCommitPushUsesProofWithoutRemoteLookup(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	// The global-hook fixture supplies its own Git config to the graft process.
 	f.git("config", "user.name", "Test Commit")
@@ -278,6 +287,7 @@ func TestGraftCommitPushUsesProofWithoutRemoteLookup(t *testing.T) {
 }
 
 func TestPrePushProofDoesNotCoverAnnotatedTag(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
@@ -294,6 +304,7 @@ func TestPrePushProofDoesNotCoverAnnotatedTag(t *testing.T) {
 }
 
 func TestPrePushShallowNewBranchOverPublishedBase(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
 	f.write("published.txt", "SettleInvoice\n")
@@ -314,6 +325,7 @@ func TestPrePushShallowNewBranchOverPublishedBase(t *testing.T) {
 }
 
 func TestPrePushUpdateAfterMergingPublishedMain(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
 	main := f.git("branch", "--show-current")
@@ -333,6 +345,7 @@ func TestPrePushUpdateAfterMergingPublishedMain(t *testing.T) {
 }
 
 func TestPrePushUsesFreshTargetRefsInsteadOfTrackingRefs(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	base := f.git("rev-parse", "HEAD")
 	f.git("push", f.remote("origin"), "HEAD:refs/heads/main")
@@ -352,6 +365,7 @@ func TestPrePushUsesFreshTargetRefsInsteadOfTrackingRefs(t *testing.T) {
 }
 
 func TestPrePushScansLeakingAncestorWhenPushingCleanChild(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
 	f.git("add", "main.go")
@@ -421,6 +435,7 @@ func installLocalPrePush(t *testing.T, f *fixture, capture string) {
 }
 
 func TestPrePushGlobalHookRunsWithRepositoryHookAndChecksTwoRefs(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	globalCapture := filepath.Join(f.base, "global-stdin")
@@ -466,6 +481,7 @@ func TestPrePushGlobalHookRunsWithRepositoryHookAndChecksTwoRefs(t *testing.T) {
 }
 
 func TestPrePushGlobalHookSkipsNonPublicTarget(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "")
 	capture := filepath.Join(f.base, "global-stdin")
 	installGlobalPrePush(f, capture)
@@ -478,6 +494,7 @@ func TestPrePushGlobalHookSkipsNonPublicTarget(t *testing.T) {
 }
 
 func TestPrePushScansCommitPublishedElsewhere(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	other := filepath.Join(f.base, "other-public.git")
 	if err := os.CopyFS(other, os.DirFS(bareTemplate)); err != nil {
@@ -496,6 +513,7 @@ func TestPrePushScansCommitPublishedElsewhere(t *testing.T) {
 }
 
 func TestPrePushScansMergeParentsForEmptyTarget(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	start := f.git("branch", "--show-current")
 	f.git("switch", "-q", "-c", "private-side")
@@ -516,6 +534,7 @@ func TestPrePushScansMergeParentsForEmptyTarget(t *testing.T) {
 }
 
 func TestPrePushUsesPushURLForVisibilityAndRange(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	public := filepath.Join(f.base, "public-target.git")
 	if err := os.CopyFS(public, os.DirFS(bareTemplate)); err != nil {
@@ -558,6 +577,7 @@ func TestPrePushUsesPushURLForVisibilityAndRange(t *testing.T) {
 }
 
 func TestPrePushDeleteRefSkipsCommitScan(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	remote := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/main")
@@ -569,6 +589,7 @@ func TestPrePushDeleteRefSkipsCommitScan(t *testing.T) {
 }
 
 func TestPrePushExistingTargetTagSkipsCommitScan(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	local := f.git("rev-parse", "HEAD")
@@ -581,6 +602,7 @@ func TestPrePushExistingTargetTagSkipsCommitScan(t *testing.T) {
 }
 
 func TestPrePushFallsBackWhenRemoteObjectIsMissing(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	local := f.git("rev-parse", "HEAD")
@@ -593,6 +615,7 @@ func TestPrePushFallsBackWhenRemoteObjectIsMissing(t *testing.T) {
 }
 
 func TestCommitToPrivateRepoSkipsTheLeakCheck(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/somebody-else/", "")
 	f.write("main.go", "package main\n\n// SettleInvoice, AcmePay\nfunc main() {}\n")
 	if out, code := f.graft("", "commit", "-m", "feat: AcmePay"); code != 0 {
@@ -603,6 +626,7 @@ func TestCommitToPrivateRepoSkipsTheLeakCheck(t *testing.T) {
 // A repository under a public prefix and under a narrower private one is
 // private: the narrower prefix wins.
 func TestCommitToPrivateRemoteUnderPublicPrefixSkipsTheLeakCheck(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "  private_remotes: [github.com/someone/secret-tool]\n")
 	f.git("config", "remote.origin.url", "git@github.com:someone/secret-tool.git")
 	f.write("main.go", "package main\n\n// SettleInvoice, AcmePay\nfunc main() {}\n")
@@ -614,6 +638,7 @@ func TestCommitToPrivateRemoteUnderPublicPrefixSkipsTheLeakCheck(t *testing.T) {
 // private_remotes leaves the other repositories under the public prefix
 // checked.
 func TestCommitBesidePrivateRemoteIsStillChecked(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "  private_remotes: [github.com/someone/secret-tool]\n")
 	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
 	if out, code := f.graft("", "commit", "-m", "feat: settle"); code == 0 || !strings.Contains(out, "private name SettleInvoice") {
@@ -622,6 +647,7 @@ func TestCommitBesidePrivateRemoteIsStillChecked(t *testing.T) {
 }
 
 func TestLeaksScansHistory(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/somebody-else/", "")
 	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
 	f.mustGraft("commit", "-m", "feat: leak")
@@ -632,6 +658,7 @@ func TestLeaksScansHistory(t *testing.T) {
 }
 
 func TestLeaksScansMergeCommit(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/somebody-else/", "")
 	f.write("main.go", "package main\n\nconst value = \"base\"\n")
 	f.mustPlainCommit("feat: base value")
@@ -695,6 +722,7 @@ func TestLeaksScansMergeCommit(t *testing.T) {
 // which Go's unquoting would turn into U+FFFD. The name goes straight into the
 // index: not every file system takes it.
 func TestLeaksNamesAnyFileName(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/somebody-else/", "")
 	f.git("config", "core.quotePath", "false")
 	f.write("blob", "AcmePay\n")
@@ -711,6 +739,7 @@ func TestLeaksNamesAnyFileName(t *testing.T) {
 // TestLeaksTakesAnyRevisions: every argument goes to git rev-list, so --all
 // reaches a commit only a tag holds.
 func TestLeaksTakesAnyRevisions(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/somebody-else/", "")
 	f.git("switch", "-q", "-c", "side")
 	f.write("side.go", "package main\n\n// SettleInvoice\n")
@@ -744,6 +773,7 @@ func TestLeaksTakesAnyRevisions(t *testing.T) {
 // target that is not public it lets the push through, and to a public one it
 // scans the commits.
 func TestPrePushFromBareRepository(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
 	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
@@ -776,6 +806,7 @@ func TestPrePushFromBareRepository(t *testing.T) {
 // even when the commit it tags is at the target already, and a push of a
 // tree is refused rather than let through unread.
 func TestPrePushScansAnnotatedTagMessage(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	f.git("tag", "-a", "v1", "-m", "release for AcmePay")
@@ -796,6 +827,7 @@ func TestPrePushScansAnnotatedTagMessage(t *testing.T) {
 // repository gh calls private is not checked by graft commit or the pre-push
 // hook, and one it calls public is.
 func TestGitHubVisibilityDecidesTheCheck(t *testing.T) {
+	t.Parallel()
 	f := leakRepo(t, "github.com/someone/", "  github_visibility: true\n")
 	bin := filepath.Join(f.base, "fake-gh")
 	writeFile(t, filepath.Join(bin, "gh"), "#!/bin/sh\ncat \"$FAKE_GH_ANSWER\"\n")

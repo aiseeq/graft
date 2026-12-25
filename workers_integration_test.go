@@ -89,6 +89,7 @@ func workerRepo(t *testing.T, versionMode string) *fixture {
 // left, and one whose pid another program took are reported and passed
 // over.
 func TestWorkerTrailersInTheJobsWorktree(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "file")
 	f.write("a.txt", "a1\n")
 	f.mustGraft("commit", "-m", "feat: no job")
@@ -157,6 +158,7 @@ func TestWorkerTrailersInTheJobsWorktree(t *testing.T) {
 // file, committed or not, to the same text; a job whose worktree is gone
 // is reported and passed over.
 func TestWorkerTrailersNotFromOtherWorktrees(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "file")
 	job := filepath.Join(f.base, "job")
 	f.git("worktree", "add", "-q", "-b", "w/job", job, "main")
@@ -190,6 +192,7 @@ func TestWorkerTrailersNotFromOtherWorktrees(t *testing.T) {
 // one that changes the job's files otherwise, or puts back a file the job
 // left as it found it, names none.
 func TestWorkerTrailersOfCarriedOverWork(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	job := filepath.Join(f.base, "job")
 	f.git("worktree", "add", "-q", "-b", "w/job", job, "main")
@@ -228,6 +231,7 @@ func TestWorkerTrailersOfCarriedOverWork(t *testing.T) {
 // unstaged until then, as a finished job of another worktree left it names
 // the job's models, as a commit does: the amend counts what it stages.
 func TestWorkerTrailersOfAmendedCarriedOverWork(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	job := filepath.Join(f.base, "job")
 	f.git("worktree", "add", "-q", "-b", "w/job", job, "main")
@@ -249,6 +253,7 @@ func TestWorkerTrailersOfAmendedCarriedOverWork(t *testing.T) {
 }
 
 func TestWorkerTrailersIgnoreFinishedFileListsMatchingTrunk(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	f.write("x.txt", "old trunk content\n")
 	f.mustPlainCommit("chore: add shared file")
@@ -282,6 +287,7 @@ func TestWorkerTrailersIgnoreFinishedFileListsMatchingTrunk(t *testing.T) {
 // once, and a finished job's file list counts by its files alone, a delete
 // too.
 func TestWorkerTrailersWithUnknownTrunk(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		head bool
@@ -312,6 +318,7 @@ func TestWorkerTrailersWithUnknownTrunk(t *testing.T) {
 // TestWorkerTrailersOfAFileNamedLikeAPathspec: a file whose name reads as
 // pathspec magic is compared with the trunk by its literal name.
 func TestWorkerTrailersOfAFileNamedLikeAPathspec(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	name := ":(glob)x.txt"
 	f.write(name, "old\n")
@@ -328,6 +335,7 @@ func TestWorkerTrailersOfAFileNamedLikeAPathspec(t *testing.T) {
 }
 
 func TestWorkerTrailersFromFinishedFileList(t *testing.T) {
+	t.Parallel()
 	t.Run("matching blob without worktree", func(t *testing.T) {
 		f := workerRepo(t, "none")
 		job := filepath.Join(f.base, "job")
@@ -429,6 +437,7 @@ func finishJob(t *testing.T, f *fixture, m map[string]any) {
 // changed after its round ended is not the job's work, though the commit
 // stages it as the tree holds it: the master edited it there by hand.
 func TestWorkerTrailersNotFromChangesAfterTheRound(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	job := filepath.Join(f.base, "job")
 	f.git("worktree", "add", "-q", "-b", "w/job", job, "main")
@@ -455,6 +464,7 @@ func TestWorkerTrailersNotFromChangesAfterTheRound(t *testing.T) {
 // TestWorkerTrailersOfMergedCommits: a merge, by git itself, and a squash
 // name the models of the commits they bring in, with no marker left.
 func TestWorkerTrailersOfMergedCommits(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	f.git("switch", "-q", "-c", "side")
 	f.write("a.txt", "side\n")
@@ -486,6 +496,7 @@ func TestWorkerTrailersOfMergedCommits(t *testing.T) {
 // of the job running in its worktree, and none of a job in another one. A
 // marker that cannot be read is reported and passed over.
 func TestWorkerTrailersInGitsOwnCommits(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	job := filepath.Join(f.base, "job")
 	f.git("worktree", "add", "-q", "-b", "w/job", job, "main")
@@ -519,6 +530,7 @@ func TestWorkerTrailersInGitsOwnCommits(t *testing.T) {
 // tree that bumps from the same base; a finished job whose tree holds them so
 // is not carried over by a commit that stages only those and its own work.
 func TestWorkerTrailersNotFromFilesGraftWrites(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "file")
 	job := filepath.Join(f.base, "job")
 	f.git("worktree", "add", "-q", "-b", "w/job", job, "main")
@@ -550,6 +562,7 @@ func TestWorkerTrailersNotFromFilesGraftWrites(t *testing.T) {
 }
 
 func TestWorkerTrailersAfterAnUnreadableMarker(t *testing.T) {
+	t.Parallel()
 	f := workerRepo(t, "none")
 	f.write("x.txt", "old\n")
 	f.mustPlainCommit("chore: add a file")

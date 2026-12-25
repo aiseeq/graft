@@ -15,6 +15,7 @@ import (
 )
 
 func TestFreezeJournalFailureKeepsFreeze(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -38,6 +39,7 @@ func TestFreezeJournalFailureKeepsFreeze(t *testing.T) {
 }
 
 func TestFreezeHistoryUsesVersionIDWhenAnotherVersionExists(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"startAt": 0, "total": 1, "isLast": true, "values": []any{
@@ -54,6 +56,7 @@ func TestFreezeHistoryUsesVersionIDWhenAnotherVersionExists(t *testing.T) {
 }
 
 func TestFreezeNoFreezeGateErrorHasNoPrefix(t *testing.T) {
+	t.Parallel()
 	config := func(state string, q func(string) string) string {
 		return strings.Replace(freezeConfig(state, q), "      freeze: {types: [Bug], advisory: [lint]}\n", "", 1)
 	}
@@ -71,6 +74,7 @@ func TestFreezeNoFreezeGateErrorHasNoPrefix(t *testing.T) {
 }
 
 func TestFreezePartialTagPushCleansAcceptedRemote(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	mirror := d.remote("mirror")
 	d.run(d.base, "git", "init", "-q", "--bare", mirror)
@@ -104,6 +108,7 @@ func TestFreezePartialTagPushCleansAcceptedRemote(t *testing.T) {
 }
 
 func TestFreezeCreatedTimeIsRequired(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	d.freeze()

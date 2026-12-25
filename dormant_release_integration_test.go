@@ -8,6 +8,7 @@ import (
 )
 
 func TestDeployTransitionsDormantIssueAndKeepsItInSummary(t *testing.T) {
+	t.Parallel()
 	configure := func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		cfg = strings.Replace(cfg, "      release_notes: {transitions: [{from: [In Progress], to: Testing}]}\n", "      release_notes: {comment: 'Выкачено на prod', transitions: [{from: [Ready for release], to: Done}]}\n      approved_release: {statuses: [Ready for release], prefix: 'Product v', dormant: [{key: PROJ-123, reason: test-stand}]}\n", 1)
@@ -31,6 +32,7 @@ func TestDeployTransitionsDormantIssueAndKeepsItInSummary(t *testing.T) {
 }
 
 func TestDeployTransitionsSubtaskOfDormantParent(t *testing.T) {
+	t.Parallel()
 	configure := func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		return strings.Replace(cfg, "      release_notes: {transitions: [{from: [In Progress], to: Testing}]}\n", "      release_notes: {transitions: [{from: [In Progress], to: Testing}, {from: [Ready for release], to: Done}], subtasks: true}\n      approved_release: {statuses: [Ready for release], prefix: 'Product v', dormant: [{key: PROJ-123, reason: test-stand}]}\n", 1)
@@ -57,6 +59,7 @@ func TestDeployTransitionsSubtaskOfDormantParent(t *testing.T) {
 }
 
 func TestDeployCheckShowsDormantLineAndStatusAdvice(t *testing.T) {
+	t.Parallel()
 	configure := func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		return strings.Replace(cfg, `approved_release: {prefix: "Product v", ignore_paths: ["docs/**", "*.md"]}`, `release_notes: {transitions: [{from: [In Progress], to: Testing}]}

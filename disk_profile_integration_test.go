@@ -16,6 +16,7 @@ import (
 // TestHeavyTaskStatsOmitDiskProfile: admission reads the disk state source,
 // and the task's stats line has no disk_profile key.
 func TestHeavyTaskStatsOmitDiskProfile(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "tasks:\n  build:\n    heavy: true\n    run: ["+helperStep("ok")+"]\n")
 	// Use an abstract socket so a long TMPDIR does not exceed sockaddr_un's
 	// pathname limit and no socket file needs cleanup.

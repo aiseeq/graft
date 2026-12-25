@@ -12,6 +12,7 @@ import (
 // remote's lacks, a pull request merged on the mirror say; the same change
 // cherry-picked under another hash is there by content and passes.
 func TestDeployRefusesWorkOnAnotherRemote(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "runs")
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1

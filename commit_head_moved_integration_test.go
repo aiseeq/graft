@@ -69,6 +69,7 @@ func versionedHeadMoves(t *testing.T, gate, sideVersion string) *fixture {
 }
 
 func TestHeadMovedAfterTheGateSteps(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"commit", "-m", "feat: mine"}, {"amend"}} {
 		t.Run(args[0], func(t *testing.T) {
 			f := versionedHeadMoves(t, "  - [sh, -c, 'true']\n", "")
@@ -115,6 +116,7 @@ func checkVersionFollowsHead(t *testing.T, f *fixture, out string, want string) 
 }
 
 func TestReleaseOverMovedHeadTakesItsVersion(t *testing.T) {
+	t.Parallel()
 	t.Run("the merge leaves the version alone, and the release run again goes", func(t *testing.T) {
 		f := versionedHeadMoves(t, "  - [git, merge, -q, --ff-only, side]\n", "")
 		out, code := f.graft("", "release", "--minor")

@@ -97,6 +97,7 @@ func TestHostRecordsHaveNoLoad(t *testing.T) {
 // A go test step on the host answers for its -run like one here, with the
 // GOFLAGS it is sent with; this machine's go env says nothing about it.
 func TestGoTestRunCheckOnRemoteHost(t *testing.T) {
+	t.Parallel()
 	f, _ := remoteRepo(t, 8, `  test:
     heavy: true
     tests: go
@@ -151,6 +152,7 @@ const remoteTasks = `  build:
 // to the host through its run, with graft's variables and the host's
 // threads as GOMAXPROCS, skipping this machine's queue. The stats name the host.
 func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, remoteTasks)
 	payload := observeRemotePayload(t, state, "sh")
 	f.env = append(f.env, "GOFLAGS=-p=3")
@@ -179,6 +181,7 @@ func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 // TestHeavyTaskChildFollowsHost: a nested task with no local light history
 // follows its heavy parent to the host.
 func TestHeavyTaskChildFollowsHost(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, `  outer:
     heavy: true
     remote: true
@@ -209,6 +212,7 @@ func TestHeavyTaskChildFollowsHost(t *testing.T) {
 // TestHeavyTaskChildFollowsHostAtTwoLevels: each unmarked task in a two-level
 // inline chain follows the outer task to the host.
 func TestHeavyTaskChildFollowsHostAtTwoLevels(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, `  outer:
     heavy: true
     remote: true
@@ -232,6 +236,7 @@ func TestHeavyTaskChildFollowsHostAtTwoLevels(t *testing.T) {
 // TestHeavyTaskLocalChildIsNotMarkedHeavy: a child with enough cheap local
 // history stays here without entering either heavy queue.
 func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, `  outer:
     heavy: true
     remote: true
@@ -259,6 +264,7 @@ func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
 // The caller resolves the flags once. An explicit value replaces the
 // host's go env file, even when only the neutral default remains.
 func TestRemoteHeavyGOFLAGS(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, "  build:\n    heavy: true\n    run: [[sh, -c, 'go env GOFLAGS > flags']]\n")
 	caller, host := filepath.Join(state, "caller.env"), filepath.Join(state, "host.env")
 	writeFile(t, host, "GOFLAGS=-race -p=1\n")
@@ -280,6 +286,7 @@ func TestRemoteHeavyGOFLAGS(t *testing.T) {
 // Task flags survive expansion. A host without a thread count keeps
 // the caller's defaults.
 func TestHeavyTaskOnHostThreads(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		threads int
 		env     string
@@ -315,6 +322,7 @@ func TestHeavyTaskOnHostThreads(t *testing.T) {
 // does not answer keep the heavy task on this machine, in its queue, said in
 // a line; anything else in GRAFT_HEAVY is an error.
 func TestHeavyTaskStaysHere(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, remoteTasks)
 	calm(t, state)
 	f.env = append(f.env, "GRAFT_HEAVY=local")
@@ -360,6 +368,7 @@ func TestHeavyTaskStaysHere(t *testing.T) {
 // the work tree root, --local and a subdirectory keep it here, and --local
 // alone is misuse.
 func TestExecHeavyRunsOnRemoteHost(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, remoteTasks)
 	cmd := []string{"sh", "-c", "echo exec=$GRAFT_THREADS heavy=$GRAFT_HEAVY >> out"}
 	if out := f.mustGraft(append([]string{"exec", "--heavy", "--"}, cmd...)...); !strings.Contains(out, "graft: exec: heavy, on pc (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local runs here, for what only this machine has)") {
@@ -420,6 +429,7 @@ func TestExecHeavyRunsOnRemoteHost(t *testing.T) {
 }
 
 func TestExecLocalNestedProjectTestUsesRemotePlacement(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"host", "remote-false", "host-unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			f, state := remoteRepo(t, 8, `  test:
@@ -472,6 +482,7 @@ func TestExecLocalNestedProjectTestUsesRemotePlacement(t *testing.T) {
 }
 
 func TestRemoteCmdHostOriginCannotBeOverriddenByTaskEnv(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, `  build:
     heavy: true
     env: {GRAFT_HEAVY_ORIGIN: exec}
@@ -522,6 +533,7 @@ exec "$@"
 }
 
 func TestExecLocalWarningAndStatsMark(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, command, host string
 		local, warning      bool
@@ -656,6 +668,7 @@ func btoi(value bool) int {
 // TestRemoteThreadsLeftToHost: with threads 0 a step on the host gets no
 // GRAFT_THREADS, and one that uses {threads} is refused.
 func TestRemoteThreadsLeftToHost(t *testing.T) {
+	t.Parallel()
 	f, _ := remoteRepo(t, 0, `  bare:
     heavy: true
     run: [[sh, -c, 'echo threads=$GRAFT_THREADS >> out']]
@@ -700,6 +713,7 @@ func releasable(t *testing.T, f *fixture) {
 // commit message file stays here, where the file is: the gate of a release
 // commit, which gets the release's message.
 func TestGateTaskReadingMessageStaysHere(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
 	f, host := remoteRepo(t, 8, `  msg:
@@ -721,6 +735,7 @@ func TestGateTaskReadingMessageStaysHere(t *testing.T) {
 // when: always, graft exec --heavy in a directory that is no git work tree
 // runs here and never calls run, which would send the whole directory.
 func TestExecHeavyOutsideTreeStaysHere(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, remoteTasks)
 	calm(t, state)
 	// run names {root}, as worker pc --tree does: without the fix the

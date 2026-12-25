@@ -46,6 +46,7 @@ func requireNoAnswer(t *testing.T, what, out string, code int) {
 
 // The promised status is the number 3, not whatever the constant says.
 func TestWorktreeCheckExitNumber(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("number")
 	writeFile(t, filepath.Join(path, "out", "file"), "x")
@@ -55,6 +56,7 @@ func TestWorktreeCheckExitNumber(t *testing.T) {
 }
 
 func TestWorktreeCheckJSONKeepsExistingFieldsWithoutReason(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("json-fields")
 	writeFile(t, filepath.Join(path, "sub", "keep"), "unique\n")
@@ -81,6 +83,7 @@ func TestWorktreeCheckJSONKeepsExistingFieldsWithoutReason(t *testing.T) {
 }
 
 func TestWorktreeCheckEmptyLists(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	_, code, out := worktreeCheckJSON(t, f, f.work, add("lists"))
 	if code != 0 {
@@ -115,6 +118,7 @@ func TestWorktreeCheckCallerGitEnvironment(t *testing.T) {
 
 // The deleted-branch path through check, and its git dir, not only clean's.
 func TestWorktreeCheckSubmoduleCommits(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("modules")
 	deinitializedSubmodule(t, f, path)
@@ -127,6 +131,7 @@ func TestWorktreeCheckSubmoduleCommits(t *testing.T) {
 // A config in the tree must not choose whose rules judge the tree, nor stop the
 // answer when it is broken.
 func TestWorktreeCheckTrunkFoundByMainWorktree(t *testing.T) {
+	t.Parallel()
 	files := worktreeCheckFiles()
 	files[".graft.yaml"] = "schema: 1\nversion: {mode: file}\nenvs: {local: {}}\ndeploy:\n  remote: origin\n  targets:\n    test: {env: local, run: [\"true\"]}\n"
 	f, add := newWorktreeCleanFixture(t, files)
@@ -162,6 +167,7 @@ func TestWorktreeCheckTrunkFoundByMainWorktree(t *testing.T) {
 }
 
 func TestWorktreeCheckMainWorktreeRules(t *testing.T) {
+	t.Parallel()
 	files := worktreeCheckFiles()
 	f, add := newWorktreeCleanFixture(t, files)
 	path := add("too-old")
@@ -176,6 +182,7 @@ func TestWorktreeCheckMainWorktreeRules(t *testing.T) {
 // The state of an operation and commits only HEAD reaches go with the git dir,
 // and git status --porcelain shows neither.
 func TestWorktreeCheckOperationAndDetachedCommits(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	rebasing := add("rebasing")
 	if err := os.Mkdir(filepath.Join(worktreeGitDirOf(t, f, rebasing), "rebase-merge"), 0o755); err != nil {
@@ -211,6 +218,7 @@ func TestWorktreeCheckOperationAndDetachedCommits(t *testing.T) {
 // A change under assume-unchanged or skip-worktree is not in git status; what a
 // sparse checkout leaves out is not on disk, and not a change.
 func TestWorktreeHiddenChanges(t *testing.T) {
+	t.Parallel()
 	for flag, name := range map[string]string{"--assume-unchanged": "assumed", "--skip-worktree": "skipped"} {
 		f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 		path := add(name)
@@ -247,6 +255,7 @@ func TestWorktreeHiddenChanges(t *testing.T) {
 
 // git ls-files warns of a folder it cannot read and exits 0.
 func TestWorktreeUnreadableOutsideIgnored(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("needs a folder this user cannot read, and clean's process check reads /proc")
 	}
@@ -270,6 +279,7 @@ func TestWorktreeUnreadableOutsideIgnored(t *testing.T) {
 }
 
 func TestWorktreeCheckUnreadableSubmodule(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("needs a folder this user cannot read")
 	}
@@ -291,6 +301,7 @@ func TestWorktreeCheckUnreadableSubmodule(t *testing.T) {
 
 // A .git leading to a neighbour's git dir would answer for the neighbour.
 func TestWorktreeCheckForeignGitDir(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	neighbour := worktreeGitDirOf(t, f, add("neighbour"))
 	path := add("foreign")
@@ -303,6 +314,7 @@ func TestWorktreeCheckForeignGitDir(t *testing.T) {
 }
 
 func TestWorktreeCheckEmptyPathAndRelativeToC(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("relative")
 	writeFile(t, filepath.Join(path, "out", "file"), "x")
@@ -322,6 +334,7 @@ func TestWorktreeCheckEmptyPathAndRelativeToC(t *testing.T) {
 // Past the limit the roots are only named or counted, and the age is unknown: a
 // date from what the walk reached would look like the newest.
 func TestWorktreeCheckPastTheLimit(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("past-limit")
 	for i := range 1001 {
@@ -347,6 +360,7 @@ func TestWorktreeCheckPastTheLimit(t *testing.T) {
 // In a partial clone a blob it lacks would be fetched from the remote: the check
 // says it cannot tell instead.
 func TestWorktreeCheckPartialCloneStaysOffline(t *testing.T) {
+	t.Parallel()
 	f, _ := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	remote := f.git("remote", "get-url", "origin")
 	f.gitIn(remote, "config", "uploadpack.allowFilter", "true")
@@ -384,6 +398,7 @@ func treeCommit(f *fixture, path, message string, flags ...string) {
 }
 
 func TestWorktreeCheckAndCleanUseSameContentVerdict(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name, kind string
 		wantClear  bool
@@ -428,6 +443,7 @@ func TestWorktreeCheckAndCleanUseSameContentVerdict(t *testing.T) {
 }
 
 func TestWorktreeCheckUsesTrunkVersionExclusions(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n", "sub/keep": "x\n",
@@ -451,6 +467,7 @@ func cleanClearCode(clear bool) int {
 
 // What git status shows is lost too, whatever it is set to hide.
 func TestWorktreeCheckChanges(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	edited := add("edited-file")
 	writeFile(t, filepath.Join(edited, "sub", "keep"), "edited\n")
@@ -472,6 +489,7 @@ func TestWorktreeCheckChanges(t *testing.T) {
 }
 
 func TestWorktreeCheckOperations(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	for _, op := range []struct{ marker, name string }{
 		{"rebase-merge/x", "rebase"},
@@ -497,6 +515,7 @@ func TestWorktreeCheckOperations(t *testing.T) {
 }
 
 func TestWorktreeCheckCommitsThatStay(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	for name, keep := range map[string]func(path string){
 		"a tag":    func(path string) { f.gitIn(path, "tag", "kept-by-tag") },
@@ -518,6 +537,7 @@ func TestWorktreeCheckCommitsThatStay(t *testing.T) {
 // A branch deleted under a tree leaves its commits to the tree's reflog; a new
 // orphan branch has nothing to lose; a HEAD leading nowhere is no answer.
 func TestWorktreeCheckHeadStates(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	deleted := add("deleted")
 	writeFile(t, filepath.Join(deleted, "sub", "keep"), "unique reflog content\n")
@@ -551,6 +571,7 @@ func TestWorktreeCheckHeadStates(t *testing.T) {
 }
 
 func TestWorktreeOwnRefs(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("own-ref")
 	treeCommit(f, path, "chore: under its ref")
@@ -580,6 +601,7 @@ func TestWorktreeOwnRefs(t *testing.T) {
 }
 
 func TestWorktreeCheckRelativeGitdirAndNoMainConfig(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("relative-link")
 	admin := worktreeGitDirOf(t, f, path)
@@ -602,6 +624,7 @@ func TestWorktreeCheckRelativeGitdirAndNoMainConfig(t *testing.T) {
 
 // Removing a tree takes a tree inside it, whatever rules let its folder go.
 func TestWorktreeNested(t *testing.T) {
+	t.Parallel()
 	files := worktreeCheckFiles()
 	files[".graft.yaml"] = "schema: 1\nversion: {mode: file}\nworktree:\n  disposable: [/trees/]\n"
 	files[".gitignore"] = "trees/\n"
@@ -628,6 +651,7 @@ func TestWorktreeNested(t *testing.T) {
 // A sparse definition must not make a change on disk look merged: git add -A
 // leaves such a file out.
 func TestWorktreeCleanSparseChange(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("sparse-change")
 	f.gitIn(path, "sparse-checkout", "set", "--no-cone", "/VERSION", "/.gitignore", "/.graft.yaml")
@@ -641,6 +665,7 @@ func TestWorktreeCleanSparseChange(t *testing.T) {
 // Clean run from a linked tree must not let that tree choose whose rules judge
 // its neighbours.
 func TestWorktreeCleanTrunkFoundByMainWorktree(t *testing.T) {
+	t.Parallel()
 	deploy := func(remote string) string {
 		return "schema: 1\nversion: {mode: file}\nenvs: {local: {}}\ndeploy:\n  remote: " + remote + "\n  targets:\n    test: {env: local, run: [\"true\"]}\n"
 	}
@@ -671,6 +696,7 @@ func TestWorktreeCleanTrunkFoundByMainWorktree(t *testing.T) {
 // git lists an unreadable tree as prunable, and git worktree prune has no way to
 // spare it.
 func TestWorktreeCleanUnreadableTreeNotPruned(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("needs a folder this user cannot read, and clean's process check reads /proc")
 	}
@@ -703,6 +729,7 @@ func TestWorktreeCleanUnreadableTreeNotPruned(t *testing.T) {
 // What stands at a tree's path counts as there however it looks: git would
 // prune each of these, and the record is all that finds the data again.
 func TestWorktreeCleanNotPrunedWhatStandsThere(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("needs a folder this user cannot read, and clean's process check reads /proc")
 	}
@@ -749,6 +776,7 @@ func TestWorktreeCleanNotPrunedWhatStandsThere(t *testing.T) {
 // A file broken in the main worktree does not stop a run told its trunk, and a
 // run that needs the file says which it is.
 func TestWorktreeCleanBrokenMainConfig(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	path := add("linked")
 	writeFile(t, filepath.Join(f.work, ".graft.yaml"), "schema: 1\nversion: [\n")
@@ -763,6 +791,7 @@ func TestWorktreeCleanBrokenMainConfig(t *testing.T) {
 // A file outside the sparse definition is neither committed nor called a change
 // the gate saw: add -A leaves it out on both sides.
 func TestCommitSparseChangeNotCalledLeftOut(t *testing.T) {
+	t.Parallel()
 	files := worktreeCheckFiles()
 	files["keep/k.txt"] = "k\n"
 	files["other/o.txt"] = "o\n"
@@ -783,6 +812,7 @@ func TestCommitSparseChangeNotCalledLeftOut(t *testing.T) {
 // Clean run from a hook of a linked tree judges the neighbours by their own git
 // dir, not the hook's.
 func TestWorktreeCleanFromAHook(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, worktreeCheckFiles())
 	caller := add("caller")
 	rebasing := add("neighbour-rebasing")

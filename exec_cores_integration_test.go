@@ -33,6 +33,7 @@ func TestExecCoresUsesMeasuredLoad(t *testing.T) {
 }
 
 func TestExecCoresUsage(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	for _, tc := range []struct {
 		args []string

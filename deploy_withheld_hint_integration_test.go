@@ -82,6 +82,7 @@ func commitItemsHasHint(output, hint string) bool {
 }
 
 func TestDeployCheckWithheldHintCommitItems(t *testing.T) {
+	t.Parallel()
 	d, w, marker, _ := withheldHintFixture(t, true)
 	// Keep PROJ-1 out of the approved version while PROJ-2 selects it.
 	d.jira.mu.Lock()
@@ -100,6 +101,7 @@ func TestDeployCheckWithheldHintCommitItems(t *testing.T) {
 }
 
 func TestWithheldRefusalSectionDoesNotDependOnSectionOrder(t *testing.T) {
+	t.Parallel()
 	commitItems := "- deploy prod: nothing was deployed: approved release: commit-items: commits outside an approved release:\n    withheld marker hint\n  Their items:\n    item details\n  remedy"
 	versionTop := "- version-top: PROJ-2 is In Progress"
 	for _, output := range []string{commitItems + "\n" + versionTop, versionTop + "\n" + commitItems} {
@@ -114,6 +116,7 @@ func TestWithheldRefusalSectionDoesNotDependOnSectionOrder(t *testing.T) {
 }
 
 func TestDeployCheckWithheldHintVersionTop(t *testing.T) {
+	t.Parallel()
 	d, w, marker, _ := withheldHintFixture(t, false)
 	d.jira.mu.Lock()
 	d.jira.fixVersions["PROJ-1"] = nil
@@ -131,6 +134,7 @@ func TestDeployCheckWithheldHintVersionTop(t *testing.T) {
 }
 
 func TestDeployCheckWithheldHintSSH(t *testing.T) {
+	t.Parallel()
 	var withheldSHA, deployedSHA string
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(versionGateConfig(state, q),
@@ -191,6 +195,7 @@ func TestDeployCheckWithheldHintSSH(t *testing.T) {
 }
 
 func TestDeployCheckWithheldHintMixedSelectionDoesNotNameOtherCommit(t *testing.T) {
+	t.Parallel()
 	d, w, marker, _ := withheldHintFixture(t, false)
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-1"] = "Ready for release"
@@ -209,6 +214,7 @@ func TestDeployCheckWithheldHintMixedSelectionDoesNotNameOtherCommit(t *testing.
 }
 
 func TestDeployAndCheckReportAllVersionTopBlockers(t *testing.T) {
+	t.Parallel()
 	d, withheld, _, _ := withheldHintFixture(t, false)
 	d.jira.setVersions([]map[string]any{
 		{"id": "current", "name": "Product 1.0"},
@@ -243,6 +249,7 @@ func TestDeployAndCheckReportAllVersionTopBlockers(t *testing.T) {
 }
 
 func TestDeployAndCheckReportCommitStatusHumanAndWindowBlockersTogether(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		out := versionConfig(state, q)
 		return strings.Replace(out,

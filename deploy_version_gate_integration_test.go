@@ -15,6 +15,7 @@ func versionGateConfig(state string, q func(string) string) string {
 }
 
 func TestDeployVersionGateVersionOnlyBumpAfterMerge(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		out := strings.Replace(deployConfig(state, q), "version: {mode: file}", `version: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}`, 1)
 		return strings.Replace(out, "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], ignore_paths: ["docs/**"]}`, 1)
@@ -44,6 +45,7 @@ func TestDeployVersionGateVersionOnlyBumpAfterMerge(t *testing.T) {
 }
 
 func TestDeployReleaseVersion(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], label_statuses: {internal: [Ready for release]}, ignore_paths: ["docs/**"], version: {match: '^Product[ .]?\d\d\.\d\d\.\d\d$', manual: ['QA smoke on TEST passed'], refs: {version-subtasks: '2.2'}}}`, 1)
 	}
@@ -165,6 +167,7 @@ func TestDeployReleaseVersion(t *testing.T) {
 }
 
 func TestDeployReleaseVersionHumanCheck(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}",
 			`approved_release: {statuses: [Ready for release, Done], label_statuses: {release-candidate: [Accepted]}, version: {match: '^Product', human_check: {from: [Testing], labels: [noqa, internal]}}}`, 1)
@@ -287,6 +290,7 @@ func TestDeployReleaseVersionHumanCheck(t *testing.T) {
 }
 
 func TestDeployReleaseVersionHumanCheckDoneOutsideApprovedStatuses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                 string
 		status               string
@@ -409,6 +413,7 @@ func TestDeployReleaseVersionHumanCheckStopsDeployAndComparesAuthor(t *testing.T
 }
 
 func TestDeployReleaseVersionHumanCheckHistoryEdges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		status     string
@@ -452,6 +457,7 @@ func TestDeployReleaseVersionHumanCheckHistoryEdges(t *testing.T) {
 }
 
 func TestDeployReleaseVersionHumanCheckBeforeVersionApprovalWithPrefix(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}",
 			`approved_release: {prefix: "Product", statuses: [Ready for release, Done], version: {match: '^Product', human_check: {from: [Testing], labels: [noqa, internal]}}}`, 1)
@@ -472,6 +478,7 @@ func TestDeployReleaseVersionHumanCheckBeforeVersionApprovalWithPrefix(t *testin
 }
 
 func TestDeployReleaseVersionHumanCheckReportsCurrentStatusAuthor(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}",
 			`approved_release: {statuses: [Ready for release, Done], version: {match: '^Product', human_check: {from: [Testing], labels: [noqa, internal]}}}`, 1)
@@ -498,6 +505,7 @@ func TestDeployReleaseVersionHumanCheckReportsCurrentStatusAuthor(t *testing.T) 
 }
 
 func TestDeployUnapprovedVersionFailuresOnPage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, parentStatus string
 		approvers          []string
@@ -555,6 +563,7 @@ func TestDeployUnapprovedVersionFailuresOnPage(t *testing.T) {
 }
 
 func TestDeployReleaseVersionSkippedParentAndIgnoredCommits(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], ignore_paths: ["docs/**"], non_release_parents: [PROJ-40], version: {}}`, 1)
 	}
@@ -587,6 +596,7 @@ func TestDeployReleaseVersionSkippedParentAndIgnoredCommits(t *testing.T) {
 }
 
 func TestDeployReleaseVersionAllowsDormantTestingParentWithOpenSubtask(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], dormant: [{key: PROJ-123, reason: disabled parent}], version: {match: '^Product'}}`, 1)
 	}
@@ -612,6 +622,7 @@ func TestDeployReleaseVersionAllowsDormantTestingParentWithOpenSubtask(t *testin
 }
 
 func TestDeployReleaseVersionOutsideDormantEntryIsLinkedToLiveVersion(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		base := versionGateConfig(state, q)
 		return strings.Replace(base, "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], version: {match: '^Product'}, dormant: [{key: PROJ-60, reason: disabled checkout, disabled_by: checkout.v2 is off, outside_version: 'Product 05.11.26'}]}`, 1)
@@ -633,6 +644,7 @@ func TestDeployReleaseVersionOutsideDormantEntryIsLinkedToLiveVersion(t *testing
 }
 
 func TestDeployReleaseVersionHotfix(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		return strings.Replace(releaseConfig(state, q), "approved_release: {statuses: [Ready for release, Done], ignore_paths: [\"docs/**\"]}", "approved_release: {statuses: [Ready for release, Done], ignore_paths: [\"docs/**\"], version: {manual: ['manual release check']}}", 1)
 	}
@@ -656,6 +668,7 @@ func TestDeployReleaseVersionHotfix(t *testing.T) {
 }
 
 func TestDeployCheckParentVersionFiles(t *testing.T) {
+	t.Parallel()
 	cfg := func(state string, q func(string) string) string {
 		out := strings.Replace(deployConfig(state, q), "version: {mode: file}", `version: {mode: file, file: VERSION, sync: [{path: frontend/package.json, format: json, key: [version]}, {path: frontend/package-lock.json, format: json, key: [version]}, {path: frontend/package-lock.json, format: json, key: [packages, '', version]}]}`, 1)
 		return strings.Replace(out, "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], ignore_paths: [".graft.yaml", "docs/**", "*.md", ".claude/**"], non_release_parents: [PROJ-1]}`, 1)

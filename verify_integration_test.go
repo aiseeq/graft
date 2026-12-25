@@ -11,6 +11,7 @@ import (
 )
 
 func TestVerifyStackDependencyAndStep(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `verify:
   full: [e2e, nested]
   subsets: [smoke]
@@ -50,6 +51,7 @@ tasks:
 }
 
 func TestVerifyRunHistory(t *testing.T) {
+	t.Parallel()
 	f, journal := statsRepo(t, `verify:
   full: [unit]
   none: ['docs/**']
@@ -130,6 +132,7 @@ test ! -f .git/fail
 }
 
 func TestVerifyFlakyReport(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `verify: {full: [web]}
 tasks:
   web:

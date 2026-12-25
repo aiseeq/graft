@@ -63,6 +63,7 @@ func statsRepo(t *testing.T, config string) (*fixture, string) {
 }
 
 func TestLightStatsMarksCommitAndAmendAgainstCommitLimit(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "limits: {commit: 1ns}\n")
 	if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
 		t.Fatalf("commit: exit %d\n%s", code, out)
@@ -91,6 +92,7 @@ func TestLightStatsMarksCommitAndAmendAgainstCommitLimit(t *testing.T) {
 }
 
 func TestStatsByRepoRejectsReportModeFlags(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "")
 	for _, args := range [][]string{
 		{"--all", "--by", "repo", "--task", "build"},
@@ -137,6 +139,7 @@ func resourceStats(lines []statsLine) []statsLine {
 }
 
 func TestBuiltinStatsAndLeaksWriteCommandRecords(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "tasks:\n  one:\n    run: ["+helperStep("ok")+"]\n")
 	if _, code := f.graft("", "stats"); code != 0 {
 		t.Fatalf("graft stats exit = %d", code)
@@ -161,6 +164,7 @@ func TestBuiltinStatsAndLeaksWriteCommandRecords(t *testing.T) {
 // A light task of .graft.yaml that ran over limits.light says so at its end,
 // whether it failed or not, and keeps its exit code; a marked task does not.
 func TestLightTaskOverTheLimitSaysSoEvenWhenItFails(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "tasks:\n  build:\n    run: ["+helperStep("fail")+"]\n  lint:\n    run: ["+helperStep("ok")+"]\n  test:\n    heavy: true\n    run: ["+helperStep("ok")+"]\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "limits:\n  light: 1ns\n")
@@ -185,6 +189,7 @@ func TestLightTaskOverTheLimitSaysSoEvenWhenItFails(t *testing.T) {
 // A graft a gate step starts runs inside the gate, where nothing will be
 // refused: it gets no light line, while the same task run directly does.
 func TestLightTaskInsideTheGateSaysNothing(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "tasks:\n  build:\n    run: ["+helperStep("ok")+"]\ngate:\n  - {sh: 'graft build 2>> nested.err'}\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "limits:\n  light: 1ns\n")
@@ -203,6 +208,7 @@ func TestLightTaskInsideTheGateSaysNothing(t *testing.T) {
 // graft exec -- graft build prints one light line, the nested graft's, which
 // names the task.
 func TestLightLineOnceForExecOfGraft(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "tasks:\n  build:\n    run: ["+helperStep("ok")+"]\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "limits:\n  light: 1ns\n")
@@ -229,6 +235,7 @@ func realRoot(t *testing.T, f *fixture) string {
 func near(a, b float64) bool { return math.Abs(a-b) < 0.002 }
 
 func TestTasksRecordResourceUse(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, `gate:
   - task: pair
 tasks:
@@ -319,6 +326,7 @@ tasks:
 // max_rss_mb is the peak of one of them; tree_mem_mb, the peak of their sum,
 // shows four 64 MB processes at about 256 MB.
 func TestStepMemoryOfTheProcessTree(t *testing.T) {
+	t.Parallel()
 	skipWaitInShort(t)
 
 	hold := helperBin + " hold 64 1500"
@@ -388,6 +396,7 @@ func TestStatsRecordTheMachineLoad(t *testing.T) {
 }
 
 func TestStatsFileRotates(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, `tasks:
   one:
     run: [`+helperStep("ok")+`]
@@ -434,6 +443,7 @@ func TestStatsFileRotates(t *testing.T) {
 }
 
 func TestStatsFailureDoesNotFailTheTask(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, `tasks:
   one:
     run: [`+helperStep("ok")+`, `+helperStep("ok")+`]
@@ -453,6 +463,7 @@ func TestStatsFailureDoesNotFailTheTask(t *testing.T) {
 }
 
 func TestStatsCommand(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "tasks:\n  one:\n    run: ["+helperStep("ok")+"]\n")
 	root := realRoot(t, f)
 	other := filepath.Join(f.base, "other")
@@ -558,6 +569,7 @@ func TestStatsCommand(t *testing.T) {
 }
 
 func TestStatsProjectPrefilterCLICompatibility(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "")
 	root := realRoot(t, f)
 	other := filepath.Join(f.base, "other")
@@ -645,6 +657,7 @@ func TestStatsProjectPrefilterCLICompatibility(t *testing.T) {
 }
 
 func TestStatsAllByRepoCombinesCopiesFromRecords(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "")
 	now := time.Now().Truncate(time.Second)
 	mem := func(value float64) *float64 { return &value }
@@ -699,6 +712,7 @@ func TestStatsAllByRepoCombinesCopiesFromRecords(t *testing.T) {
 // outer graft as its parent, and the breakdown of the outer task shows the
 // inner graft's outermost task as a row of its own.
 func TestStatsNestedGraft(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "tasks:\n  outer:\n    run: [[graft, inner]]\n  inner:\n    deps: [leaf]\n    run: ["+helperStep("ok")+"]\n  leaf:\n    run: ["+helperStep("ok")+"]\n")
 	f.mustGraft("outer")
 	runs := map[string]statsLine{}
@@ -727,6 +741,7 @@ func TestStatsNestedGraft(t *testing.T) {
 // failed, and that then passed, is a flaky task; two runs by hand are not a
 // rerun, nor is a task that failed every time.
 func TestStatsRerunsAreFlaky(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "tasks:\n"+
 		"  retrying:\n    run:\n      - "+helperStep("touch", "m")+"\n      - {sh: 'graft flaky || { rm m; graft flaky; }'}\n"+
 		"  hopeless:\n    run: [{sh: 'graft broken || graft broken'}]\n"+
@@ -758,6 +773,7 @@ func TestStatsRerunsAreFlaky(t *testing.T) {
 
 // TestProjectLimitsOverrideUserConfig checks source and project precedence.
 func TestProjectLimitsOverrideUserConfig(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "limits:\n  gate: 200ms\n  task: 400ms\ngate:\n  - sh: sleep 0.3\ntasks:\n  slow:\n    run: [[sh, -c, 'sleep 0.5']]\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "limits: {gate: 50ms, task: 50ms}\n")
@@ -791,6 +807,7 @@ func TestProjectLimitsOverrideUserConfig(t *testing.T) {
 // without the waits, and a run over its limit says so as it ends; a task
 // under its limit and a broken down task carry no mark.
 func TestStatsMarkTasksOverTheLimits(t *testing.T) {
+	t.Parallel()
 	skipWaitInShort(t)
 
 	f, _ := statsRepo(t, "gate:\n  - sh: sleep 0.3\ntasks:\n  slow:\n    run: [[sh, -c, 'sleep 0.5']]\n  quick:\n    run: ["+helperStep("ok")+"]\n")
@@ -836,6 +853,7 @@ func TestStatsMarkTasksOverTheLimits(t *testing.T) {
 // TestRunOverLimitOnce: only the outermost task of a run is held to its
 // limit, its deps counting in it, and a failed run is held too.
 func TestRunOverLimitOnce(t *testing.T) {
+	t.Parallel()
 	f, _ := statsRepo(t, "tasks:\n  outer:\n    deps: [slow]\n    run: ["+helperStep("ok")+"]\n  slow:\n    run: [[sh, -c, 'sleep 0.3']]\n  broken:\n    run: [[sh, -c, 'sleep 0.3; exit 3']]\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "limits: {task: 200ms}\n")
@@ -850,6 +868,7 @@ func TestRunOverLimitOnce(t *testing.T) {
 }
 
 func TestStatsValueCommand(t *testing.T) {
+	t.Parallel()
 	f, path := statsRepo(t, "tasks: {}\n")
 	now := time.Now()
 	root := realRoot(t, f)
@@ -1048,6 +1067,7 @@ func TestStatsOrphanedNestedWaitCountsAsTopLevel(t *testing.T) {
 }
 
 func TestStatsParentMustContainChildInterval(t *testing.T) {
+	t.Parallel()
 	f, path := statsRepo(t, "tasks: {}\n")
 	root := realRoot(t, f)
 	stamp := func(s string) time.Time {

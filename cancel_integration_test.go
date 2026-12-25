@@ -115,6 +115,7 @@ func TestCancelOwnOrphanedRun(t *testing.T) {
 // A run that does its work to the end after the signal is not called
 // cancelled.
 func TestCancelOfARunThatFinishes(t *testing.T) {
+	t.Parallel()
 	f, dir := newRepo(t, map[string]string{"f": ""}), t.TempDir()
 	f.env = append(f.env, "XDG_CACHE_HOME="+t.TempDir(), "STATE="+dir, "CLAUDE_CODE_SESSION_ID=own-"+filepath.Base(dir))
 	run := exec.Command(graftBin, "exec", "--", "sh", "-c", `trap 'echo > "$STATE/done"; exit 0' INT TERM
@@ -143,6 +144,7 @@ while :; do sleep 0.05; done`)
 // deploy would break off halfway. Once the deploy ended, what it left is an
 // ordinary run.
 func TestCancelLeavesDeployAlone(t *testing.T) {
+	t.Parallel()
 	// The orphan below is adopted by the test, not by the session manager.
 	if err := akitproc.BecomeChildSubreaper(); err != nil {
 		t.Fatal(err)
@@ -236,6 +238,7 @@ wait $child && wait $unmarked && echo > "$STATE/deployed"
 }
 
 func TestCancelRefusesWhatIsNoRun(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	if out, code := f.graft("", "cancel", strconv.Itoa(os.Getpid())); code == 0 || !strings.Contains(out, "not a running command of graft") {
 		t.Errorf("cancel of a test binary: exit %d\n%s", code, out)
@@ -248,6 +251,7 @@ func TestCancelRefusesWhatIsNoRun(t *testing.T) {
 // The command ended, its output found no reader (a dead ssh session holds
 // the pipe): SIGTERM still ends graft within seconds.
 func TestSignalEndsGraftWithUnreadOutput(t *testing.T) {
+	t.Parallel()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

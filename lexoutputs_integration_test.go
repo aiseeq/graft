@@ -9,6 +9,7 @@ import (
 )
 
 func TestLexOutputsGate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		files      map[string]string
@@ -87,7 +88,7 @@ func TestLexOutputsGate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			f.env = []string{"PATH=" + path, "LEX_ARGS_FILE=" + argsFile, "LEX_EXIT_CODE=" + tc.exit}
+			setFixtureEnv(f, "PATH="+path, "LEX_ARGS_FILE="+argsFile, "LEX_EXIT_CODE="+tc.exit)
 			out, code := f.graft("", "gate")
 			if code != tc.wantCode {
 				t.Fatalf("exit %d, want %d:\n%s", code, tc.wantCode, out)
@@ -131,6 +132,7 @@ func TestLexOutputsGate(t *testing.T) {
 }
 
 func TestLightCommitAndAmendLexCheckStagedMarkdown(t *testing.T) {
+	t.Parallel()
 	codex := filepath.ToSlash(filepath.Join(t.TempDir(), "codex"))
 	manifest := filepath.Join(filepath.FromSlash(codex), "manifest")
 	if err := os.MkdirAll(manifest, 0755); err != nil {
@@ -153,7 +155,7 @@ func TestLightCommitAndAmendLexCheckStagedMarkdown(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\necho 'projectA-CLAUDE.md: edited by hand'\nexit 1\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			f.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+			setFixtureEnv(f, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			var out string
 			var code int
 			if mode == "commit" {
@@ -169,6 +171,7 @@ func TestLightCommitAndAmendLexCheckStagedMarkdown(t *testing.T) {
 }
 
 func TestLightCommitSkipsLexWithoutStagedMarkdown(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"main.go", "old.md"} {
 		t.Run(path, func(t *testing.T) {
 			files := map[string]string{
@@ -191,7 +194,7 @@ func TestLightCommitSkipsLexWithoutStagedMarkdown(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\nprintf called >> '"+argsFile+"'\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			f.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+			setFixtureEnv(f, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
 				t.Fatalf("commit: exit %d\n%s", code, out)
 			}
@@ -203,6 +206,7 @@ func TestLightCommitSkipsLexWithoutStagedMarkdown(t *testing.T) {
 }
 
 func TestLightCommitDoesNotRaiseModules(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.mod":      "module example.com/projectA\n\ngo 1.24.0\n\nrequire example.com/m v1.0.0\n",
@@ -215,7 +219,7 @@ func TestLightCommitDoesNotRaiseModules(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(shim), 0755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "XDG_CONFIG_HOME=" + configDir}
+	setFixtureEnv(f, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "XDG_CONFIG_HOME="+configDir)
 	if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
 		t.Fatalf("commit: exit %d\n%s", code, out)
 	}
@@ -225,6 +229,7 @@ func TestLightCommitDoesNotRaiseModules(t *testing.T) {
 }
 
 func TestLexOutputsDoesNotListAdditionalWorktreesWithoutHeaders(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"notes.md":    "ordinary notes\n",
@@ -239,11 +244,11 @@ func TestLexOutputsDoesNotListAdditionalWorktreesWithoutHeaders(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{
-		"PATH=" + shimDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"GIT_CALLS_FILE=" + callFile,
-		"REAL_GIT=" + realGit,
-	}
+	setFixtureEnv(f,
+		"PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GIT_CALLS_FILE="+callFile,
+		"REAL_GIT="+realGit,
+	)
 	out, code := f.graft("", "gate")
 	if code != 0 {
 		t.Fatalf("gate: exit %d\n%s", code, out)
@@ -258,6 +263,7 @@ func TestLexOutputsDoesNotListAdditionalWorktreesWithoutHeaders(t *testing.T) {
 }
 
 func TestLexOutputsSkipsMarkdownSymlinkToDirectory(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 	target := filepath.Join(f.work, "target")
 	if err := os.Mkdir(target, 0755); err != nil {
@@ -273,6 +279,7 @@ func TestLexOutputsSkipsMarkdownSymlinkToDirectory(t *testing.T) {
 }
 
 func TestLexOutputsUsesMainCheckoutForWorktree(t *testing.T) {
+	t.Parallel()
 	codexDir := filepath.ToSlash(filepath.Join(t.TempDir(), "synthetic-codex"))
 	manifestDir := filepath.Join(filepath.FromSlash(codexDir), "manifest")
 	if err := os.MkdirAll(manifestDir, 0755); err != nil {
@@ -295,7 +302,7 @@ func TestLexOutputsUsesMainCheckoutForWorktree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte(stub), 0755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"), "LEX_ARGS_FILE=" + argsFile}
+	setFixtureEnv(f, "PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"), "LEX_ARGS_FILE="+argsFile)
 
 	mainOut, mainCode := f.graft("", "gate")
 	if mainCode != 0 {
@@ -327,6 +334,7 @@ func TestLexOutputsUsesMainCheckoutForWorktree(t *testing.T) {
 }
 
 func TestLexOutputsResolvesMainCheckoutLayouts(t *testing.T) {
+	t.Parallel()
 	for _, layout := range []string{"submodule", "separate git dir", "separate git dir worktree", "separate git dir worktree without config", "submodule worktree"} {
 		t.Run(layout, func(t *testing.T) {
 			f := newRepo(t, map[string]string{})
@@ -344,7 +352,7 @@ func TestLexOutputsResolvesMainCheckoutLayouts(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte(stub), 0755); err != nil {
 				t.Fatal(err)
 			}
-			f.env = []string{"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"), "LEX_ARGS_FILE=" + argsFile}
+			setFixtureEnv(f, "PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"), "LEX_ARGS_FILE="+argsFile)
 			writeLexRepo := func(dir string) {
 				t.Helper()
 				if err := os.MkdirAll(dir, 0755); err != nil {
@@ -450,6 +458,7 @@ func TestLexOutputsResolvesMainCheckoutLayouts(t *testing.T) {
 // directory as ~/…, so public repositories carry no home path; the gate
 // checks it under HOME, once with a header naming the same codex in full.
 func TestLexOutputsExpandsHomeInHeader(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	codex := filepath.Join(home, ".claude", "codex")
 	if err := os.MkdirAll(filepath.Join(codex, "manifest"), 0o755); err != nil {
@@ -465,7 +474,7 @@ func TestLexOutputsExpandsHomeInHeader(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'lex synthetic'; exit 0; fi\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.env = []string{"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"), "LEX_ARGS_FILE=" + argsFile, "HOME=" + home}
+	setFixtureEnv(f, "PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"), "LEX_ARGS_FILE="+argsFile, "HOME="+home)
 	if out, code := f.graft("", "gate"); code != 0 {
 		t.Fatalf("gate exit %d:\n%s", code, out)
 	}

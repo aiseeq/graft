@@ -74,6 +74,7 @@ func installs(t *testing.T, dir string) int {
 // worktree's gets every path of the group as a link to the main worktree's
 // directory, and nothing is installed.
 func TestWorktreeLinkSameKey(t *testing.T) {
+	t.Parallel()
 	f, cache := linkRepo(t)
 	out := f.mustGraft("worktree", "add", "w/same")
 	wt := filepath.Join(cache, "worktrees", "work", "w-same")
@@ -98,6 +99,7 @@ func TestWorktreeLinkSameKey(t *testing.T) {
 // group that names it; a group whose key matches is not linked either when
 // that setup is its own too, since the setup installs its paths as well.
 func TestWorktreeLinkKeyDiffers(t *testing.T) {
+	t.Parallel()
 	f, cache := linkRepo(t)
 	f.git("checkout", "-q", "-b", "w/both")
 	writeFile(t, filepath.Join(f.work, "deps.lock"), "a 2\n")
@@ -138,6 +140,7 @@ func TestWorktreeLinkKeyDiffers(t *testing.T) {
 // TestWorktreeLinkMissingInMain: a path the main worktree does not have is
 // not linked; its group's setup runs.
 func TestWorktreeLinkMissingInMain(t *testing.T) {
+	t.Parallel()
 	f, cache := linkRepo(t)
 	if err := os.RemoveAll(filepath.Join(f.work, "e2e", "deps")); err != nil {
 		t.Fatal(err)
@@ -157,6 +160,7 @@ func TestWorktreeLinkMissingInMain(t *testing.T) {
 // it installs into the worktree and never into the main worktree's
 // directories.
 func TestWorktreeLinkSetupUnlinksFirst(t *testing.T) {
+	t.Parallel()
 	f, cache := linkRepo(t)
 	f.mustGraft("worktree", "add", "w/later")
 	wt := filepath.Join(cache, "worktrees", "work", "w-later")
@@ -177,6 +181,7 @@ func TestWorktreeLinkSetupUnlinksFirst(t *testing.T) {
 // after the worktree linked the group gets a warning from the gate that
 // names the path, the key and the setup task, and the gate still runs.
 func TestWorktreeLinkGateWarnsOfAStaleLink(t *testing.T) {
+	t.Parallel()
 	f, cache := linkRepo(t)
 	f.mustGraft("worktree", "add", "w/stale")
 	wt := filepath.Join(cache, "worktrees", "work", "w-stale")
@@ -204,6 +209,7 @@ func TestWorktreeLinkGateWarnsOfAStaleLink(t *testing.T) {
 // TestWorktreeLinkConfigErrors: a group without paths, key or setup, a path
 // the checkout tracks, and a setup that is not a task are errors.
 func TestWorktreeLinkConfigErrors(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, link, want string }{
 		{"no paths", "    - key: [deps.lock]\n      setup: install\n", "worktree.link"},
 		{"no key", "    - paths: [deps]\n      setup: install\n", "worktree.link"},

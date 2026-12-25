@@ -10,6 +10,7 @@ import (
 )
 
 func TestExecHeavyRecordsAdmission(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "")
 	if out, code := f.graft("", "exec", "--heavy", "--", "true"); code != 0 {
 		t.Fatalf("graft exec --heavy: exit %d\n%s", code, out)
@@ -69,6 +70,7 @@ func TestExecHeavyRecordsAdmission(t *testing.T) {
 }
 
 func TestExecHeavyRecordsCgroupPeak(t *testing.T) {
+	t.Parallel()
 	if os.PathSeparator != '/' {
 		t.Skip("heavy cgroup scopes are Linux only")
 	}

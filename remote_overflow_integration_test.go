@@ -58,6 +58,7 @@ func writeHostGlint(t *testing.T, state, host, path, sum string) {
 }
 
 func TestUserRemoteHeavyGlintGoesWhenInstallCopiedIt(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRootRepo(t, "  lint:\n    heavy: true\n    run: [[glint, check, ./...]]\n")
 	path, sum := fakeGlint(t, f)
 	writeHostGlint(t, state, "pc", path, sum)
@@ -73,6 +74,7 @@ func TestUserRemoteHeavyGlintGoesWhenInstallCopiedIt(t *testing.T) {
 }
 
 func TestUserRemoteHeavyGlintStaysWithoutTheSameCopy(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, sum, extra, vet, reason string }{
 		{"missing", "", "", "", "glint here ("},
 		{"different", strings.Repeat("a", 64), "", "", "glint here ("},
@@ -106,6 +108,7 @@ func TestUserRemoteHeavyGlintStaysWithoutTheSameCopy(t *testing.T) {
 // there would find no packages of the project; packages that are part of the
 // tree travel with it.
 func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
+	t.Parallel()
 	const linkConfig = "  deps:\n    run: [[\"true\"]]\nworktree:\n  link:\n    - {key: [a.go], paths: [web/node_modules], setup: deps}\n"
 	outside := func(t *testing.T, f *fixture, link string) {
 		if err := os.Symlink(filepath.Join(f.base, "main-packages"), link); err != nil {
@@ -165,6 +168,7 @@ func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
 }
 
 func TestUserRemoteHeavyGlintInASplitGate(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "")
 	path, sum := fakeGlint(t, f)
 	writeHostGlint(t, state, "pc", path, sum)
@@ -179,6 +183,7 @@ func TestUserRemoteHeavyGlintInASplitGate(t *testing.T) {
 }
 
 func TestInstallRecordsTheCopyOnTheHost(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	state, cache, cfgDir, fakebin := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
@@ -226,6 +231,7 @@ func TestInstallRecordsTheCopyOnTheHost(t *testing.T) {
 }
 
 func TestInstallRsyncUsesBoundedBatchSSH(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	state, cache, cfgDir, fakebin := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
@@ -519,6 +525,7 @@ func TestRemoteHeavyExecQueueTimeoutWaitIsInStats(t *testing.T) {
 }
 
 func TestRemoteHeavyOther125FailureRemainsWork(t *testing.T) {
+	t.Parallel()
 	f, statsFile, state := remoteWaitRepo(t, "", "")
 	marker := filepath.Join(state, "refused")
 	writeFile(t, filepath.Join(state, "run.sh"),
@@ -692,6 +699,7 @@ func callsOf(t *testing.T, state string) string {
 // TestUserRemoteHeavyTakesTheTask: the user config's remote_heavy takes a
 // heavy task and exec --heavy whether this machine is calm or busy.
 func TestUserRemoteHeavyTakesTheTask(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	for i, runnable := range []int{0, 30} {
 		setRunnable(t, filepath.Join(state, "proc"), runnable)
@@ -745,6 +753,7 @@ func TestUserRemoteTakesTasksBehindLoadQueue(t *testing.T) {
 // needs this machine, or whose writes graft could not see on the host, stays
 // here, unless the task says remote: true; it says why and waits in the queue.
 func TestUserRemoteHeavyKeepsOtherStepsHere(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	for _, task := range []string{"build", "script"} {
 		loaded(t, state)
@@ -765,6 +774,7 @@ func TestUserRemoteHeavyKeepsOtherStepsHere(t *testing.T) {
 }
 
 func TestHeavyAdmissionNoticeIsPrintedOnEveryStart(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	if out := f.mustGraft("script"); !strings.Contains(out, "graft: script: heavy, admitted after 0.") {
 		t.Errorf("calm admission notice missing or nonzero:\n%s", out)
@@ -819,6 +829,7 @@ func readBroken(t *testing.T, state string) []brokenLine {
 // session and the worker job that ran it. A task that fails on the host is
 // a failure, run once.
 func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	// The session is the tests' own (testClaudePID): a made-up CLAUDE_PID
 	// would make graft an orphan of a dead session to the machine's agent
@@ -892,6 +903,7 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 // TestProjectRemoteHeavyWinsOverTheUsers: a project's own remote_heavy
 // replaces the user's whole.
 func TestProjectRemoteHeavyWinsOverTheUsers(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	own := filepath.Join(state, "own-calls")
 	writeFile(t, filepath.Join(state, "own.sh"), `echo "$*" >> "`+own+`"`+"\nexec \"$@\"\n")
@@ -908,6 +920,7 @@ func TestProjectRemoteHeavyWinsOverTheUsers(t *testing.T) {
 // path on each host with rsync; a host it cannot reach warns and leaves the
 // binary installed here.
 func TestInstallCopiesToTheUsersHosts(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	state := t.TempDir()
@@ -997,6 +1010,7 @@ const inDirTasks = `  indir:
 // {root}, and then starts from the task's directory with the root filled
 // in; without {root} it stays here, as the line says.
 func TestUserRemoteHeavyRunsATaskInItsDirectoryWithRoot(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, inDirTasks)
 	f.write("sub/keep", "")
 	loaded(t, state)
@@ -1049,6 +1063,7 @@ func TestUserRemoteHeavyStopsACancelledStepWithSIGTERM(t *testing.T) {
 // machine's environment, so a go test sent there runs without the GOROOT
 // graft sets here for a -trimpath test; the test still finds its GOROOT.
 func TestUserRemoteHeavyTestFindsTheStandardLibrary(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	writeFile(t, filepath.Join(state, "run.sh"), `echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\nexec env -u GOROOT \"$@\"\n")
 	f := userRemoteRepoRun(t, "  unit:\n    heavy: true\n    run: [[go, test, -count=1, ./...]]\n", state, "[sh, "+yamlQuote(filepath.Join(state, "run.sh"))+"]")
@@ -1069,6 +1084,7 @@ func TestUserRemoteHeavyTestFindsTheStandardLibrary(t *testing.T) {
 // GOMAXPROCS set to the host's threads) and the ones graft exec --env names: FOO=1 graft exec --heavy -- go test does not see FOO
 // there, with --env FOO it does.
 func TestUserRemoteHeavyPassesTheVariablesNamed(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	// The host's environment lacks the caller's variables.
 	writeFile(t, filepath.Join(state, "run.sh"), `echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\nexec env -u FOO -u GOFLAGS \"$@\"\n")
@@ -1099,6 +1115,7 @@ func TestUserRemoteHeavyPassesTheVariablesNamed(t *testing.T) {
 // TestUserRemoteHeavyKeepsATaskReadingFilesOfThisMachine: a task whose cache
 // names files outside the tree reads them, and the host has none of them.
 func TestUserRemoteHeavyKeepsATaskReadingFilesOfThisMachine(t *testing.T) {
+	t.Parallel()
 	outside := filepath.Join(t.TempDir(), "models")
 	writeFile(t, outside, "model-a\n")
 	f, state := userRemoteRepo(t, "  unit:\n    heavy: true\n    cache: {files: ["+yamlQuote(outside)+"]}\n    run: [[go, vet, ./...]]\n")
@@ -1116,6 +1133,7 @@ func TestUserRemoteHeavyKeepsATaskReadingFilesOfThisMachine(t *testing.T) {
 // goes to the host when the arguments given write no file, and stays here
 // when one of them does.
 func TestUserRemoteHeavyJudgesTheArgumentsGiven(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, "  test:\n    heavy: true\n    run: [[go, test, -v, '{args}', ./...]]\n")
 	for _, c := range []struct {
 		args  []string
@@ -1142,6 +1160,7 @@ func TestUserRemoteHeavyJudgesTheArgumentsGiven(t *testing.T) {
 // user's host whose run exits broken_exit runs the command here through the
 // heavy queue and journals the break, as a heavy task does.
 func TestExecBrokenRemotePathRunsHere(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	writeFile(t, filepath.Join(state, "broken"), "")
 	loaded(t, state)
@@ -1172,6 +1191,7 @@ func TestExecBrokenRemotePathRunsHere(t *testing.T) {
 // had a host and ran here says why; one sent to the host says nothing, inside
 // an admitted heavy task too.
 func TestHeavyTaskLineSaysWhyItStayedHere(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks+`  outer:
     heavy: true
     remote: false
@@ -1201,6 +1221,7 @@ func TestHeavyTaskLineSaysWhyItStayedHere(t *testing.T) {
 // whose run exits its broken_exit runs the task here, says so and journals
 // it, as the user's does; another exit is the task's failure, not retried.
 func TestProjectRemoteHeavyBrokenPathRunsHere(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	own := filepath.Join(state, "own-calls")
 	broken := filepath.Join(state, "own-broken")
@@ -1239,6 +1260,7 @@ func TestProjectRemoteHeavyBrokenPathRunsHere(t *testing.T) {
 // command's own status as much as a broken path, is the task's failure, not
 // run here again.
 func TestProjectRemoteHeavyWithoutBrokenExitRunsNothingAgain(t *testing.T) {
+	t.Parallel()
 	f, state := userRemoteRepo(t, overflowTasks)
 	own := filepath.Join(state, "own-calls")
 	writeFile(t, filepath.Join(state, "own.sh"), `echo "$*" >> "`+own+`"`+"\nexit 125\n")

@@ -20,6 +20,7 @@ import (
 const wrapperScript = `unset X; printf '%s\n' "$1"; if [ -n "$2" ]; then bash -c "$2" >>"$3" 2>&1; fi`
 
 func TestExecForm(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		argv        []string
 		class, form string
@@ -155,6 +156,7 @@ func TestExecFormPrefersHeavyHistoricalClassInsideWrapper(t *testing.T) {
 }
 
 func TestCommandTopNamesOnlyTheCommandAndItsSubcommand(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -244,6 +246,7 @@ func TestWriteCommandRecordStoresOwnTimeAndCPU(t *testing.T) {
 }
 
 func TestLightOverLimitLineNamesFutureBehaviorAndLimit(t *testing.T) {
+	t.Parallel()
 	line := lightOverLimitLine("build", 1.25, 500*time.Millisecond)
 	for _, want := range []string{"light over the limit", "1.2s without waits", "user config limits.light", "if this goes on, its next runs need --heavy"} {
 		if !strings.Contains(line, want) {
@@ -465,6 +468,7 @@ func TestLightOverLimitLineNotForExecOfGraft(t *testing.T) {
 // its own time with no CPU and is marked as a host run; an interrupted run is
 // left out.
 func TestExecHistoryRecordsHostRunsWithoutCPUAndSkipsInterrupted(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	now := time.Now()
 	rec := stats.Record{Time: now, Project: "/srv/projectA", Repo: "/srv/projectA/.git", ExecClass: "go test", ExecForm: "go test ./x"}
@@ -494,6 +498,7 @@ func TestExecHistoryRecordsHostRunsWithoutCPUAndSkipsInterrupted(t *testing.T) {
 // The usage of an exec command comes from its exec task row: own time without
 // waits, and a run on the host is not local.
 func TestCommandUsageOfAHostRun(t *testing.T) {
+	t.Parallel()
 	task := stats.Record{Project: "/srv/projectA", WallS: 9, WaitS: 2, UserS: 3, SysS: 1, Host: "remote_heavy"}
 	wall, user, sys, interrupted, local, project := commandUsage("/srv/other", task, true, time.Now(), 0, 0, nil, false)
 	if wall != 7 || user != 3 || sys != 1 || interrupted || local || project != "/srv/projectA" {

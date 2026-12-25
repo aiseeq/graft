@@ -7,6 +7,7 @@ import (
 )
 
 func TestDeployDescriptionWordsReminder(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "    skip_keys: [PROJ-40]\n", "    skip_keys: [PROJ-40]\n    description_words: [internal, gate, гейт]\n", 1)
 	})
@@ -39,6 +40,7 @@ func TestDeployDescriptionWordsReminder(t *testing.T) {
 }
 
 func TestDeployDescriptionWordsIgnoresOtherOwners(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "    skip_keys: [PROJ-40]\n", "    skip_keys: [PROJ-40]\n    description_words: [gate]\n", 1)
 	})
@@ -57,6 +59,7 @@ func TestDeployDescriptionWordsIgnoresOtherOwners(t *testing.T) {
 }
 
 func TestDeployDescriptionWordsKeepsReadWarning(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "    skip_keys: [PROJ-40]\n", "    skip_keys: [PROJ-40]\n    description_words: [gate]\n", 1)
 	})
@@ -73,6 +76,7 @@ func TestDeployDescriptionWordsKeepsReadWarning(t *testing.T) {
 }
 
 func TestDeployDescriptionWordsParseErrorDoesNotBlockComment(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "    skip_keys: [PROJ-40]\n", "    skip_keys: [PROJ-40]\n    description_words: [gate]\n", 1)
 	})
@@ -89,6 +93,7 @@ func TestDeployDescriptionWordsParseErrorDoesNotBlockComment(t *testing.T) {
 }
 
 func TestDeployDescriptionWordsReminderOnceOnDeploy(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "    skip_keys: [PROJ-40]\n", "    skip_keys: [PROJ-40]\n    description_words: [gate]\n", 1)
 	})
@@ -103,6 +108,7 @@ func TestDeployDescriptionWordsReminderOnceOnDeploy(t *testing.T) {
 }
 
 func TestDeployDescriptionWordsOmittedWithoutConfig(t *testing.T) {
+	t.Parallel()
 	d := workKeysRepo(t)
 	d.jira.descriptions = map[string]any{"PROJ-1": "internal gate"}
 	d.mustGraft("deploy", "uat")

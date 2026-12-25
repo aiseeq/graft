@@ -145,6 +145,7 @@ tasks:
 
 // graft -C dir reap runs the command in dir, as other commands take -C.
 func TestReapTakesDir(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{"sub/a": "a"})
 	out, code := f.graft("", "-C", "sub", "reap", "--", "sh", "-c", "pwd -P")
 	want, err := filepath.EvalSymlinks(filepath.Join(f.work, "sub"))

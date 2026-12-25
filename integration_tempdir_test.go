@@ -196,6 +196,7 @@ func reapStaleTestTempDirs(root string, now time.Time) error {
 }
 
 func TestStaleTestTempDirs(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dead := filepath.Join(root, "graft-it-dead")
 	if err := os.Mkdir(dead, 0o755); err != nil {

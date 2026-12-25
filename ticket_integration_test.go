@@ -43,6 +43,7 @@ func (f *fixture) commitNamesNoItem(msg string) bool {
 // F3/F9: a version.sync file is dropped whole: a dependency change in
 // package.json plus a doc passes without a key.
 func TestTicketRequiredF3SyncFileHidesEdits(t *testing.T) {
+	t.Parallel()
 	sync := ", sync: [{path: package.json, format: json, key: [version]}]"
 	f := ticketRepo(t, ticketReqProj, sync, ticketDeploy, "[]", map[string]string{
 		"package.json": "{\n  \"version\": \"1.0.0\",\n  \"dependencies\": {}\n}\n",
@@ -60,6 +61,7 @@ func TestTicketRequiredF3SyncFileHidesEdits(t *testing.T) {
 // F5: a staged change undone in the work tree (MM) is listed though git add
 // -A drops it: a docs-only commit is named.
 func TestTicketRequiredF5StagedThenReverted(t *testing.T) {
+	t.Parallel()
 	f := ticketRepo(t, ticketReqProj, "", ticketDeploy, "[]", map[string]string{"code.txt": "c\n"})
 	f.write("code.txt", "c2\n")
 	f.git("add", "code.txt")
@@ -72,6 +74,7 @@ func TestTicketRequiredF5StagedThenReverted(t *testing.T) {
 }
 
 func TestCommitDoesNotRunGateForNewFiles(t *testing.T) {
+	t.Parallel()
 	const marker = "GRAFT_GATE_RAN"
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gateStep("print", marker),
@@ -94,6 +97,7 @@ func TestCommitDoesNotRunGateForNewFiles(t *testing.T) {
 }
 
 func TestLightCommitIgnoresFailingGateAndKeepsIndexClean(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: []\n",
 	}, "origin")
@@ -110,6 +114,7 @@ func TestLightCommitIgnoresFailingGateAndKeepsIndexClean(t *testing.T) {
 }
 
 func TestLightGateSeesStagedNewFiles(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: [[sh, -c, 'test ! -e new.txt || git ls-files | grep -qx new.txt']]\n",
 	}, "origin")
@@ -125,6 +130,7 @@ func TestLightGateSeesStagedNewFiles(t *testing.T) {
 // graft amend checks the amended commit whole, against its parent: docs added
 // to a commit of code that names no item do not hide it.
 func TestTicketRequiredAmendChecksWholeCommit(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\nticket: {pattern: 'PROJ-[0-9]+', required: true, skip_branches: ['wip/*']}\nenvs: {local: {}}\n" + ticketDeploy + "gate: []\n",
 	})

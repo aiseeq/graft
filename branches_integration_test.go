@@ -27,6 +27,7 @@ func workBranchRepo(t *testing.T) *fixture {
 }
 
 func TestWorkBranchLeavesVersionAndPushesWithLease(t *testing.T) {
+	t.Parallel()
 	f := workBranchRepo(t)
 	f.git("checkout", "-q", "-b", "w/one")
 	f.write("a.txt", "a\n")
@@ -69,6 +70,7 @@ func TestWorkBranchLeavesVersionAndPushesWithLease(t *testing.T) {
 }
 
 func TestTrunkPushIsNotForced(t *testing.T) {
+	t.Parallel()
 	f := workBranchRepo(t)
 	f.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "--amend", "-m", "rewritten")
 	f.write("c.txt", "c\n")
@@ -81,6 +83,7 @@ func TestTrunkPushIsNotForced(t *testing.T) {
 // TestConcurrentCommitsTakeTurns holds the repository lock through a slow
 // push and makes a commit in another worktree wait for it.
 func TestConcurrentCommitsTakeTurns(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	started, release := filepath.Join(state, "push-started"), filepath.Join(state, "release-push")
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\nlock: {timeout: 100ms}\ngate: []\n"}, "origin")
@@ -118,6 +121,7 @@ func TestConcurrentCommitsTakeTurns(t *testing.T) {
 }
 
 func TestConcurrentCommitsUseWorktreeLocks(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	firstBranch := "main"
 	firstStarted, secondStarted := filepath.Join(state, "first-push"), filepath.Join(state, "second-push")
@@ -157,6 +161,7 @@ func TestConcurrentCommitsUseWorktreeLocks(t *testing.T) {
 }
 
 func TestAmendRewritesOnlyLeaseBranches(t *testing.T) {
+	t.Parallel()
 	f := workBranchRepo(t)
 	f.write("t.txt", "trunk\n")
 	if out, code := f.graft("", "amend"); code == 0 || !strings.Contains(out, "already on origin/main") {
@@ -182,6 +187,7 @@ func TestAmendRewritesOnlyLeaseBranches(t *testing.T) {
 // its message or by its branch; a revert and a change to files that ship
 // nothing need none.
 func TestTicketRequired(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1
 version: {mode: file}

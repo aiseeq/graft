@@ -87,6 +87,7 @@ func entry60(version string) string { return strings.Replace(outside60, "%s", ve
 // Review finding 1: an old dormant entry is no live work; the outside entry
 // it would anchor stays the old form, which needs an approved version.
 func TestDeployOutsideOldDormantIsNoLiveAnchor(t *testing.T) {
+	t.Parallel()
 	t.Run("prefix", func(t *testing.T) {
 		d := liveFixture(t, `{key: PROJ-10, reason: old switched-off work}, `+entry60("Product v1.2.10"), map[string][]string{"PROJ-10": {"10010"}, "PROJ-1": {"10010"}})
 		d.setStatuses(map[string]string{"PROJ-10": "Testing", "PROJ-60": "Testing"})
@@ -114,6 +115,7 @@ func TestDeployOutsideOldDormantIsNoLiveAnchor(t *testing.T) {
 
 // Adversary 1: an outside entry on a parent excuses none of its subtasks.
 func TestDeployOutsideParentEntryCoversNoSubtask(t *testing.T) {
+	t.Parallel()
 	d := prodVersionFixture(t, `{key: PROJ-100, reason: feature a, disabled_by: flag feature_a, outside_version: "Product 05.11.26"}`, map[string][]string{"PROJ-10": {"1"}})
 	d.setParents(map[string]string{"PROJ-101": "PROJ-100", "PROJ-102": "PROJ-100"})
 	d.setStatuses(map[string]string{"PROJ-10": "Ready for release", "PROJ-100": "In Progress", "PROJ-101": "In Progress", "PROJ-102": "In Progress"})
@@ -128,6 +130,7 @@ func TestDeployOutsideParentEntryCoversNoSubtask(t *testing.T) {
 // live code: its own status is not asked. Any other commit asks it, and open
 // subtasks hold the parent whatever the entries.
 func TestDeployOutsideSubtasksOfUnfinishedParent(t *testing.T) {
+	t.Parallel()
 	const entry101 = `{key: PROJ-101, reason: feature a, disabled_by: flag feature_a, outside_version: "Product 05.11.26"}`
 	for _, c := range []struct {
 		name, entries string
@@ -168,6 +171,7 @@ func TestDeployOutsideSubtasksOfUnfinishedParent(t *testing.T) {
 // next release takes Y while X stays unreleased and approved, and the entry
 // lets nothing out.
 func TestDeployOutsidePrefixEntryEndsWithItsVersion(t *testing.T) {
+	t.Parallel()
 	d := liveFixture(t, entry60("Product v1.2.10"), map[string][]string{"PROJ-10": {"10010"}, "PROJ-11": {"10030"}})
 	d.setStatuses(map[string]string{"PROJ-10": "Testing", "PROJ-11": "Testing", "PROJ-60": "Testing"})
 	d.commitFile("x.txt", "feat: PROJ-10 work of X")
@@ -183,6 +187,7 @@ func TestDeployOutsidePrefixEntryEndsWithItsVersion(t *testing.T) {
 // Adversary 3: an entry not linked to the release does not let an unfinished
 // subtask out of its parent's checks.
 func TestDeployOutsideUnlinkedSubtaskHoldsItsParent(t *testing.T) {
+	t.Parallel()
 	t.Run("version", func(t *testing.T) {
 		d := prodVersionFixture(t, `{key: PROJ-121, reason: feature b, disabled_by: flag feature_b, outside_version: "Product 01.11.26"}`, map[string][]string{"PROJ-120": {"1"}})
 		d.setParents(map[string]string{"PROJ-121": "PROJ-120"})
@@ -205,6 +210,7 @@ func TestDeployOutsideUnlinkedSubtaskHoldsItsParent(t *testing.T) {
 // entry still names the last one; it ships as the old dormant form, without a
 // status, and is told to drop outside_version: with new commits and without.
 func TestDeployOutsideEntryOutlivesItsRelease(t *testing.T) {
+	t.Parallel()
 	t.Run("version, its commit alone", func(t *testing.T) {
 		d := prodVersionFixture(t, `{key: PROJ-160, reason: feature d, disabled_by: flag feature_d, outside_version: "Product 01.11.26"}`, map[string][]string{"PROJ-160": {"1"}})
 		d.setStatuses(map[string]string{"PROJ-160": "Testing"})
@@ -247,6 +253,7 @@ func TestDeployOutsideEntryOutlivesItsRelease(t *testing.T) {
 // named by the commits, never one for their parent; the prefix gate names
 // the version, the example and who took the item out.
 func TestDeployOutsideHintByCommitKeys(t *testing.T) {
+	t.Parallel()
 	t.Run("version", func(t *testing.T) {
 		d := prodVersionFixture(t, `{key: PROJ-10, reason: unrelated, disabled_by: x, outside_version: "Product 05.11.26"}`, map[string][]string{"PROJ-11": {"1"}})
 		d.setParents(map[string]string{"PROJ-171": "PROJ-170", "PROJ-172": "PROJ-170"})
@@ -282,6 +289,7 @@ func TestDeployOutsideHintByCommitKeys(t *testing.T) {
 // Review 2, finding 1: an outside entry on a parent covers the parent alone;
 // its commit is held by an open subtask as without the entry.
 func TestReview2OutsideParentDoesNotHideOpenSubtask(t *testing.T) {
+	t.Parallel()
 	d := liveFixture(t, `{key: PROJ-120, reason: feature f, disabled_by: flag feature_f, outside_version: "Product v1.2.10"}`, map[string][]string{"PROJ-10": {"10010"}})
 	d.setParents(map[string]string{"PROJ-121": "PROJ-120"})
 	d.setStatuses(map[string]string{"PROJ-10": "Testing", "PROJ-120": "Testing", "PROJ-121": "In Progress"})
@@ -298,6 +306,7 @@ func TestReview2OutsideParentDoesNotHideOpenSubtask(t *testing.T) {
 // Review 2, finding 3: a released version anchors no outside entry, though it
 // is approved and live work of it goes out; the entry is the old form.
 func TestReview2ReleasedVersionCannotAnchorOutside(t *testing.T) {
+	t.Parallel()
 	d := liveFixture(t, entry60("Product v1.2.9"), map[string][]string{"PROJ-10": {"10009"}})
 	d.jira.setApprovers(map[string][]string{"10009": {"APPROVED", "APPROVED"}, "10010": {"APPROVED", "APPROVED"}, "10030": {"APPROVED", "APPROVED"}})
 	d.setStatuses(map[string]string{"PROJ-10": "Testing", "PROJ-60": "Testing"})
@@ -311,6 +320,7 @@ func TestReview2ReleasedVersionCannotAnchorOutside(t *testing.T) {
 // version of its own, and the release version check links its entry to the
 // selected one: the linked form is the one the release lists.
 func TestReview2LinkedEntryWinsOverOldForm(t *testing.T) {
+	t.Parallel()
 	both := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {prefix: "Product ", statuses: [Ready for release, Done], version: {match: '^Product'}, dormant: [`+entry60("Product 05.11.26")+`]}`, 1)
 	}
@@ -332,6 +342,7 @@ func TestReview2LinkedEntryWinsOverOldForm(t *testing.T) {
 // alone; with version, a parent with one is held by its open subtask as
 // without it.
 func TestReview3VersionOutsideParentOpenSubtask(t *testing.T) {
+	t.Parallel()
 	const entry = `{key: PROJ-120, reason: feature f, disabled_by: flag feature_f, outside_version: "Product 05.11.26"}`
 	both := func(state string, q func(string) string) string {
 		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {prefix: "Product ", statuses: [Ready for release, Done], version: {match: '^Product'}, dormant: [`+entry+`]}`, 1)
@@ -358,6 +369,7 @@ func TestReview3VersionOutsideParentOpenSubtask(t *testing.T) {
 // Review 3, finding 3: a subtask's outside entry does not let its parent out
 // while the subtask is open, the parent's own entry being no live anchor.
 func TestReview3UnlinkedSubtaskDoesNotHoldOutsideParent(t *testing.T) {
+	t.Parallel()
 	entries := `{key: PROJ-120, reason: feature f, disabled_by: flag feature_f, outside_version: "%s"}, {key: PROJ-121, reason: feature g, disabled_by: flag feature_g, outside_version: "%s"}`
 	t.Run("prefix", func(t *testing.T) {
 		d := liveFixture(t, strings.ReplaceAll(entries, "%s", "Product v1.2.10"), map[string][]string{"PROJ-120": {"10010"}})
@@ -392,6 +404,7 @@ func TestReview3UnlinkedSubtaskDoesNotHoldOutsideParent(t *testing.T) {
 // Review 3, finding 4: the advice to drop outside_version looks at every fix
 // version of the item, and at a subtask's own, not the first approved one.
 func TestReview3AdviceSecondApprovedVersion(t *testing.T) {
+	t.Parallel()
 	entries := `{key: PROJ-160, reason: feature d, disabled_by: flag feature_d, outside_version: "Product v9.9.9"}, {key: PROJ-163, reason: feature h, disabled_by: flag feature_h, outside_version: "Product v9.9.9"}`
 	d := liveFixture(t, entries, map[string][]string{"PROJ-160": {"10010", "10030"}, "PROJ-163": {"10030"}, "PROJ-1": {"10030"}})
 	d.setParents(map[string]string{"PROJ-163": "PROJ-164"})
@@ -413,6 +426,7 @@ func freezeOutsideConfig(dormant string) func(state string, q func(string) strin
 // gates: live work of the frozen version goes out, and it is unreleased,
 // unarchived and approved.
 func TestReview3FreezeOutsideNeedsALiveApprovedAnchor(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, live bool) *deployFixture {
 		d := freezeRepoWith(t, freezeOutsideConfig(entry60("Product v1.2.10")))
 		if live {
@@ -454,6 +468,7 @@ func TestReview3FreezeOutsideNeedsALiveApprovedAnchor(t *testing.T) {
 // Review 3, finding 5: a subtask in the frozen version by its own fix
 // versions is a member, not outside: it ships as the old dormant form.
 func TestReview3FreezeSubtaskOwnMemberIsNoOutside(t *testing.T) {
+	t.Parallel()
 	d := freezeRepoWith(t, freezeOutsideConfig(`{key: PROJ-131, reason: feature i, disabled_by: flag feature_i, outside_version: "Product v1.2.10"}`))
 	d.jira.mu.Lock()
 	d.jira.parents = map[string]string{"PROJ-131": "PROJ-130"}
@@ -469,6 +484,7 @@ func TestReview3FreezeSubtaskOwnMemberIsNoOutside(t *testing.T) {
 // Review 4: a commit that ships nothing (ignore_paths alone) is no live work
 // of its version; the same commit with a shipped file is.
 func TestReview4PrefixIgnoredCommitIsNoLiveAnchor(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		file    string
 		success bool
@@ -489,6 +505,7 @@ func TestReview4PrefixIgnoredCommitIsNoLiveAnchor(t *testing.T) {
 }
 
 func TestReview4FreezeIgnoredCommitIsNoLiveAnchor(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		file    string
 		success bool
@@ -525,6 +542,7 @@ func (d *deployFixture) versionOnlyCommit(msg string) {
 // Review 5: an empty commit, or one that only raises the version, is no live
 // work of its version, in each mode.
 func TestReview5EmptyOrVersionOnlyCommitIsNoLiveAnchor(t *testing.T) {
+	t.Parallel()
 	kinds := map[string]func(d *deployFixture, msg string){
 		"empty":        (*deployFixture).emptyCommit,
 		"version only": (*deployFixture).versionOnlyCommit,

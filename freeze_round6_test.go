@@ -9,6 +9,7 @@ import (
 )
 
 func TestFreezeFindsActiveLaterRequiredTarget(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := freezeConfig(state, q)
 		prod := "    prod:\n"
@@ -35,6 +36,7 @@ func TestFreezeFindsActiveLaterRequiredTarget(t *testing.T) {
 // fails fails the deploy after it is done, keeps the record locally, and the
 // next deploy publishes it.
 func TestFreezeAdvisoryJournalFailureFailsDeployAfterDeploy(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted")
 	d.freeze()
@@ -70,6 +72,7 @@ func TestFreezeAdvisoryJournalFailureFailsDeployAfterDeploy(t *testing.T) {
 // missing is an advisory failure, not a refusal. The preflight is the
 // deploy's since a commit runs no gate: acc takes the task as a dep.
 func TestFreezeAdvisoryGatePreflightIsAdvisory(t *testing.T) {
+	t.Parallel()
 	d := freezeRepoWith(t, func(state string, q func(string) string) string {
 		cfg := freezeConfig(state, q)
 		cfg = strings.Replace(cfg, "gate:\n  - task: lint", "gate:\n  - task: gate-lint", 1)
@@ -88,6 +91,7 @@ func TestFreezeAdvisoryGatePreflightIsAdvisory(t *testing.T) {
 }
 
 func TestFreezeReplacesStaleLocalFreezeTag(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.at("2026-10-20 10:00")
 	d.git("tag", "-a", "freeze/prod/1.2.10", "HEAD", "-m", "stale local tag")
@@ -98,6 +102,7 @@ func TestFreezeReplacesStaleLocalFreezeTag(t *testing.T) {
 }
 
 func TestFreezeDoesNotRestoreDeletedRemoteBranchFromStaleRef(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	trunk := d.git("branch", "--show-current")
 	d.at("2026-10-20 10:00")
@@ -115,6 +120,7 @@ func TestFreezeDoesNotRestoreDeletedRemoteBranchFromStaleRef(t *testing.T) {
 }
 
 func TestFreezeCommitDoesNotFollowPushFollowTags(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	trunk := d.freeze()
 	d.mustGraft("deploy", "thaw", "prod", "--reason", "test")
@@ -129,6 +135,7 @@ func TestFreezeCommitDoesNotFollowPushFollowTags(t *testing.T) {
 }
 
 func TestFreezeRefusesTwoActiveFreezesForOneRequiredTarget(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := freezeConfig(state, q)
 		prod := "    prod:\n"

@@ -92,6 +92,7 @@ func (f *fixture) noTag(branch string) {
 }
 
 func TestWorktreeArchiveBranchWithoutWorktree(t *testing.T) {
+	t.Parallel()
 	t.Run("local", func(t *testing.T) {
 		f, path := ideaRepo(t, ownEmail)
 		tip := f.ref("refs/heads/idea")
@@ -212,6 +213,7 @@ func TestWorktreeArchiveBranchWithoutWorktree(t *testing.T) {
 // TestWorktreeArchiveContinuesOnRemote: an archive whose remote deletion failed
 // goes on when nothing is left here, also from a copy older than the tag.
 func TestWorktreeArchiveContinuesOnRemote(t *testing.T) {
+	t.Parallel()
 	f, path := ideaRepo(t, ownEmail)
 	f.commitIn(path, ownEmail, "more.txt", "more\n")
 	hook := f.hook("origin", "update", `case "$3" in 0000*) echo no deletion; exit 1;; esac`)
@@ -231,6 +233,7 @@ func TestWorktreeArchiveContinuesOnRemote(t *testing.T) {
 // TestWorktreeArchiveTagIsOlder: a tag of this archive at an older commit does
 // not keep the branch.
 func TestWorktreeArchiveTagIsOlder(t *testing.T) {
+	t.Parallel()
 	f, path := ideaRepo(t, ownEmail)
 	f.git("tag", "-a", "archive/idea", "-m", "superseded", "-m", "Archived-by: graft worktree archive", "main")
 	out, code := f.archive("idea")
@@ -241,6 +244,7 @@ func TestWorktreeArchiveTagIsOlder(t *testing.T) {
 }
 
 func TestWorktreeArchiveDraft(t *testing.T) {
+	t.Parallel()
 	f, path := ideaRepo(t, ownEmail)
 	tip := f.ref("refs/heads/idea")
 	writeFile(t, filepath.Join(path, "idea.txt"), "staged\n")
@@ -279,6 +283,7 @@ func TestWorktreeArchiveDraft(t *testing.T) {
 // TestWorktreeArchiveDraftIsKept: a push that fails leaves everything with the
 // draft; the next run goes on from the same content and refuses another.
 func TestWorktreeArchiveDraftIsKept(t *testing.T) {
+	t.Parallel()
 	edits := map[string]func(f *fixture, path string){
 		"same content":  func(*fixture, string) {},
 		"another file":  func(f *fixture, path string) { writeFile(f.t, filepath.Join(path, "new.txt"), "other\n") },
@@ -325,6 +330,7 @@ func TestWorktreeArchiveDraftIsKept(t *testing.T) {
 // TestWorktreeArchiveRefusesBeforeTag: what a tag and a draft do not keep stops
 // the archive with nothing made.
 func TestWorktreeArchiveRefusesBeforeTag(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		prep func(t *testing.T, f *fixture, path string)
@@ -395,6 +401,7 @@ func TestWorktreeArchiveRefusesBeforeTag(t *testing.T) {
 // TestWorktreeArchiveLooksAgain: what changes after the snapshot stops the
 // removal.
 func TestWorktreeArchiveLooksAgain(t *testing.T) {
+	t.Parallel()
 	inTree := func(path, script string) string { return "cd " + path + " && env -i PATH=\"$PATH\" " + script }
 	for _, c := range []struct {
 		name   string
@@ -447,6 +454,7 @@ func TestWorktreeArchiveLooksAgain(t *testing.T) {
 // its work in the tag there, by the user's own commits and out of any pull
 // request.
 func TestWorktreeArchiveRemoteBranchStays(t *testing.T) {
+	t.Parallel()
 	overSSH := func(f *fixture, script string) {
 		f.fake("open-prs", script)
 		f.fake("here-ssh", `for last; do :; done; exec sh -c "$last"`)

@@ -23,6 +23,7 @@ func archiveFixture(t *testing.T) (*fixture, string) {
 }
 
 func TestWorktreeArchivePushesReasonThenRemovesLocalTree(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.git("push", "origin", "main:refs/heads/main")
 	f.git("push", "origin", "feature/archive/idea:refs/heads/feature/archive/idea")
@@ -57,6 +58,7 @@ func TestWorktreeArchivePushesReasonThenRemovesLocalTree(t *testing.T) {
 }
 
 func TestWorktreeArchiveWithoutAReason(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.git("push", "origin", "main:refs/heads/main")
 	if out := f.mustGraft("worktree", "archive", "feature/archive/idea"); !strings.Contains(out, "archived archive/feature/archive/idea with reason: no reason given") {
@@ -74,6 +76,7 @@ func TestWorktreeArchiveWithoutAReason(t *testing.T) {
 }
 
 func TestWorktreeArchiveListIncludesLightweightAndAnnotatedTags(t *testing.T) {
+	t.Parallel()
 	f, _ := archiveFixture(t)
 	f.git("tag", "archive/lightweight", "main")
 	f.git("tag", "-a", "archive/annotated", "-m", "reviewed proposal", "main")
@@ -92,6 +95,7 @@ func TestWorktreeArchiveListIncludesLightweightAndAnnotatedTags(t *testing.T) {
 }
 
 func TestWorktreeArchiveDeletesMergedRemoteBranch(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.git("switch", "-q", "main")
 	f.git("merge", "--ff-only", "-q", "feature/archive/idea")
@@ -111,6 +115,7 @@ func TestWorktreeArchiveDeletesMergedRemoteBranch(t *testing.T) {
 }
 
 func TestWorktreeReview5ArchiveExplicitTrunk(t *testing.T) {
+	t.Parallel()
 	f, _ := archiveFixture(t)
 	f.addRemote("origin/team", f.remote("origin"))
 	f.git("fetch", "-q", "origin/team")
@@ -131,6 +136,7 @@ func TestWorktreeReview5ArchiveExplicitTrunk(t *testing.T) {
 }
 
 func TestWorktreeArchiveRefusesExistingTag(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.git("tag", "archive/feature/archive/idea", "main")
 	out, code := f.graft("", "worktree", "archive", "--reason", "rejected", "feature/archive/idea")
@@ -143,6 +149,7 @@ func TestWorktreeArchiveRefusesExistingTag(t *testing.T) {
 }
 
 func TestWorktreeArchiveRefusesForeignAnnotatedTagAtBranchTip(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.git("tag", "-a", "archive/feature/archive/idea", "-m", "foreign reason", "feature/archive/idea")
 	out, code := f.graft("", "worktree", "archive", "--reason", "foreign reason", "feature/archive/idea")
@@ -161,6 +168,7 @@ func TestWorktreeArchiveRefusesForeignAnnotatedTagAtBranchTip(t *testing.T) {
 }
 
 func TestWorktreeArchiveRefusesOwnTagWhenReasonDiffers(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.git("tag", "-a", "archive/feature/archive/idea", "-m", "original reason", "-m", "Archived-by: graft worktree archive", "feature/archive/idea")
 	out, code := f.graft("", "worktree", "archive", "--reason", "different reason", "feature/archive/idea")
@@ -179,6 +187,7 @@ func TestWorktreeArchiveRefusesOwnTagWhenReasonDiffers(t *testing.T) {
 }
 
 func TestWorktreeArchiveWithoutRemotesKeepsCustomTagNameLocally(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.git("remote", "remove", "origin")
 	out, code := f.exec(path, "", graftBin, "worktree", "archive", "--name", "reviewed/idea", "--reason", "local review only", "feature/archive/idea")
@@ -195,6 +204,7 @@ func TestWorktreeArchiveWithoutRemotesKeepsCustomTagNameLocally(t *testing.T) {
 }
 
 func TestWorktreeArchivePartialPushCanResume(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	second := filepath.Join(f.base, "second.git")
 	if err := os.CopyFS(second, os.DirFS(bareTemplate)); err != nil {
@@ -241,6 +251,7 @@ func TestWorktreeArchivePartialPushCanResume(t *testing.T) {
 }
 
 func TestWorktreeArchiveRefusesRemoteOnlyTagEvenWhenObjectMatches(t *testing.T) {
+	t.Parallel()
 	f, path := archiveFixture(t)
 	f.env = append(f.env, "GIT_COMMITTER_DATE=2026-01-01T12:00:00+0000")
 	f.git("tag", "-a", "archive/feature/archive/idea", "-m", "same", "feature/archive/idea")
@@ -259,6 +270,7 @@ func TestWorktreeArchiveRefusesRemoteOnlyTagEvenWhenObjectMatches(t *testing.T) 
 }
 
 func TestWorktreeArchiveProtectsMainWorktreeAndTrunk(t *testing.T) {
+	t.Parallel()
 	t.Run("main worktree branch from a linked caller", func(t *testing.T) {
 		f, _ := archiveFixture(t)
 		f.git("switch", "-q", "-c", "backup")

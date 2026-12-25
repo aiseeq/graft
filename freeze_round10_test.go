@@ -9,6 +9,7 @@ import (
 )
 
 func TestRound10StaleJournalDoesNotReturnAfterRefreeze(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	trunk := d.freeze()
@@ -34,6 +35,7 @@ func TestRound10StaleJournalDoesNotReturnAfterRefreeze(t *testing.T) {
 }
 
 func TestRound10FailedJournalRemoteCheckKeepsLocalRecord(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -63,6 +65,7 @@ func TestRound10FailedJournalRemoteCheckKeepsLocalRecord(t *testing.T) {
 }
 
 func TestRound10CheckHeadFailureStillJournalsBypass(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()

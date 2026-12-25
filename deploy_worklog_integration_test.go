@@ -12,6 +12,7 @@ import (
 )
 
 func TestDeployOriginalEstimate(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.statuses(map[string]string{"PROJ-123": "In Progress", "PROJ-124": "In Progress"}, map[string]string{"PROJ-124": "PROJ-127"})
 	d.jira.mu.Lock()
@@ -40,6 +41,7 @@ func TestDeployOriginalEstimate(t *testing.T) {
 }
 
 func TestDeployOriginalEstimateIgnorePaths(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], ignore_paths: ["docs/**"]}`, 1)
 	})
@@ -78,6 +80,7 @@ func (j *fakeJira) worklog(w http.ResponseWriter, r *http.Request, key string) {
 }
 
 func TestDeployWorklog(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	if err := os.WriteFile(filepath.Join(d.state, "tl"), []byte("#!/bin/sh\ntouch \"$0.called\"\nexit 2\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -129,6 +132,7 @@ func TestDeployWorklog(t *testing.T) {
 }
 
 func TestDeployWorklogJiraFailure(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	prev := d.stateFile("test-run")
@@ -154,6 +158,7 @@ func TestDeployWorklogJiraFailure(t *testing.T) {
 }
 
 func TestDeployWorklogSubtask(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	d.statuses(map[string]string{"PROJ-123": "In Progress", "PROJ-124": "In Progress"}, map[string]string{"PROJ-124": "PROJ-123"})
@@ -175,6 +180,7 @@ func TestDeployWorklogSubtask(t *testing.T) {
 }
 
 func TestDeployWorklogSweep(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(sweepConfig(state, q), "    prod:\n", "    other:\n", 1)
 		cfg = strings.ReplaceAll(cfg, "swept", "prod")
@@ -211,6 +217,7 @@ func TestDeployWorklogSweep(t *testing.T) {
 }
 
 func TestDeployOriginalEstimateRange(t *testing.T) {
+	t.Parallel()
 	for _, base := range []string{"first", "unknown", "known"} {
 		t.Run(base, func(t *testing.T) {
 			d := deployRepo(t)
@@ -242,6 +249,7 @@ func TestDeployOriginalEstimateRange(t *testing.T) {
 // the failed read, and no estimate is asked of work the target may already
 // run.
 func TestDeployOriginalEstimateUnreadRecord(t *testing.T) {
+	t.Parallel()
 	check, live := []string{"deploy", "check", "test"}, []string{"deploy", "test"}
 	const refusedRead = "not checked: Original estimate and worklog of the work this deploy brings — closed by the refusal reading "
 	for _, tc := range []struct {
@@ -295,6 +303,7 @@ func TestDeployOriginalEstimateUnreadRecord(t *testing.T) {
 
 // Sudo that cannot work at all leaves the record unread before any read.
 func TestDeployOriginalEstimateRefusedSudo(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setpriv"); err != nil {
 		t.Skipf("setpriv is unavailable: %v", err)
 	}
@@ -315,6 +324,7 @@ func TestDeployOriginalEstimateRefusedSudo(t *testing.T) {
 }
 
 func TestDeployOriginalEstimateVersionOnly(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	d.jira.mu.Lock()
@@ -325,6 +335,7 @@ func TestDeployOriginalEstimateVersionOnly(t *testing.T) {
 }
 
 func TestDeployOriginalEstimateShallow(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	base := d.git("rev-parse", "HEAD")
 	writeFile(t, filepath.Join(d.state, "test-sha"), base+"\n")
@@ -339,6 +350,7 @@ func TestDeployOriginalEstimateShallow(t *testing.T) {
 }
 
 func TestDeployOriginalEstimateUnreadable(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.commitFile("projectA.txt", "feat: PROJ-123 first deploy")
 	d.jira.setFailing()
@@ -349,6 +361,7 @@ func TestDeployOriginalEstimateUnreadable(t *testing.T) {
 }
 
 func TestDeployWorklogFollowingSubtask(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(deployConfig(state, q), "release_notes: {transitions:", "release_notes: {subtasks: true, transitions:", 1)
 	})
@@ -366,6 +379,7 @@ func TestDeployWorklogFollowingSubtask(t *testing.T) {
 }
 
 func TestDeployWorklogHandover(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.statuses(map[string]string{"PROJ-123": "In Progress"}, nil)
 	head := d.commitFile("projectA.txt", "fix: PROJ-123 work")
@@ -388,6 +402,7 @@ func TestDeployWorklogHandover(t *testing.T) {
 
 // TestDeployRequireTimeOff: without the setting nothing asks for time.
 func TestDeployRequireTimeOff(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "    require_time: true\n", "", 1)
 	})
@@ -411,6 +426,7 @@ func TestDeployRequireTimeOff(t *testing.T) {
 }
 
 func TestDeployWorklogStart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		entered bool

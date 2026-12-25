@@ -14,7 +14,7 @@
 //	gatehelper print <text>         print text
 //	gatehelper pwd <file>           write the working directory to file
 //	gatehelper alloc <mb>           touch mb megabytes of memory, then exit
-//	gatehelper write <file> <mb> <ms> write mb megabytes to file and sync it, then sleep ms
+//	gatehelper write <file> <mb> <ms> write mb megabytes to file evenly over ms, then sync it
 package main
 
 import (
@@ -183,16 +183,15 @@ func run(args []string) error {
 		for i := range chunk {
 			chunk[i] = byte(i)
 		}
+		// Evenly over the whole time: on a busy machine a reader of the
+		// counters may come to its first reading late.
 		for range mb {
 			if _, err := file.Write(chunk); err != nil {
 				return errors.Join(err, file.Close())
 			}
+			time.Sleep(time.Duration(ms) * time.Millisecond / time.Duration(mb))
 		}
-		if err := errors.Join(file.Sync(), file.Close()); err != nil {
-			return err
-		}
-		time.Sleep(time.Duration(ms) * time.Millisecond)
-		return nil
+		return errors.Join(file.Sync(), file.Close())
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}

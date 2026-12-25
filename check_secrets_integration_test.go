@@ -8,6 +8,7 @@ import (
 // graft check --secrets scans only the staged text for secrets and works in a
 // repository without .graft.yaml, as a pre-commit hook of any repository.
 func TestCheckSecretsWithoutConfig(t *testing.T) {
+	t.Parallel()
 	token := "gh" + "p_" + strings.Repeat("aB3", 12)
 	f := newRepo(t, map[string]string{"notes.md": "one\n"})
 	f.git("add", "notes.md")
@@ -38,6 +39,7 @@ func TestCheckSecretsWithoutConfig(t *testing.T) {
 
 // With .graft.yaml, --secrets takes its exceptions and extra patterns.
 func TestCheckSecretsTakesConfig(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":      "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\nchecks:\n  secrets:\n    extra_patterns: ['projectA_[0-9]{6}']\n    exceptions: [{path: 'testdata/**', reason: fixtures}]\n",
 		"a.txt":            "id projectA_123456\n",

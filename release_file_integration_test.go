@@ -8,6 +8,7 @@ import (
 )
 
 func TestLightReleaseGateRefusesChangesAndRestoresVersion(t *testing.T) {
+	t.Parallel()
 	f := fileReleaseRepo(t, false, "gate:\n  - sh: 'printf gate-edit > tracked.txt'\n")
 	f.write("tracked.txt", "before\n")
 	f.git("add", "tracked.txt")
@@ -30,6 +31,7 @@ func TestLightReleaseGateRefusesChangesAndRestoresVersion(t *testing.T) {
 }
 
 func TestLightReleaseGateUsesHistoricalBase(t *testing.T) {
+	t.Parallel()
 	step := `git diff --name-only "$GRAFT_GATE_BASE" | grep -qx bad.txt && exit 1; exit 0`
 	f := fileReleaseRepo(t, false, "gate:\n  - sh: "+yamlQuote(step)+"\n")
 	f.git("tag", "v0.7.0")
@@ -54,6 +56,7 @@ func TestLightReleaseGateUsesHistoricalBase(t *testing.T) {
 // writer changed in the meantime, here a gate step, keeps that change, in the
 // work tree and in the index, and one line names it; the rest go back.
 func TestLightReleaseRefusalKeepsLateVersionEdit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, step, places, status string
 	}{
@@ -131,6 +134,7 @@ func ffFeature(t *testing.T, f *fixture) {
 }
 
 func TestReleaseFileChecksAuthorsBeforeBump(t *testing.T) {
+	t.Parallel()
 	f := fileReleaseRepo(t, false, "release:\n  authors: [test@example.com]\ngate: []\n")
 	f.git("tag", "v0.7.0")
 	prior := f.env
@@ -155,6 +159,7 @@ func TestReleaseFileChecksAuthorsBeforeBump(t *testing.T) {
 }
 
 func TestReleaseFileBumpsCommitsAndPushes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, flag, want string
 		tagOnCommit      bool
@@ -196,6 +201,7 @@ func TestReleaseFileBumpsCommitsAndPushes(t *testing.T) {
 }
 
 func TestReleaseFileRefusalsAreAtomic(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, branch, setup, flag, want string
 	}{
@@ -263,6 +269,7 @@ func TestReleaseFileRefusalsAreAtomic(t *testing.T) {
 }
 
 func TestReleaseFileWithoutStepExplainsNextStep(t *testing.T) {
+	t.Parallel()
 	f := fileReleaseRepo(t, false, "gate: []\n")
 	f.git("tag", "v0.7.0")
 	if out, code := f.graft("", "release"); code == 0 || !strings.Contains(out, "HEAD is already released as v0.7.0") || strings.Contains(out, "pass --version") {
@@ -279,6 +286,7 @@ func TestReleaseFileWithoutStepExplainsNextStep(t *testing.T) {
 }
 
 func TestReleaseFileRefusalFollowsMainVersionChecks(t *testing.T) {
+	t.Parallel()
 	t.Run("old tag does not block the version in VERSION", func(t *testing.T) {
 		f := fileReleaseRepo(t, false, "gate: []\n")
 		f.git("tag", "v0.6.0")
@@ -301,6 +309,7 @@ func TestReleaseFileRefusalFollowsMainVersionChecks(t *testing.T) {
 }
 
 func TestReleaseVersionModeNoneIgnoresTags(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: []\n"}, "origin")
 	f.mustPlainCommit("chore: initial")
 	f.git("tag", "v1.0.0")
@@ -313,6 +322,7 @@ func TestReleaseVersionModeNoneIgnoresTags(t *testing.T) {
 }
 
 func TestReleasePatchFlagInGitTagMode(t *testing.T) {
+	t.Parallel()
 	make := func(t *testing.T) *fixture {
 		t.Helper()
 		f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: git-tag}\ngate: []\n"}, "origin")
@@ -337,6 +347,7 @@ func TestReleasePatchFlagInGitTagMode(t *testing.T) {
 }
 
 func TestReleaseVersionOnlyNeedsNoTicket(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":  "schema: 1\nversion: {mode: file, sync: [{path: package.json, format: json, key: [version]}]}\nticket: {pattern: 'PROJ-[0-9]+', required: true}\ngate: []\n",
 		"VERSION":      "0.7.0\n",
@@ -365,6 +376,7 @@ func TestReleaseVersionOnlyNeedsNoTicket(t *testing.T) {
 // commit still bumps over a version file HEAD cannot read, graft version bump
 // raises every time, the release takes the branch's key and makes one tag.
 func TestReleaseFileEdges(t *testing.T) {
+	t.Parallel()
 	t.Run("second release of the same code", func(t *testing.T) {
 		f := fileReleaseRepo(t, false, "gate: []\n")
 		ffFeature(t, f)
@@ -428,6 +440,7 @@ func TestReleaseFileEdges(t *testing.T) {
 // separate commit, gated outside the work tree before the branch advances to
 // it, and the release commit over it holds the version files only.
 func TestReleaseFileKeepsModules(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	gateRuns := f.logGateRuns()
@@ -453,6 +466,7 @@ func TestReleaseFileKeepsModules(t *testing.T) {
 // is refused before any change, and a branch push the remote rejects leaves
 // no tag on the remote and none here.
 func TestReleaseFileRemoteBranch(t *testing.T) {
+	t.Parallel()
 	t.Run("remote ahead", func(t *testing.T) {
 		f := fileReleaseRepo(t, false, "gate: []\n")
 		other := filepath.Join(t.TempDir(), "other")
@@ -555,6 +569,7 @@ func TestReleaseFileRemoteBranch(t *testing.T) {
 }
 
 func TestReleaseReportsUnpublishedTagWithoutPushing(t *testing.T) {
+	t.Parallel()
 	t.Run("manual tag on unpublished commit", func(t *testing.T) {
 		f := fileReleaseRepo(t, false, "gate: []\n")
 		f.write("local.txt", "not published\n")
@@ -657,6 +672,7 @@ func containsRemoteGitOperation(trace string) bool {
 }
 
 func TestReleaseGitTagReportsRejectedTagPush(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	hook := filepath.Join(f.remote("origin"), "hooks", "pre-receive")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nwhile read old new ref; do case $ref in refs/tags/*) echo rejected >&2; exit 1;; esac; done\n"), 0o755); err != nil {
@@ -684,6 +700,7 @@ func TestReleaseGitTagReportsRejectedTagPush(t *testing.T) {
 }
 
 func TestReleaseGitTagChecksEveryVersionOnHEAD(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	f.mustGraft("release", "--version", "1.0.0")
 	hook := filepath.Join(f.remote("origin"), "hooks", "pre-receive")
@@ -714,6 +731,7 @@ func TestReleaseGitTagChecksEveryVersionOnHEAD(t *testing.T) {
 }
 
 func TestReleaseGitTagChecksLatestTagBeforeFlagConflict(t *testing.T) {
+	t.Parallel()
 	f := releaseBranchRepo(t)
 	tag := "v999999999999999999999.0.0"
 	f.git("tag", tag)

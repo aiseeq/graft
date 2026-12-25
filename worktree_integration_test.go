@@ -30,6 +30,7 @@ import (
 // subjects are all in the trunk but whose content is not is shown apart, for
 // a look; branches without a worktree go the same way.
 func TestWorktreeClean(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -173,6 +174,7 @@ func TestWorktreeClean(t *testing.T) {
 // is gone; one of a live merge, of another repository, of no known owner, with
 // a file or a process in it stays.
 func TestWorktreeCleanRemovesDirectoryOfKilledMerge(t *testing.T) {
+	t.Parallel()
 	f, _ := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -255,6 +257,7 @@ func TestWorktreeCleanRemovesDirectoryOfKilledMerge(t *testing.T) {
 }
 
 func TestWorktreeCleanRemoteOnlyBranches(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -295,6 +298,7 @@ func TestWorktreeCleanRemoteOnlyBranches(t *testing.T) {
 }
 
 func TestWorktreeCleanWorktreeRemovalDeletesRemoteBranch(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -354,6 +358,7 @@ func pushRemoteOnlyBranch(t *testing.T, f *fixture, name string, edit func()) {
 }
 
 func TestWorktreeCleanRemoteReviewRegressions(t *testing.T) {
+	t.Parallel()
 	t.Run("version files are remote work", func(t *testing.T) {
 		f := reviewCleanRepo(t)
 		pushRemoteOnlyBranch(t, f, "version-only", func() {
@@ -452,6 +457,7 @@ func TestWorktreeCleanRemoteReviewRegressions(t *testing.T) {
 }
 
 func TestWorktreeCleanRemoteLiveRefs(t *testing.T) {
+	t.Parallel()
 	t.Run("local trunk ahead of live origin does not justify deletion", func(t *testing.T) {
 		f := reviewCleanRepo(t)
 		f.git("switch", "-q", "-c", "only-copy", "main")
@@ -538,6 +544,7 @@ func TestWorktreeCleanRemoteLiveRefs(t *testing.T) {
 }
 
 func TestWorktreeCleanReview4Regressions(t *testing.T) {
+	t.Parallel()
 	for _, trunk := range []string{"refs/heads/main", "refs/heads/origin/main"} {
 		t.Run("explicit "+trunk+" keeps remote heads and preserves base local behavior", func(t *testing.T) {
 			f := reviewCleanRepo(t)
@@ -590,6 +597,7 @@ func TestWorktreeCleanReview4Regressions(t *testing.T) {
 }
 
 func TestWorktreeReview5DefaultAmbiguousRemote(t *testing.T) {
+	t.Parallel()
 	f := reviewCleanRepo(t)
 	f.addRemote("origin/team", f.remote("origin"))
 	f.git("fetch", "-q", "origin/team")
@@ -617,6 +625,7 @@ func TestWorktreeReview5DefaultAmbiguousRemote(t *testing.T) {
 }
 
 func TestWorktreeCleanIgnoredData(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree:\n  disposable: [rebuild]\n",
 		".gitignore":  "out/\nrebuild/\nnode_modules/\nlink-data\n",
@@ -679,6 +688,7 @@ func TestWorktreeCleanIgnoredData(t *testing.T) {
 }
 
 func TestWorktreeCleanKeepsEmptyUntrackedFile(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -713,6 +723,7 @@ func TestWorktreeCleanKeepsEmptyUntrackedFile(t *testing.T) {
 }
 
 func TestWorktreeCleanKeepsStagedStateOverriddenByWorktree(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n", "sub/keep": "x\n",
@@ -740,6 +751,7 @@ func TestWorktreeCleanKeepsStagedStateOverriddenByWorktree(t *testing.T) {
 }
 
 func TestWorktreeCleanKeepsDetachedCommitHiddenByWorktree(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n", "sub/keep": "x\n",
@@ -765,6 +777,7 @@ func TestWorktreeCleanKeepsDetachedCommitHiddenByWorktree(t *testing.T) {
 }
 
 func TestWorktreeCleanKeepsHeadCommitWhenIndexAndWorktreeMatchTrunk(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n", "sub/keep": "x\n",
@@ -814,6 +827,7 @@ func newWorktreeCleanFixture(t *testing.T, files map[string]string) (*fixture, f
 }
 
 func TestWorktreeCleanNoConfigInTrunk(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		".gitignore":  "out/\n",
@@ -834,6 +848,7 @@ func TestWorktreeCleanNoConfigInTrunk(t *testing.T) {
 }
 
 func TestWorktreeCleanSubmodule(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -884,6 +899,7 @@ func TestWorktreeCleanSubmodule(t *testing.T) {
 }
 
 func TestWorktreeCleanRulesFromTrunk(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree: {disposable: [out]}\n",
 		".gitignore":  "out/\n", "VERSION": "1.0.0\n",
@@ -901,6 +917,7 @@ func TestWorktreeCleanRulesFromTrunk(t *testing.T) {
 }
 
 func TestWorktreeCleanDisposableUnignored(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree: {disposable: [out]}\n",
 		".gitignore":  "", "VERSION": "1.0.0\n",
@@ -917,6 +934,7 @@ func TestWorktreeCleanDisposableUnignored(t *testing.T) {
 }
 
 func TestWorktreeCleanIgnoredLimit(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		".gitignore":  "aaa/\nbbb/\nccc-data/\nzzz.txt\nzzzz/\nzzzzz/\n", "VERSION": "1.0.0\n",
@@ -942,6 +960,7 @@ func TestWorktreeCleanIgnoredLimit(t *testing.T) {
 }
 
 func TestWorktreeCleanNestedRoots(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		".gitignore":  "front/deps2\nfront/other\n", "VERSION": "1.0.0\n",
@@ -992,6 +1011,7 @@ func TestWorktreeCleanSpecialFiles(t *testing.T) {
 }
 
 func TestWorktreeCleanControlCharacters(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "*.bad\n", "VERSION": "1.0.0\n",
 	})
@@ -1005,6 +1025,7 @@ func TestWorktreeCleanControlCharacters(t *testing.T) {
 }
 
 func TestWorktreeCleanInWorkData(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "data/\n", "VERSION": "1.0.0\n",
 	})
@@ -1020,6 +1041,7 @@ func TestWorktreeCleanInWorkData(t *testing.T) {
 }
 
 func TestWorktreeCleanSymlinkData(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "link\n", "VERSION": "1.0.0\n",
 	})
@@ -1034,6 +1056,7 @@ func TestWorktreeCleanSymlinkData(t *testing.T) {
 }
 
 func TestWorktreeCleanCopyAndLinkPaths(t *testing.T) {
+	t.Parallel()
 	config := "schema: 1\nversion: {mode: file}\nworktree:\n  copy: [.env]\n  link:\n    - key: [deps.lock]\n      paths: [deps, frontend/deps]\n      setup: install\ntasks:\n  install:\n    run: [[sh, -c, true]]\n"
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": config, ".gitignore": ".env\ndeps/\nfrontend/deps/\n", "VERSION": "1.0.0\n", "deps.lock": "v1\n",
@@ -1050,6 +1073,7 @@ func TestWorktreeCleanCopyAndLinkPaths(t *testing.T) {
 }
 
 func TestWorktreeCleanUnreadableData(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "private/\n", "VERSION": "1.0.0\n",
 	})
@@ -1070,6 +1094,7 @@ func TestWorktreeCleanUnreadableData(t *testing.T) {
 }
 
 func TestWorktreeCleanOneTreeFailure(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "node_modules/\n", "VERSION": "1.0.0\n",
 	})
@@ -1113,6 +1138,7 @@ func TestWorktreeCleanOneTreeFailure(t *testing.T) {
 }
 
 func TestWorktreeCleanRebaseStateUnreadable(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "", "VERSION": "1.0.0\n",
 	})
@@ -1142,6 +1168,7 @@ func TestWorktreeCleanRebaseStateUnreadable(t *testing.T) {
 }
 
 func TestWorktreeCleanDeinitializedSubmodule(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -1186,6 +1213,7 @@ func TestWorktreeCleanDeinitializedSubmodule(t *testing.T) {
 }
 
 func TestWorktreeCleanCheckoutConfigReleasesNothing(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		".gitignore":  "out/\n", "VERSION": "1.0.0\n",
@@ -1210,6 +1238,7 @@ func TestWorktreeCleanCheckoutConfigReleasesNothing(t *testing.T) {
 }
 
 func TestWorktreeCleanBranchFailureAfterRemoval(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", "VERSION": "1.0.0\n",
 	})
@@ -1230,6 +1259,7 @@ func TestWorktreeCleanBranchFailureAfterRemoval(t *testing.T) {
 }
 
 func TestWorktreeCleanErrorTextStaysOneLine(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "*.bad\n", "VERSION": "1.0.0\n",
 	})
@@ -1261,6 +1291,7 @@ func outputLineForPath(output, path string) string {
 // between the fetch of clean and its push keep it there; a branch another
 // agent deleted there meanwhile is gone already, which is no error.
 func TestWorktreeCleanRemoteRace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, race, want string
 		kept             bool
@@ -1319,6 +1350,7 @@ func TestWorktreeCleanRemoteRace(t *testing.T) {
 // the trunk, and links the modules go.work uses beside the repository next to
 // it, so the worktree builds as the repository does.
 func TestWorktreeAdd(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\ngo_vet: {enabled: false, reason: the fixture has no packages}\npush: {remotes: [mirror, origin]}\n",
 		"VERSION":     "1.0.0\n",
@@ -1419,6 +1451,7 @@ func TestWorktreeAdd(t *testing.T) {
 }
 
 func TestWorktreeAddNestedNeighbourReusesParentLink(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -1448,6 +1481,7 @@ func TestWorktreeAddNestedNeighbourReusesParentLink(t *testing.T) {
 }
 
 func TestWorktreeAddNeighbourTwoParentsUpStaysInSharedCatalog(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
@@ -1474,6 +1508,7 @@ func TestWorktreeAddNeighbourTwoParentsUpStaysInSharedCatalog(t *testing.T) {
 }
 
 func TestWorktreeAddNestedNeighbourRejectsForeignParentLink(t *testing.T) {
+	t.Parallel()
 	cache := t.TempDir()
 	makeProject := func(neighbourPath string, withChild bool) (*fixture, string) {
 		t.Helper()
@@ -1518,6 +1553,7 @@ func TestWorktreeAddNestedNeighbourRejectsForeignParentLink(t *testing.T) {
 }
 
 func TestWorktreeAddRefusesProjectCatalogInsideNeighbourRepository(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	cache := filepath.Join(base, "cache")
 	kitPath := filepath.Join(base, "kit")
@@ -1551,6 +1587,7 @@ func TestWorktreeAddRefusesProjectCatalogInsideNeighbourRepository(t *testing.T)
 }
 
 func TestWorktreeAddRefusesSymlinkedProjectCatalog(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	cache := filepath.Join(base, "cache")
 	shared := filepath.Join(base, "shared")
@@ -1586,6 +1623,7 @@ func TestWorktreeAddRefusesSymlinkedProjectCatalog(t *testing.T) {
 }
 
 func TestWorktreeAddAllowsCacheInsideGitRepository(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	repoPath := filepath.Join(base, "home", "repo")
 	project := newWorktreeRepoAt(t, repoPath, map[string]string{
@@ -1604,6 +1642,7 @@ func TestWorktreeAddAllowsCacheInsideGitRepository(t *testing.T) {
 }
 
 func TestWorktreeAddRefusesBranchPathSymlinkToNeighbour(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	cache := filepath.Join(base, "cache")
 	neighbour := filepath.Join(base, "feat")
@@ -1632,6 +1671,7 @@ func TestWorktreeAddRefusesBranchPathSymlinkToNeighbour(t *testing.T) {
 }
 
 func TestWorktreeAddRefusesNestedBranchPathSymlinkToNeighbour(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	cache := filepath.Join(base, "cache")
 	sharedSub := filepath.Join(base, "shared", "sub")
@@ -1665,6 +1705,7 @@ func TestWorktreeAddRefusesNestedBranchPathSymlinkToNeighbour(t *testing.T) {
 }
 
 func TestWorktreeAddChecksEveryNeighbourParentBeforeCreatingTree(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	cache := filepath.Join(base, "cache")
 	kitPath := filepath.Join(base, "kit")
@@ -1711,6 +1752,7 @@ func TestWorktreeAddChecksEveryNeighbourParentBeforeCreatingTree(t *testing.T) {
 }
 
 func TestWorktreeAddAllowsSymlinkedSharedCatalog(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	cache := filepath.Join(base, "cache")
 	actualCatalog := filepath.Join(base, "external", "worktrees")
@@ -1759,6 +1801,7 @@ func newWorktreeRepoAt(t *testing.T, dir string, files map[string]string) *fixtu
 }
 
 func TestWorktreeFirstCommitRetrySetsUpstream(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\ngo_vet: {enabled: false, reason: the fixture has no packages}\n",
 		"VERSION":     "1.0.0\n",
@@ -1798,6 +1841,7 @@ func TestWorktreeFirstCommitRetrySetsUpstream(t *testing.T) {
 }
 
 func TestWorktreeAddExplicitTrunk(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 	})
@@ -1824,6 +1868,7 @@ func TestWorktreeAddExplicitTrunk(t *testing.T) {
 }
 
 func TestWorktreeAddBrokenGoWorkLeavesNoBranchOrTree(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.work":     "go 1.22\n\nuse (\n ../kit\n",
@@ -1852,6 +1897,7 @@ func TestWorktreeAddBrokenGoWorkLeavesNoBranchOrTree(t *testing.T) {
 // back uncommitted, committing and pushing nothing; changes that conflict
 // with the trunk keep their markers and stay in the stash.
 func TestWorktreeSync(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"shared.txt":  "one\ntwo\nthree\n",
@@ -1924,6 +1970,7 @@ func TestWorktreeSync(t *testing.T) {
 }
 
 func TestWorktreeSyncAutostashGoModConflict(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.mod":      "module example.com/projectA\n\ngo 1.26\n\nrequire example.com/akit v1.8.0\n",
@@ -2019,6 +2066,7 @@ func TestWorktreeSyncAutostashGoModConflict(t *testing.T) {
 }
 
 func TestWorktreeSyncAutostashGoModAndTextConflictHasNoVersionHint(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"go.mod":      "module example.com/projectA\n\ngo 1.26\n\nrequire example.com/akit v1.8.0\n",
@@ -2084,6 +2132,7 @@ func advanceWorktreeSyncTrunk(t *testing.T, f *fixture) string {
 }
 
 func TestWorktreeSyncPushRebasesAndPushesBranch(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	trunk := advanceWorktreeSyncTrunk(t, f)
 	mainBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/main")
@@ -2104,6 +2153,7 @@ func TestWorktreeSyncPushRebasesAndPushesBranch(t *testing.T) {
 }
 
 func TestWorktreeSyncPushLeaseRejectsConcurrentPush(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	rival := filepath.Join(f.base, "rival")
 	if out, code := f.exec(f.base, "", "git", "clone", "-q", "--branch", "feature", f.remote("origin"), rival); code != 0 {
@@ -2155,6 +2205,7 @@ func TestWorktreeSyncPushLeaseRejectsConcurrentPush(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRejectsUnincludedFetchedCommits(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	rival := filepath.Join(f.base, "rival")
 	if out, code := f.exec(f.base, "", "git", "clone", "-q", "--branch", "feature", f.remote("origin"), rival); code != 0 {
@@ -2197,6 +2248,7 @@ func TestWorktreeSyncPushRejectsUnincludedFetchedCommits(t *testing.T) {
 }
 
 func TestWorktreeSyncPushLeaseUsesValueBeforeFetch(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	leaseBefore := f.gitIn(wt, "rev-parse", "refs/remotes/origin/feature")
 	rival := filepath.Join(f.base, "rival")
@@ -2226,6 +2278,7 @@ func TestWorktreeSyncPushLeaseUsesValueBeforeFetch(t *testing.T) {
 }
 
 func TestWorktreeSyncPushDoesNotPushAfterRebaseConflict(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	remoteBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/feature")
 	f.write("own.txt", "trunk\n")
@@ -2241,6 +2294,7 @@ func TestWorktreeSyncPushDoesNotPushAfterRebaseConflict(t *testing.T) {
 }
 
 func TestWorktreeSyncPushNeedsUpstream(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, false)
 	mainBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/main")
 	out, code := f.exec(wt, "", graftBin, "worktree", "sync", "--push")
@@ -2256,6 +2310,7 @@ func TestWorktreeSyncPushNeedsUpstream(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRequiresSameUpstreamBranch(t *testing.T) {
+	t.Parallel()
 	for _, hasRemoteHead := range []bool{true, false} {
 		name := "remote HEAD present"
 		if !hasRemoteHead {
@@ -2284,6 +2339,7 @@ func TestWorktreeSyncPushRequiresSameUpstreamBranch(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRejectsLocalUpstream(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	f.run(wt, "git", "config", "branch.feature.remote", ".")
 	f.run(wt, "git", "config", "branch.feature.merge", "refs/heads/feature")
@@ -2316,6 +2372,7 @@ func worktreeSyncSlashRemoteFixture(t *testing.T) (*fixture, string) {
 }
 
 func TestWorktreeSyncPushSupportsRemoteNameWithSlash(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncSlashRemoteFixture(t)
 	f.write("trunk.txt", "trunk\n")
 	f.mustPlainCommit("feat: trunk moves")
@@ -2334,6 +2391,7 @@ func TestWorktreeSyncPushSupportsRemoteNameWithSlash(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRejectsDifferentBranchOnSlashRemote(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncSlashRemoteFixture(t)
 	f.run(wt, "git", "branch", "--set-upstream-to=team/up/main", "work")
 	mainBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/main")
@@ -2347,6 +2405,7 @@ func TestWorktreeSyncPushRejectsDifferentBranchOnSlashRemote(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRefusesLocalTrunkBranch(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"}, "origin")
 	f.git("checkout", "-q", "-b", "main")
 	f.mustPlainCommit("feat: base")
@@ -2368,6 +2427,7 @@ func TestWorktreeSyncPushRefusesLocalTrunkBranch(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRefusesRemoteDefaultBranch(t *testing.T) {
+	t.Parallel()
 	f, _ := worktreeSyncPushFixture(t, true)
 	f.git("push", "-q", "origin", "HEAD:develop")
 	f.run(f.work, "git", "fetch", "-q", "origin")
@@ -2382,6 +2442,7 @@ func TestWorktreeSyncPushRefusesRemoteDefaultBranch(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRequiresBranchTrunkBeforeFetch(t *testing.T) {
+	t.Parallel()
 	for _, useTag := range []bool{true, false} {
 		name := "tag"
 		if !useTag {
@@ -2419,6 +2480,7 @@ func TestWorktreeSyncPushRequiresBranchTrunkBeforeFetch(t *testing.T) {
 }
 
 func TestWorktreeSyncWithoutPushStillAcceptsTrunkTag(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	f.run(wt, "git", "tag", "v1", "refs/remotes/origin/main")
 	advanceWorktreeSyncTrunk(t, f)
@@ -2433,6 +2495,7 @@ func TestWorktreeSyncWithoutPushStillAcceptsTrunkTag(t *testing.T) {
 }
 
 func TestWorktreeSyncPushUsesServerDefaultBranch(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"}, "origin")
 	f.git("checkout", "-q", "-b", "main")
 	f.mustPlainCommit("feat: base")
@@ -2461,6 +2524,7 @@ func TestWorktreeSyncPushUsesServerDefaultBranch(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRefusesNonBranchServerHead(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	f.run(wt, "git", "tag", "v1", "refs/remotes/origin/main")
 	f.run(wt, "git", "push", "-q", "origin", "refs/tags/v1")
@@ -2480,6 +2544,7 @@ func TestWorktreeSyncPushRefusesNonBranchServerHead(t *testing.T) {
 // advertises no default branch, so --push cannot tell it from the worktree
 // branch and refuses.
 func TestWorktreeSyncPushRefusesUnbornServerHead(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	f.run(f.remote("origin"), "git", "symbolic-ref", "HEAD", "refs/heads/nosuch")
 	remoteBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/feature")
@@ -2493,6 +2558,7 @@ func TestWorktreeSyncPushRefusesUnbornServerHead(t *testing.T) {
 }
 
 func TestWorktreeSyncPushRefusesWhenServerHeadCannotBeRead(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	remoteBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/feature")
 	realGit, err := exec.LookPath("git")
@@ -2518,6 +2584,7 @@ func TestWorktreeSyncPushRefusesWhenServerHeadCannotBeRead(t *testing.T) {
 }
 
 func TestWorktreeSyncPushUsesFullBranchNameWithMatchingTag(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"}, "origin")
 	f.git("checkout", "-q", "-b", "main")
 	f.mustPlainCommit("feat: base")
@@ -2547,6 +2614,7 @@ func TestWorktreeSyncPushUsesFullBranchNameWithMatchingTag(t *testing.T) {
 }
 
 func TestWorktreeSyncPushNeedsExistingTrackingRef(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, false)
 	f.run(wt, "git", "config", "branch.feature.remote", "origin")
 	f.run(wt, "git", "config", "branch.feature.merge", "refs/heads/feature")
@@ -2563,6 +2631,7 @@ func TestWorktreeSyncPushNeedsExistingTrackingRef(t *testing.T) {
 }
 
 func TestWorktreeSyncPushAllowsUpstreamFromReflog(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	remoteBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/feature")
 	advanceWorktreeSyncTrunk(t, f)
@@ -2585,6 +2654,7 @@ func TestWorktreeSyncPushAllowsUpstreamFromReflog(t *testing.T) {
 }
 
 func TestWorktreeSyncWithoutPushLeavesRemoteBranch(t *testing.T) {
+	t.Parallel()
 	f, wt := worktreeSyncPushFixture(t, true)
 	branchBefore := f.gitIn(f.remote("origin"), "rev-parse", "refs/heads/feature")
 	advanceWorktreeSyncTrunk(t, f)
@@ -2602,6 +2672,7 @@ func TestWorktreeSyncWithoutPushLeavesRemoteBranch(t *testing.T) {
 // worktree.setup runs there after, so the gate finds what the main worktree
 // has; a file missing in the main worktree, or one the checkout has, fails.
 func TestWorktreeAddCopiesAndSetsUp(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\nworktree:\n  copy: [.env, conf/local.yaml]\n  setup: [generate]\n" +
 			"tasks:\n  generate:\n    run: [" + helperStep("touch", "generated.txt") + "]\n",
@@ -2654,6 +2725,7 @@ func TestWorktreeAddCopiesAndSetsUp(t *testing.T) {
 }
 
 func TestWorktreeAddCopiesDirectoryAndCleanChecksItsFiles(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\nworktree:\n  copy: [data/]\n",
 		".gitignore":  "data/\n",
@@ -2697,6 +2769,7 @@ func TestWorktreeAddCopiesDirectoryAndCleanChecksItsFiles(t *testing.T) {
 }
 
 func TestWorktreeAddRemovesPartialDirectoryCopyOnSpecialFile(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\nworktree:\n  copy: [data/]\n",
 		".gitignore":  "data/\n",
@@ -2730,6 +2803,7 @@ func TestWorktreeAddRemovesPartialDirectoryCopyOnSpecialFile(t *testing.T) {
 // worktree; both there with the main worktree on another branch is
 // ambiguous and asks for --trunk.
 func TestWorktreeCleanNoRemote(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, base, other, on, want string
 	}{
@@ -2767,6 +2841,7 @@ func TestWorktreeCleanNoRemote(t *testing.T) {
 // of that name tracks; none tracked, a branch tracking another branch of the
 // remote, or branches tracking the HEADs of two remotes is ambiguous.
 func TestWorktreeCleanTrunkByUpstream(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setup func(f *fixture)
@@ -2827,6 +2902,7 @@ func (w *cancelAfterCleanSummary) Write(p []byte) (int, error) {
 }
 
 func TestWorktreeCleanCanceledBetweenRepositories(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	roots := make([]string, 3)
 	for i, name := range []string{"projectA", "projectB", "projectC"} {
@@ -2952,12 +3028,12 @@ func TestWorktreeCleanStopsOnSIGTERM(t *testing.T) {
 	if err := os.Chmod(filepath.Join(shimDir, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	first.env = []string{
-		"PATH=" + shimDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"GRAFT_TEST_MARKER=" + marker,
-		"GRAFT_TEST_REAL_GIT=" + realGit,
-		"GRAFT_TEST_SLOW_REPO=" + slowRepo,
-	}
+	setFixtureEnv(first,
+		"PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GRAFT_TEST_MARKER="+marker,
+		"GRAFT_TEST_REAL_GIT="+realGit,
+		"GRAFT_TEST_SLOW_REPO="+slowRepo,
+	)
 	cmd, out := first.start(parent, "worktree", "clean", "--in", parent)
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
@@ -2992,6 +3068,7 @@ func TestWorktreeCleanStopsOnSIGTERM(t *testing.T) {
 }
 
 func TestWorktreeCleanInA(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	makeRepo := func(name string, remotes ...string) *fixture {
 		t.Helper()
@@ -3034,6 +3111,7 @@ func TestWorktreeCleanInA(t *testing.T) {
 }
 
 func TestWorktreeCleanInE(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "ordinary"), "file")
 	writeFile(t, filepath.Join(root, "plain", "nested"), "no config")
@@ -3048,6 +3126,7 @@ func TestWorktreeCleanInE(t *testing.T) {
 }
 
 func TestWorktreeCleanInC(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: file}\n", "VERSION": "1.0.0\n"})
 	f.git("checkout", "-q", "-b", "main")
 	f.mustPlainCommit("feat: base")
@@ -3082,6 +3161,7 @@ func TestWorktreeCleanInC(t *testing.T) {
 }
 
 func TestWorktreeCleanInB(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	makeRepo := func(name string) *fixture {
 		t.Helper()
@@ -3108,6 +3188,7 @@ func TestWorktreeCleanInB(t *testing.T) {
 }
 
 func TestWorktreeCleanInD(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	makeRepo := func(name string) *fixture {
 		t.Helper()
@@ -3140,6 +3221,7 @@ func TestWorktreeCleanInD(t *testing.T) {
 // trunk by a squash, --apply deletes the branch neither here nor on the
 // remote, and the clean does not fail.
 func TestWorktreeCleanKeepsTheBranchOfARebase(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: file}\n", "VERSION": "1.0.0\n"}, "origin")
 	f.git("checkout", "-q", "-b", "main")
 	f.mustPlainCommit("feat: base")
@@ -3215,6 +3297,7 @@ func worktreeCheckJSON(t *testing.T, f *fixture, dir, path string) (worktreeChec
 }
 
 func TestWorktreeCheck(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree:\n  disposable: [bin/]\n",
 		".gitignore":  "out/\nbin/\nnode_modules/\n", "VERSION": "1.0.0\n",
@@ -3250,6 +3333,7 @@ func TestWorktreeCheck(t *testing.T) {
 }
 
 func TestWorktreeCheckRefuses(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "out/\n", "VERSION": "1.0.0\n",
 		"sub/keep": "x\n",
@@ -3272,6 +3356,7 @@ func TestWorktreeCheckRefuses(t *testing.T) {
 }
 
 func TestWorktreeCheckRulesFromTrunk(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "out/\n", "VERSION": "1.0.0\n",
 	})
@@ -3292,6 +3377,7 @@ func TestWorktreeCheckRulesFromTrunk(t *testing.T) {
 }
 
 func TestWorktreeCheckOffline(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "out/\n", "VERSION": "1.0.0\n",
 	})
@@ -3303,6 +3389,7 @@ func TestWorktreeCheckOffline(t *testing.T) {
 }
 
 func TestWorktreeCheckSubmoduleAndLimit(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n", ".gitignore": "out/\n", "VERSION": "1.0.0\n",
 	})
@@ -3328,6 +3415,7 @@ func TestWorktreeCheckSubmoduleAndLimit(t *testing.T) {
 }
 
 func TestWorktreeCheckUnreadable(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("needs a folder this user cannot read")
 	}

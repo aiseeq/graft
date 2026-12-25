@@ -32,6 +32,7 @@ func readTakeBackJournal(t *testing.T, d *deployFixture, shaFile string) string 
 }
 
 func TestDeployTakeBackRefusalDoesNotRunTarget(t *testing.T) {
+	t.Parallel()
 	d, _, prev := takeBackFixture(t, "uat", "uat-sha")
 	out, code := d.graft("", "deploy", "uat")
 	if code == 0 || !strings.Contains(out, "takes back 1 deployed commits") || !strings.Contains(out, prev[:7]+" feat: PROJ-9 deployed later") ||
@@ -44,6 +45,7 @@ func TestDeployTakeBackRefusalDoesNotRunTarget(t *testing.T) {
 }
 
 func TestDeployTakeBackRequiresReason(t *testing.T) {
+	t.Parallel()
 	d, _, _ := takeBackFixture(t, "uat", "uat-sha")
 	out, code := d.graft("", "deploy", "--take-back", "uat")
 	if code == 0 || !strings.Contains(out, "--take-back requires --reason TEXT") {
@@ -55,6 +57,7 @@ func TestDeployTakeBackRequiresReason(t *testing.T) {
 }
 
 func TestDeployTakeBackRejectsWhitespaceReason(t *testing.T) {
+	t.Parallel()
 	d, _, _ := takeBackFixture(t, "uat", "uat-sha")
 	out, code := d.graft("", "deploy", "--take-back", "--reason", "   ", "uat")
 	if code == 0 || !strings.Contains(out, "--take-back requires --reason TEXT") {
@@ -63,6 +66,7 @@ func TestDeployTakeBackRejectsWhitespaceReason(t *testing.T) {
 }
 
 func TestDeployCheckReportsTakeBackRefusal(t *testing.T) {
+	t.Parallel()
 	d, _, prev := takeBackFixture(t, "uat", "uat-sha")
 	out, code := d.graft("", "deploy", "check", "uat")
 	if code == 0 || !strings.Contains(out, "takes back 1 deployed commits") || !strings.Contains(out, prev[:7]+" feat: PROJ-9 deployed later") {
@@ -71,6 +75,7 @@ func TestDeployCheckReportsTakeBackRefusal(t *testing.T) {
 }
 
 func TestDeployTakeBackRecordsReasonAwayFromJira(t *testing.T) {
+	t.Parallel()
 	d, _, _ := takeBackFixture(t, "test", "test-sha")
 	d.write("new-work.txt", "delivered work\n")
 	d.mustFixtureCommit("feat: PROJ-1 new work")
@@ -87,6 +92,7 @@ func TestDeployTakeBackRecordsReasonAwayFromJira(t *testing.T) {
 }
 
 func TestDeployTakeBackCleanRollbackRecordsReason(t *testing.T) {
+	t.Parallel()
 	d, head, _ := takeBackFixture(t, "test", "test-sha")
 	const reason = "intentional clean rollback"
 	d.mustGraft("deploy", "--take-back", "--reason", reason, "test")
@@ -124,6 +130,7 @@ func TestDeployTakeBackJournalMustOpenBeforeTargetRuns(t *testing.T) {
 }
 
 func TestDeployTakeBackNoEffectDoesNotOpenJournal(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"test", "live"} {
 		t.Run(target, func(t *testing.T) {
 			d := deployRepo(t)
@@ -154,6 +161,7 @@ func TestDeployTakeBackNoEffectDoesNotOpenJournal(t *testing.T) {
 
 // Exercise take-back on sub. The Jira estimate check on test needs complete incoming history.
 func TestDeployTakeBackShallowCloneWarnsAndContinues(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	prev := d.git("rev-parse", "HEAD")
 	d.write("next.txt", "next\n")
@@ -174,6 +182,7 @@ func TestDeployTakeBackShallowCloneWarnsAndContinues(t *testing.T) {
 }
 
 func TestDeployGivesTheScriptTheFullPreviousSHA(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	previous := d.git("rev-parse", "HEAD")
 	writeFile(t, filepath.Join(d.state, "uat-sha"), strings.ToUpper(previous[:12])+"\n")
@@ -187,6 +196,7 @@ func TestDeployGivesTheScriptTheFullPreviousSHA(t *testing.T) {
 }
 
 func TestDeployShallowCloneWarnsWhenPreviousSHAIsUnknown(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	head := d.git("rev-parse", "HEAD")
 	writeFile(t, filepath.Join(d.work, ".git", "shallow"), head+"\n")
@@ -202,6 +212,7 @@ func TestDeployShallowCloneWarnsWhenPreviousSHAIsUnknown(t *testing.T) {
 }
 
 func TestDeployTakeBackRecordsReasonWhenShallowComparisonIsUnavailable(t *testing.T) {
+	t.Parallel()
 	d, head, _ := takeBackFixture(t, "sub", "sub-sha")
 	writeFile(t, filepath.Join(d.work, ".git", "shallow"), head+"\n")
 	const reason = "audit shallow"
@@ -220,6 +231,7 @@ func TestDeployTakeBackRecordsReasonWhenShallowComparisonIsUnavailable(t *testin
 }
 
 func TestDeployTakeBackRecordsReasonWhenPreviousSHAIsUnknown(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	unknown := strings.Repeat("f", 40)
 	writeFile(t, filepath.Join(d.state, "test-sha"), unknown+"\n")
@@ -239,6 +251,7 @@ func TestDeployTakeBackRecordsReasonWhenPreviousSHAIsUnknown(t *testing.T) {
 }
 
 func TestDeployWithNoTakeBackKeepsExistingSummaryAndRuns(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	prev := d.git("rev-parse", "HEAD")
 	writeFile(t, filepath.Join(d.state, "test-sha"), prev+"\n")
@@ -254,6 +267,7 @@ func TestDeployWithNoTakeBackKeepsExistingSummaryAndRuns(t *testing.T) {
 }
 
 func TestDeployTakeBackDoesNotOverrideApprovedReleaseRefusal(t *testing.T) {
+	t.Parallel()
 	d, _, prev := takeBackFixture(t, "live", "live-sha")
 	out, code := d.graft("", "deploy", "--take-back", "--reason", "intentional", "live")
 	if code == 0 || !strings.Contains(out, "runs "+prev[:7]) || !strings.Contains(out, "which feature/PROJ-42-thing lacks; merge it first") {

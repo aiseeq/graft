@@ -9,6 +9,7 @@ import (
 )
 
 func TestRound9BypassCollectsBranchAndItemRefusals(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	trunk := d.freeze()
@@ -28,6 +29,7 @@ func TestRound9BypassCollectsBranchAndItemRefusals(t *testing.T) {
 }
 
 func TestRound9FreezeTagKeepsSubsecondTime(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.env = append(d.env, "GRAFT_NOW=2026-10-20T10:00:00.500000000+03:00")
@@ -40,6 +42,7 @@ func TestRound9FreezeTagKeepsSubsecondTime(t *testing.T) {
 }
 
 func TestRound9TwoLateKeysInOneCommit(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -57,6 +60,7 @@ func TestRound9TwoLateKeysInOneCommit(t *testing.T) {
 }
 
 func TestRound9TrunkMergeDoesNotPushStaleFreezeTag(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	configPath := filepath.Join(d.work, ".graft.yaml")
 	configData, err := os.ReadFile(configPath)
@@ -89,6 +93,7 @@ func TestRound9TrunkMergeDoesNotPushStaleFreezeTag(t *testing.T) {
 }
 
 func TestRound9FreezeRetryAfterBranchPushFailure(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	hook := filepath.Join(d.remote("origin"), "hooks", "pre-receive")
@@ -114,6 +119,7 @@ func TestRound9FreezeRetryAfterBranchPushFailure(t *testing.T) {
 }
 
 func TestRound9FailedDeployJournalIsRetriedBeforeFreezeEnds(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -157,6 +163,7 @@ func TestRound9FailedDeployJournalIsRetriedBeforeFreezeEnds(t *testing.T) {
 // version.tag_on_commit makes no tag, which the wrapper would fail, and
 // journals no advisory.
 func TestRound9CommitIgnoresTagOnCommitAndRecordsNoAdvisory(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()

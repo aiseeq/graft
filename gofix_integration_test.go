@@ -14,6 +14,7 @@ const fixDue = "package main\n\nfunc main() {\n\tfor i := 0; i < 3; i++ {\n\t\tp
 // TestGoFixIsOffByDefault: a gate without go_fix leaves go fix's rewrites
 // alone.
 func TestGoFixIsOffByDefault(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{"go.mod": fixGoMod, "main.go": fixDue})
 	if out := f.mustGraft("gate"); strings.Contains(out, "go fix") {
 		t.Errorf("go fix ran:\n%s", out)
@@ -25,6 +26,7 @@ func TestGoFixIsOffByDefault(t *testing.T) {
 // the commit is made; a gate that answers from its saved pass prints them
 // too.
 func TestGoFixPrintsItsDiffAndTheGatePasses(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "go_fix: {enabled: true}\n", map[string]string{"go.mod": fixGoMod, "main.go": fixDue + "\nfunc  unformatted() {}\n"})
 	finding := func(when, out string) {
 		t.Helper()
@@ -52,6 +54,7 @@ func TestGoFixPrintsItsDiffAndTheGatePasses(t *testing.T) {
 // a place, says it skipped the other and exits 1, with or without a diff. That
 // is a finding too, unless another package does not compile.
 func TestGoFixRewritesThatOverlapPassTheGate(t *testing.T) {
+	t.Parallel()
 	overlap := func(name string) string {
 		return "package " + name + "\n\nimport \"reflect\"\n\nvar T = reflect.TypeOf((*map[string]interface{})(nil)).Elem()\n"
 	}
@@ -79,6 +82,7 @@ func TestGoFixRewritesThatOverlapPassTheGate(t *testing.T) {
 // TestGoFixOfABrokenPackageFailsTheGate: a package that does not compile is
 // no finding, though go fix prints another package's diff with its error.
 func TestGoFixOfABrokenPackageFailsTheGate(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "go_vet: {enabled: false, reason: synthetic test project}\ngo_fix: {enabled: true}\n", map[string]string{
 		"go.mod": fixGoMod, "main.go": fixDue, "bad/bad.go": "package bad\n\nfunc F() int { return \"x\" }\n",
 	})
@@ -91,6 +95,7 @@ func TestGoFixOfABrokenPackageFailsTheGate(t *testing.T) {
 // TestGoFixRunsInEveryModuleWithoutVet: go_fix takes the modules go vet
 // would, and runs with vet turned off.
 func TestGoFixRunsInEveryModuleWithoutVet(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "go_vet: {enabled: false, reason: synthetic test project}\ngo_fix: {enabled: true}\n", map[string]string{
 		"go.mod": fixGoMod, "main.go": vetBad,
 		"tools/a/go.mod": fixGoMod, "tools/a/main.go": fixDue,
@@ -106,6 +111,7 @@ func TestGoFixRunsInEveryModuleWithoutVet(t *testing.T) {
 // result across two copies of one module: the gate retries a reported diff
 // without -trimpath so the displayed patch names this tree.
 func TestBuiltinGoFixTrimpathShowsThisTreesPaths(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := vetRepo(t, "go_vet: {enabled: false, reason: synthetic test project}\ngo_fix: {enabled: true}\n", map[string]string{
 		"go.mod":   fixGoMod,

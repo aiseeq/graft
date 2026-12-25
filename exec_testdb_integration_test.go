@@ -16,6 +16,7 @@ import (
 )
 
 func TestExecTestDB(t *testing.T) {
+	t.Parallel()
 	if help, code := newRepo(t, nil).graft("", "exec", "-h"); code != 0 || !strings.Contains(help, "--test-db") {
 		t.Errorf("exec help omits --test-db: exit %d\n%s", code, help)
 	}
@@ -41,6 +42,7 @@ func TestExecTestDB(t *testing.T) {
 }
 
 func TestExecTestDBStaysHere(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, "")
 	calm(t, state)
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "tasks:\n", "test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta}\ntasks:\n", 1))
@@ -61,6 +63,7 @@ func TestExecTestDBStaysHere(t *testing.T) {
 // it) and runs the command with it, the tree root and the server's port
 // named: the DSN of this machine does not travel.
 func TestExecTestDBGoesToHostWithTestDB(t *testing.T) {
+	t.Parallel()
 	f, state := remoteRepo(t, 8, "")
 	calm(t, state)
 	host := filepath.Join(state, "host.sh")
@@ -102,6 +105,7 @@ func TestExecTestDBGoesToHostWithTestDB(t *testing.T) {
 // A call of the step itself is still there to count, and a tree sent with
 // its metadata is asked for as anywhere.
 func TestHostTestDBAsksNoGit(t *testing.T) {
+	t.Parallel()
 	dir, bin := t.TempDir(), t.TempDir()
 	log := filepath.Join(t.TempDir(), "git.log")
 	realGit, err := exec.LookPath("git")
@@ -172,6 +176,7 @@ func TestHostTestDBAsksNoGit(t *testing.T) {
 // none is an error, and input that is no test database is refused before
 // docker is asked.
 func TestTestDBServerOutsideTree(t *testing.T) {
+	t.Parallel()
 	dir, bin, cache := t.TempDir(), t.TempDir(), t.TempDir()
 	log, created := filepath.Join(dir, "docker.log"), filepath.Join(dir, "created")
 	writeFile(t, filepath.Join(bin, "docker"), "#!/bin/sh\n"+
@@ -229,6 +234,7 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 // creates the container on a port docker picks, which the server answers
 // on, and the next run prints the same port without a warning.
 func TestTestDBServerOnAFreePort(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -262,6 +268,7 @@ func TestTestDBServerOnAFreePort(t *testing.T) {
 // exec --test-db brings the container up as a test_db task does and hands
 // the command its DSN, the command's stdout left as it is.
 func TestExecTestDBBringsUpTheDatabase(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -300,6 +307,7 @@ func TestExecTestDBBringsUpTheDatabase(t *testing.T) {
 // starts, in a copy of the tree, runs no daily sweep: this machine does it.
 // The broken config makes a sweep that runs say so.
 func TestHostGraftSkipsDailyChecks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gittest.Run(t, dir, "init", "-q", "-b", "main")
 	writeFile(t, filepath.Join(dir, ".graft.yaml"), "tasks: [")
@@ -323,6 +331,7 @@ func TestHostGraftSkipsDailyChecks(t *testing.T) {
 // A graft exec refused before its command started has no task record to take
 // the repository from: its line in the stats still names it.
 func TestRefusedExecRecordsItsRepository(t *testing.T) {
+	t.Parallel()
 	f, statsFile := statsRepo(t, "")
 	if out, code := f.graft("", "exec", "--heavy", "--test-db", "--", "true"); code == 0 || !strings.Contains(out, "no test_db section") {
 		t.Fatalf("exec --test-db without the section: exit %d\n%s", code, out)
@@ -339,6 +348,7 @@ func TestRefusedExecRecordsItsRepository(t *testing.T) {
 // repeated with the metadata. Outside the host's step the variable of the
 // tree root alone changes nothing.
 func TestHostTreeRefusalAsksNoGit(t *testing.T) {
+	t.Parallel()
 	dir, bin := t.TempDir(), t.TempDir()
 	log := filepath.Join(t.TempDir(), "git.log")
 	realGit, err := exec.LookPath("git")

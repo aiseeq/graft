@@ -15,6 +15,7 @@ import (
 )
 
 func TestCommitWarnsForStaleInstalledGoBinary(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `gate: []
 tasks:
   build:
@@ -61,6 +62,7 @@ tasks:
 }
 
 func TestCommitSkipsInstalledGoBinaryWithoutVCSRevision(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `gate: []
 tasks:
   build:
@@ -639,6 +641,7 @@ func releaseDeployScript(t *testing.T, releaseFile string) func() {
 // atomically and says which revision; it leaves an identical one alone and
 // refuses a build from uncommitted changes or from another revision.
 func TestInstallStep(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	installed := filepath.Join(dest, "tool")
@@ -710,6 +713,7 @@ func TestInstallStep(t *testing.T) {
 // A file without Go build info has no revision of its own: it installs
 // as HEAD's copy, taken from a clean clone of HEAD, and is named by HEAD.
 func TestInstallStepNonGoFile(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	head := f.git("rev-parse", "--short=7", "HEAD")
@@ -731,10 +735,11 @@ func TestInstallStepNonGoFile(t *testing.T) {
 // Without to: the step installs where graft tools install puts binaries,
 // tools.bin_dir of the user config.
 func TestInstallStepDefaultDir(t *testing.T) {
+	t.Parallel()
 	f := installRepo(t, filepath.Join(t.TempDir(), "unused"))
 	userBin, cfgHome := t.TempDir(), t.TempDir()
 	writeUserConfig(t, cfgHome, "tools:\n  bin_dir: "+userBin+"\n")
-	f.env = []string{"XDG_CONFIG_HOME=" + cfgHome, "APPDATA=" + cfgHome}
+	setFixtureEnv(f, "XDG_CONFIG_HOME="+cfgHome, "APPDATA="+cfgHome)
 	f.mustGraft("install-default")
 	if _, err := os.Stat(filepath.Join(userBin, "tool")); err != nil {
 		t.Errorf("not installed into tools.bin_dir: %v", err)
@@ -743,6 +748,7 @@ func TestInstallStepDefaultDir(t *testing.T) {
 
 // to: must say where on its own: a relative path is a config error.
 func TestInstallStepRelativeTo(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `tasks:
   install:
     run:
@@ -757,6 +763,7 @@ func TestInstallStepRelativeTo(t *testing.T) {
 // scheme) has the same bytes, but the next build would change it behind
 // the step: it is replaced with a file, never called unchanged.
 func TestInstallStepReplacesSymlink(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	f.mustGraft("build")
@@ -785,6 +792,7 @@ func TestInstallStepReplacesSymlink(t *testing.T) {
 // the main tree; the main tree still installs, and so does a file that is not
 // a Go binary from the linked worktree.
 func TestInstallStepRefusesLinkedWorktreeGoBinary(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	linked := filepath.Join(f.base, "linked")
@@ -818,6 +826,7 @@ func TestInstallStepRefusesLinkedWorktreeGoBinary(t *testing.T) {
 // From a dirty tree the build runs in a clean clone of HEAD: its
 // GRAFT_VERSION is HEAD's tag, without -dirty.
 func TestInstallFromDirtyTreeStampsHeadVersion(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := tasksRepo(t, `tasks:
   build:

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,7 @@ func mergeModuleRaise(t *testing.T, f *fixture, moduleVersion, projectVersion st
 }
 
 func TestMergeResolvesLatestModuleBumpConflict(t *testing.T) {
+	t.Parallel()
 	f := mergeModuleFixture(t, "v1.1.0", "v1.2.0", false, false, false)
 	if out, code := f.graft("", "merge", "feature/PROJ-42"); code != 0 {
 		t.Fatalf("merge: exit %d\n%s", code, out)
@@ -85,6 +87,7 @@ func TestMergeResolvesLatestModuleBumpConflict(t *testing.T) {
 }
 
 func TestMergeStagesGoSumTidiedWithoutConflict(t *testing.T) {
+	t.Parallel()
 	f := mergeModuleFixture(t, "v1.1.0", "v1.2.0", false, true, false)
 	if out, code := f.graft("", "merge", "feature/PROJ-42"); code != 0 {
 		t.Fatalf("merge: exit %d\n%s", code, out)
@@ -99,6 +102,7 @@ func TestMergeStagesGoSumTidiedWithoutConflict(t *testing.T) {
 }
 
 func TestMergeRejectsNonLatestModuleConflictUnchanged(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, branch, trunk string }{
 		{name: "rollback", branch: "v1.1.0", trunk: "v1.2.0"},
 		{name: "other go.mod edit", branch: "v1.1.0", trunk: "v1.2.0"},
@@ -133,6 +137,7 @@ func TestMergeRejectsNonLatestModuleConflictUnchanged(t *testing.T) {
 }
 
 func TestMergeResolvesVersionAndLatestModuleConflicts(t *testing.T) {
+	t.Parallel()
 	f := mergeModuleFixture(t, "v1.1.0", "v1.2.0", true, false, false)
 	if out, code := f.graft("", "merge", "feature/PROJ-42"); code != 0 {
 		t.Fatalf("merge: exit %d\n%s", code, out)
@@ -143,6 +148,7 @@ func TestMergeResolvesVersionAndLatestModuleConflicts(t *testing.T) {
 }
 
 func TestMergeRefusesVendoredLatestModuleConflict(t *testing.T) {
+	t.Parallel()
 	f := mergeModuleFixture(t, "v1.1.0", "v1.2.0", false, false, true)
 	trunk := f.git("rev-parse", "HEAD")
 	out, code := f.graft("", "merge", "feature/PROJ-42")
@@ -213,6 +219,7 @@ func mergeRepo(t *testing.T, remotes ...string) *fixture {
 }
 
 func TestMergeFastForwardPushesAllRemotes(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin", "mirror")
 	out := f.mustGraft("merge", "feature/PROJ-42")
 	head := f.git("rev-parse", "HEAD")
@@ -227,6 +234,7 @@ func TestMergeFastForwardPushesAllRemotes(t *testing.T) {
 }
 
 func TestMergeWithoutRemoteFastForwardsWithoutNetworkGit(t *testing.T) {
+	t.Parallel()
 	f := mergeRepoWithoutRemotes(t, "gate: []\n")
 	trace := filepath.Join(f.base, "git-trace.log")
 	f.env = append(f.env, "GIT_TRACE="+trace)
@@ -252,6 +260,7 @@ func TestMergeWithoutRemoteFastForwardsWithoutNetworkGit(t *testing.T) {
 }
 
 func TestMergeWithoutRemoteGateFailureLeavesTrunk(t *testing.T) {
+	t.Parallel()
 	f := mergeRepoWithoutRemotes(t, "gate:\n  - sh: 'echo LOCAL-GATE; exit 1'\n")
 	trace := filepath.Join(f.base, "git-trace.log")
 	f.env = append(f.env, "GIT_TRACE="+trace)
@@ -272,6 +281,7 @@ func TestMergeWithoutRemoteGateFailureLeavesTrunk(t *testing.T) {
 // left behind already holding the source; the trunk is still the local one,
 // so the gate runs on the candidate and its failure leaves the trunk alone.
 func TestMergeWithoutRemoteIgnoresStaleDeployRemoteRef(t *testing.T) {
+	t.Parallel()
 	f := mergeRepoWithoutRemotes(t, `envs: {local: {}}
 deploy:
   remote: origin
@@ -309,6 +319,7 @@ func mergeRepoWithoutRemotes(t *testing.T, gate string) *fixture {
 }
 
 func TestMergeAllowsSourceTrackingTheTrunk(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("branch", "--set-upstream-to=origin/main", "feature/PROJ-42")
 	f.git("switch", "-q", "main")
@@ -329,6 +340,7 @@ func TestMergeAllowsSourceTrackingTheTrunk(t *testing.T) {
 }
 
 func TestMergeStillRejectsSourceDivergedFromItsOwnUpstream(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	localTip := f.git("rev-parse", "feature/PROJ-42")
 	f.git("switch", "-q", "-c", "remote-feature", "main")
@@ -349,6 +361,7 @@ func TestMergeStillRejectsSourceDivergedFromItsOwnUpstream(t *testing.T) {
 }
 
 func TestMergeLinksGoWorkNeighbour(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	marker := filepath.Join(t.TempDir(), "merge-tree")
 	f := mergeRepo(t, "origin")
@@ -386,6 +399,7 @@ func TestMergeLinksGoWorkNeighbour(t *testing.T) {
 }
 
 func TestMergeNestedNeighbourDoesNotWriteThroughParent(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f, neighbor, _, scratch := mergeNeighbourFixturePaths(t, []string{"../kit", "../kit/new-child"}, false)
 	out, code := f.graft("", "merge", "feature/PROJ-42")
@@ -405,6 +419,7 @@ func TestMergeNestedNeighbourDoesNotWriteThroughParent(t *testing.T) {
 }
 
 func TestMergeDeepGoWorkNeighbourCleanup(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	for _, failGate := range []bool{false, true} {
 		name := "success"
@@ -428,6 +443,7 @@ func TestMergeDeepGoWorkNeighbourCleanup(t *testing.T) {
 }
 
 func TestMergeVeryDeepNeighbourLinkStaysTemporary(t *testing.T) {
+	t.Parallel()
 	f, _, _, scratch := mergeNeighbourFixture(t, "../../../../../../../../escape-kit", false)
 	out, code := f.graft("", "merge", "feature/PROJ-42")
 	if code == 0 || !strings.Contains(out, "listing the modules of go.work") {
@@ -449,6 +465,7 @@ func TestMergeVeryDeepNeighbourLinkStaysTemporary(t *testing.T) {
 }
 
 func TestMergeFromLinkedWorktreeUsesMainNeighbour(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f, kit, marker, scratch := mergeNeighbourFixture(t, "../kit", false)
 	linked := filepath.Join(f.base, "other", "linked")
@@ -563,6 +580,7 @@ func assertKitIntact(t *testing.T, kit string) {
 }
 
 func TestMergeRefusesDirtyAndOperation(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write("untracked.txt", "source\n")
@@ -575,6 +593,7 @@ func TestMergeRefusesDirtyAndOperation(t *testing.T) {
 }
 
 func TestMergeKeepsDisjointDirtyFiles(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write("docs/tasks/X.md", "base\n")
 	f.mustPlainCommit("docs: add task journal")
@@ -619,6 +638,7 @@ func addMergeGateMarker(t *testing.T, f *fixture, marker string) {
 }
 
 func TestMergeIgnoredUntrackedCollisionRefusesBeforeGate(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	marker := filepath.Join(f.base, "gate-ran")
 	addMergeGateMarker(t, f, marker)
@@ -648,6 +668,7 @@ func TestMergeIgnoredUntrackedCollisionRefusesBeforeGate(t *testing.T) {
 }
 
 func TestMergeSubmoduleIgnoreAllStillRefusesDirtyGitlink(t *testing.T) {
+	t.Parallel()
 	f, _ := mergeRepoWithSubmodule(t)
 	marker := filepath.Join(f.base, "gate-ran")
 	f.git("switch", "-q", "feature/submodule")
@@ -693,6 +714,7 @@ func TestMergeSubmoduleIgnoreAllStillRefusesDirtyGitlink(t *testing.T) {
 }
 
 func TestMergeRefusesDirtyPathChangedByResult(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write("docs/tasks/X.md", "branch\n")
@@ -705,6 +727,7 @@ func TestMergeRefusesDirtyPathChangedByResult(t *testing.T) {
 }
 
 func TestMergeSkipWorktreeOverlapRefusesBeforePush(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	marker := filepath.Join(f.base, "gate-ran")
 	addMergeGateMarker(t, f, marker)
@@ -734,6 +757,7 @@ func TestMergeSkipWorktreeOverlapRefusesBeforePush(t *testing.T) {
 }
 
 func TestMergeAssumeUnchangedOverlapRefusesBeforePush(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	marker := filepath.Join(f.base, "gate-ran")
 	addMergeGateMarker(t, f, marker)
@@ -763,6 +787,7 @@ func TestMergeAssumeUnchangedOverlapRefusesBeforePush(t *testing.T) {
 }
 
 func TestMergeSkipWorktreeDeleteOverlapRefusesBeforePush(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write("journal.txt", "base\n")
 	f.mustPlainCommit("docs: add journal")
@@ -791,6 +816,7 @@ func TestMergeSkipWorktreeDeleteOverlapRefusesBeforePush(t *testing.T) {
 }
 
 func TestMergeSkipWorktreeDirectoryToFileRefusesBeforePush(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write("node/child.txt", "base\n")
 	f.mustPlainCommit("chore: add node directory")
@@ -820,6 +846,7 @@ func TestMergeSkipWorktreeDirectoryToFileRefusesBeforePush(t *testing.T) {
 }
 
 func TestMergePrePushIgnoredResultPathDoesNotOverwriteIgnoredFile(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write(".gitignore", "late-ignored.txt\n")
 	f.mustPlainCommit("chore: ignore late merge path")
@@ -853,6 +880,7 @@ func TestMergePrePushIgnoredResultPathDoesNotOverwriteIgnoredFile(t *testing.T) 
 }
 
 func TestMergePushFailureLeavesLocalTrunkAndKeepsDirt(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write("docs/tasks/X.md", "base\n")
 	f.mustPlainCommit("docs: add journal")
@@ -902,6 +930,7 @@ func TestMergePushFailureLeavesLocalTrunkAndKeepsDirt(t *testing.T) {
 }
 
 func TestMergeKeepsDirtThatAppearsDuringPushAndCanCatchUpLater(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write("base.txt", "source change\n")
@@ -951,6 +980,7 @@ func TestMergeKeepsDirtThatAppearsDuringPushAndCanCatchUpLater(t *testing.T) {
 }
 
 func TestMergeAlreadyPublishedInstallsDisjointDirtOnLaggingTrunk(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	old := f.git("rev-parse", "HEAD")
 	f.mustGraft("merge", "feature/PROJ-42")
@@ -978,6 +1008,7 @@ func TestMergeAlreadyPublishedInstallsDisjointDirtOnLaggingTrunk(t *testing.T) {
 }
 
 func TestMergeIgnoresInheritedAlternateIndex(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write("base.txt", "alternate staged\n")
 	index := filepath.Join(f.base, "alternate-index")
@@ -995,9 +1026,10 @@ func TestMergeIgnoresInheritedAlternateIndex(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("stage alternate index: %v\n%s", err, out)
 	}
+	before := slices.Clone(f.env)
 	f.env = append(f.env, "GIT_INDEX_FILE="+index)
 	out, code := f.graft("", "merge", "feature/PROJ-42")
-	f.env = nil
+	f.env = before
 	if code != 0 {
 		t.Fatalf("inherited alternate index blocked disjoint merge: exit %d\n%s", code, out)
 	}
@@ -1013,6 +1045,7 @@ func TestMergeIgnoresInheritedAlternateIndex(t *testing.T) {
 }
 
 func TestMergeAllowsDisjointDirtAddedDuringChecks(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	addMergeTask(f, "    run: [[sh, -c, 'mkdir -p "+filepath.Join(f.work, "docs/tasks")+" && printf journal > "+filepath.Join(f.work, "docs/tasks/X.md")+"']]")
 	out, code := f.graft("", "merge", "feature/PROJ-42")
@@ -1025,6 +1058,7 @@ func TestMergeAllowsDisjointDirtAddedDuringChecks(t *testing.T) {
 }
 
 func TestMergeNoDepsWithoutAReason(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	if out := f.mustGraft("merge", "--no-deps", "feature/PROJ-42"); !strings.Contains(out, "merge deps skipped: no reason given") {
 		t.Errorf("the skip without a reason is not named:\n%s", out)
@@ -1037,6 +1071,7 @@ func TestMergeNoDepsWithoutAReason(t *testing.T) {
 // A temporary tree left by a merge that is gone is named, not removed: a
 // task the dead merge started may still run in it.
 func TestMergeWarnsAboutDeadTemporaryWorktree(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	kit := filepath.Join(filepath.Dir(f.work), "kit")
 	f.write("go.mod", "module example.com/project\n\ngo 1.23\n")
@@ -1102,6 +1137,7 @@ func TestMergeFindsOrphanUnderSymlinkedTMPDIR(t *testing.T) {
 }
 
 func TestMergeWarnsHowToRemoveUnregisteredMergeDirectory(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	root, err := os.MkdirTemp(os.TempDir(), "graft-merge-unregistered-")
 	if err != nil {
@@ -1121,6 +1157,7 @@ func TestMergeWarnsHowToRemoveUnregisteredMergeDirectory(t *testing.T) {
 
 // A pre-push hook may switch away from the trunk before its local fast-forward.
 func TestMergePrePushSwitchDoesNotAdvanceOtherBranch(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("branch", "other", "main")
 	before := f.git("rev-parse", "main")
@@ -1147,6 +1184,7 @@ func TestMergePrePushSwitchDoesNotAdvanceOtherBranch(t *testing.T) {
 }
 
 func TestMergeModeMergeKeepsCommits(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.mustGraft("merge", "--mode", "merge", "-m", "Merge source", "feature/PROJ-42")
 	parents := strings.Fields(f.git("rev-list", "--parents", "-n", "1", "HEAD"))
@@ -1159,6 +1197,7 @@ func TestMergeModeMergeKeepsCommits(t *testing.T) {
 }
 
 func TestMergeCodeConflictLeavesAll(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write("base.txt", "source edit\n")
@@ -1190,6 +1229,7 @@ func TestMergeCodeConflictLeavesAll(t *testing.T) {
 }
 
 func TestMergeRebaseVersionConflictTakesTrunk(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file, file: VERSION}\ngate: []\n",
 		"VERSION":     "1.2.3\n", "base.txt": "base\n",
@@ -1222,6 +1262,7 @@ func TestMergeRebaseVersionConflictTakesTrunk(t *testing.T) {
 }
 
 func TestMergeChecksDirtyPathAgainstPostBumpCommitBeforeGate(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file, file: VERSION}\ngate: []\n",
 		"VERSION":     "1.2.3\n", "base.txt": "base\n",
@@ -1263,6 +1304,7 @@ func TestMergeChecksDirtyPathAgainstPostBumpCommitBeforeGate(t *testing.T) {
 // whose name has no key merges by rebase: its commits carry their own
 // checked messages, only a merge commit would be new.
 func TestMergeRebaseNeedsNoKeyInBranchName(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: []\nticket: {pattern: '[A-Z]+-[0-9]+', required: true}\n",
 		"base.txt":    "base\n",
@@ -1292,6 +1334,7 @@ func TestMergeRebaseNeedsNoKeyInBranchName(t *testing.T) {
 // the version file is empty once the trunk's version is taken, and the
 // merge drops it instead of failing.
 func TestMergeRebaseDropsVersionOnlyCommit(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file, file: VERSION}\ngate: []\n",
 		"VERSION":     "1.2.3\n", "base.txt": "base\n",
@@ -1329,6 +1372,7 @@ func addMergeTask(f *fixture, taskBody string) {
 }
 
 func TestMergeDepsFailNoPublish(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	addMergeTask(f, "    run: [[sh, -c, 'exit 1']]")
 	trunk := f.git("rev-parse", "HEAD")
@@ -1344,6 +1388,7 @@ func TestMergeDepsFailNoPublish(t *testing.T) {
 }
 
 func TestMergeDepsChangeTrackedFileRefuses(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	addMergeTask(f, "    run: [[sh, -c, 'printf changed > base.txt']]")
 	trunk := f.git("rev-parse", "HEAD")
@@ -1359,6 +1404,7 @@ func TestMergeDepsChangeTrackedFileRefuses(t *testing.T) {
 }
 
 func TestMergeTrunkMovedDuringChecksRefusesPush(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	addMergeTask(f, "    run: [[git, update-ref, refs/heads/main, HEAD]]")
 	remote := f.gitIn(f.remote("origin"), "rev-parse", "main")
@@ -1371,6 +1417,7 @@ func TestMergeTrunkMovedDuringChecksRefusesPush(t *testing.T) {
 }
 
 func TestMergeRemoteAdvancedRefusesWithoutPublishingElsewhere(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin", "mirror")
 	addMergeTask(f, `    run: [[sh, -c, 'rival=$(git commit-tree "$(git rev-parse HEAD^{tree})" -p "$(git rev-parse HEAD)" -m rival) && git push -q origin "$rival:refs/heads/main"']]`)
 	old := f.git("rev-parse", "HEAD")
@@ -1390,6 +1437,7 @@ func TestMergeRemoteAdvancedRefusesWithoutPublishingElsewhere(t *testing.T) {
 }
 
 func TestMergeRefusesDivergedMirrorBeforePublishing(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin", "mirror")
 	other := filepath.Join(f.base, "mirror-writer")
 	f.run(f.base, "git", "clone", "--branch", "main", f.remote("mirror"), other)
@@ -1415,6 +1463,7 @@ func TestMergeRefusesDivergedMirrorBeforePublishing(t *testing.T) {
 }
 
 func TestMergeAlreadyPublishedButMirrorMissingResultGivesCatchupCommand(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\ngate: []\npush: {remotes: [origin]}\n",
 		"base.txt":    "base\n",
@@ -1443,6 +1492,7 @@ func TestMergeAlreadyPublishedButMirrorMissingResultGivesCatchupCommand(t *testi
 }
 
 func TestMergeMirrorRejectsReports(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin", "mirror")
 	addMergeTask(f, `    run: [[sh, -c, 'rival=$(git commit-tree "$(git rev-parse HEAD^{tree})" -p "$(git rev-parse HEAD)" -m rival) && git push -q mirror "$rival:refs/heads/main"']]`)
 	local := f.git("rev-parse", "HEAD")
@@ -1458,6 +1508,7 @@ func TestMergeMirrorRejectsReports(t *testing.T) {
 }
 
 func TestMergeAlreadyMerged(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.mustGraft("merge", "feature/PROJ-42")
 	out := f.mustGraft("merge", "feature/PROJ-42")
@@ -1467,6 +1518,7 @@ func TestMergeAlreadyMerged(t *testing.T) {
 }
 
 func TestMergeAlreadyMergedByContent(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	source := f.git("rev-parse", "HEAD")
@@ -1488,6 +1540,7 @@ func TestMergeAlreadyMergedByContent(t *testing.T) {
 }
 
 func TestMergeRefusesNonBranchSource(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	sha := f.git("rev-parse", "refs/heads/feature/PROJ-42")
 	if out, code := f.graft("", "merge", sha); code == 0 || !strings.Contains(out, "not a branch") {
@@ -1496,6 +1549,7 @@ func TestMergeRefusesNonBranchSource(t *testing.T) {
 }
 
 func TestMergeRefusesOperation(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write("base.txt", "source conflict\n")
@@ -1512,6 +1566,7 @@ func TestMergeRefusesOperation(t *testing.T) {
 }
 
 func TestMergeSourceMovedAfterSnapshot(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	addMergeTask(f, `    run: [[sh, -c, 'source=$(git rev-parse refs/heads/feature/PROJ-42) && tree=$(git rev-parse "$source^{tree}") && next=$(git commit-tree "$tree" -p "$source" -m moved) && git update-ref refs/heads/feature/PROJ-42 "$next"']]`)
 	snapshot := f.git("rev-parse", "refs/heads/feature/PROJ-42")
@@ -1525,6 +1580,7 @@ func TestMergeSourceMovedAfterSnapshot(t *testing.T) {
 }
 
 func TestMergeVersionSyncConflictRefuses(t *testing.T) {
+	t.Parallel()
 	f := fileModeRepo(t, "", "origin")
 	f.mustPlainCommit("chore: base")
 	f.git("branch", "-m", "main")
@@ -1549,6 +1605,7 @@ func TestMergeVersionSyncConflictRefuses(t *testing.T) {
 }
 
 func TestMergeUsesResultConfig(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: test}\ngate:\n  - sh: 'echo RESULT-GATE; exit 1'\ntasks:\n  fail: {run: [{sh: 'echo RESULT-DEP; exit 1'}]}\nmerge: {deps: [fail]}\n")
@@ -1567,6 +1624,7 @@ func TestMergeUsesResultConfig(t *testing.T) {
 }
 
 func TestMergeGateChangeRefusesAtGateBoundary(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: test}\ngate:\n  - sh: 'printf changed > base.txt'\n")
@@ -1582,6 +1640,7 @@ func TestMergeGateChangeRefusesAtGateBoundary(t *testing.T) {
 }
 
 func TestMergeUsesOnlyPushRemotes(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin", "upstream")
 	f.write(".graft.yaml", strings.TrimSuffix(f.read(".graft.yaml"), "\n")+"\npush: {remotes: [origin]}\n")
 	f.mustPlainCommit("chore: select push remote")
@@ -1597,6 +1656,7 @@ func TestMergeUsesOnlyPushRemotes(t *testing.T) {
 }
 
 func TestMergeResultCannotChangePublishRemote(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\ngate: []\npush: {remotes: [origin]}\n",
 		"base.txt":    "base\n",
@@ -1627,6 +1687,7 @@ func TestMergeResultCannotChangePublishRemote(t *testing.T) {
 }
 
 func TestMergeRequiresPrimaryInPushRemotes(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\ngate: []\npush: {remotes: [origin]}\ndeploy: {remote: mirror, targets: {test: {env: local, run: [\"true\"]}}}\nenvs: {local: {}}\n",
 		"base.txt":    "base\n",
@@ -1650,6 +1711,7 @@ func TestMergeRequiresPrimaryInPushRemotes(t *testing.T) {
 }
 
 func TestMergeIgnoresUnavailableBootstrapRemoteOutsideTrunkPushSet(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\npush: {remotes: [origin, offline]}\n")
 	f.mustPlainCommit("chore: configure push remotes")
@@ -1674,6 +1736,7 @@ func TestMergeIgnoresUnavailableBootstrapRemoteOutsideTrunkPushSet(t *testing.T)
 }
 
 func TestMergeSourceLocalWithUpstream(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.git("push", "-q", "-u", "origin", "feature/PROJ-42")
@@ -1687,6 +1750,7 @@ func TestMergeSourceLocalWithUpstream(t *testing.T) {
 }
 
 func TestMergeExplicitSourceFromNonPushRemote(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin", "fork")
 	f.write(".graft.yaml", strings.TrimSuffix(f.read(".graft.yaml"), "\n")+"\npush: {remotes: [origin]}\n")
 	f.mustPlainCommit("chore: restrict publication")
@@ -1707,6 +1771,7 @@ func TestMergeExplicitSourceFromNonPushRemote(t *testing.T) {
 }
 
 func TestMergeRefusesLocalSourceBehindUpstream(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.git("push", "-q", "-u", "origin", "feature/PROJ-42")
@@ -1727,6 +1792,7 @@ func TestMergeRefusesLocalSourceBehindUpstream(t *testing.T) {
 }
 
 func TestMergeRefusesLocalTrunkAheadOfRemote(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write("local-trunk.txt", "unpublished\n")
 	f.mustPlainCommit("chore: unpublished trunk")
@@ -1740,6 +1806,7 @@ func TestMergeRefusesLocalTrunkAheadOfRemote(t *testing.T) {
 }
 
 func TestMergeRefusesRemoteTrunkAsSource(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	if out, code := f.graft("", "merge", "origin/main"); code == 0 || !strings.Contains(out, "source is the trunk") {
 		t.Errorf("remote trunk source: exit %d\n%s", code, out)
@@ -1747,6 +1814,7 @@ func TestMergeRefusesRemoteTrunkAsSource(t *testing.T) {
 }
 
 func TestMergeRefusesCheckoutDirtiedByDeps(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.write("base.txt", "source change\n")
@@ -1764,6 +1832,7 @@ func TestMergeRefusesCheckoutDirtiedByDeps(t *testing.T) {
 }
 
 func TestMergeRefusesCheckoutBranchChangedByDeps(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\ngate: []\n", "base.txt": "base\n"}, "origin")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: test}\ngate: []\nmerge: {deps: [switch]}\ntasks:\n  switch:\n    run: [[git, -C, "+yamlQuote(f.work)+", switch, -q, -c, other]]\n")
 	f.mustPlainCommit("chore: base")
@@ -1786,6 +1855,7 @@ func TestMergeRefusesCheckoutBranchChangedByDeps(t *testing.T) {
 }
 
 func TestMergeRefusesDepsMovingTemporaryHead(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\ngate: []\nmerge: {deps: [verify]}\ntasks:\n  move:\n    run: [[git, checkout, -q, --detach, HEAD~1]]\n  verify:\n    deps: [move]\n    run: [[sh, -c, 'echo a.txt-present=$(test -f a.txt && echo yes || echo no)']]\n",
 		"base.txt":    "base\n",
@@ -1810,6 +1880,7 @@ func TestMergeRefusesDepsMovingTemporaryHead(t *testing.T) {
 }
 
 func TestMergeRequiredTicketForMergeAndBump(t *testing.T) {
+	t.Parallel()
 	for _, branch := range []string{"PROJ-8-x", "feature/PROJ-9"} {
 		t.Run(branch, func(t *testing.T) {
 			f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: file, file: VERSION}\nticket: {pattern: 'PROJ-[0-9]+', required: true}\ngate: []\n", "VERSION": "1.0.0\n", "base.txt": "base\n"}, "origin")
@@ -1845,6 +1916,7 @@ func TestMergeRequiredTicketForMergeAndBump(t *testing.T) {
 // TestMergeNamesMissingTicketOnMergeCommit: the merge is published and its
 // commit without a work item is named.
 func TestMergeNamesMissingTicketOnMergeCommit(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: test}\ngate: []\nticket: {pattern: 'PROJ-[0-9]+', required: true}\n")
 	f.mustPlainCommit("chore: require ticket")
@@ -1865,6 +1937,7 @@ func TestMergeNamesMissingTicketOnMergeCommit(t *testing.T) {
 }
 
 func TestMergeWorktreeLinkPreparesGate(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\ngate:\n  - sh: 'test -f deps/installed || { echo missing-linked-deps; exit 1; }'\ntasks:\n  install-deps: {run: [{sh: 'mkdir -p deps && touch deps/installed'}]}\nworktree:\n  link:\n    - key: [deps.lock]\n      paths: [deps]\n      setup: install-deps\n",
 		".gitignore":  "deps/\n", "deps.lock": "v1\n", "base.txt": "base\n",
@@ -1890,6 +1963,7 @@ func TestMergeWorktreeLinkPreparesGate(t *testing.T) {
 }
 
 func TestMergePostMergeHookRunsGateOnce(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\ngate: []\n"}, "origin")
 	logPath := filepath.Join(f.base, "gate.log")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: test}\ngate:\n  - ["+yamlQuote(helperBin)+", append, "+yamlQuote(logPath)+", gate]\n")
@@ -1919,6 +1993,7 @@ func TestMergePostMergeHookRunsGateOnce(t *testing.T) {
 }
 
 func TestMergeRebaseSkipsOriginallyEmptyCommit(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("switch", "-q", "feature/PROJ-42")
 	f.run(f.work, "git", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-q", "-m", "chore: empty marker")
@@ -1935,6 +2010,7 @@ func TestMergeRebaseSkipsOriginallyEmptyCommit(t *testing.T) {
 }
 
 func TestMergeVersionConflictKeepsGreaterSourceVersion(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: file, file: VERSION}\ngate: []\n", "VERSION": "1.0.0\n", "base.txt": "base\n"}, "origin")
 	f.mustPlainCommit("chore: base")
 	f.git("branch", "-m", "main")
@@ -1961,6 +2037,7 @@ func TestMergeVersionConflictKeepsGreaterSourceVersion(t *testing.T) {
 }
 
 func TestMergeVersionSyncConflictsMergeMirrors(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"rebase", "merge"} {
 		t.Run(mode, func(t *testing.T) {
 			f := versionSyncMergeRepo(t)
@@ -1996,6 +2073,7 @@ func TestMergeVersionSyncConflictsMergeMirrors(t *testing.T) {
 }
 
 func TestMergeVersionSyncConflictOnSameFieldRefuses(t *testing.T) {
+	t.Parallel()
 	f := versionSyncMergeRepo(t)
 	f.git("switch", "-q", "-c", "feature/PROJ-92")
 	f.write("web/package.json", strings.Replace(f.read("web/package.json"), `"private": false`, `"private": true`, 1))
@@ -2021,6 +2099,7 @@ func TestMergeVersionSyncConflictOnSameFieldRefuses(t *testing.T) {
 }
 
 func TestMergeVersionSyncConflictWithManualVersionMismatchRefuses(t *testing.T) {
+	t.Parallel()
 	f := versionSyncMergeRepo(t)
 	f.git("switch", "-q", "-c", "feature/PROJ-93")
 	f.write("web/package.json", strings.Replace(f.read("web/package.json"), `"private": false`, `"private": true`, 1))
@@ -2056,6 +2135,7 @@ func TestMergeVersionSyncConflictWithManualVersionMismatchRefuses(t *testing.T) 
 }
 
 func TestMergeVersionSyncConflictWithDifferentRegexMatchesRefuses(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion:\n  mode: file\n  file: VERSION\n  sync:\n    - {path: app.yaml, format: regex, pattern: 'version:\\s*\"([^\"]*)\"'}\nticket: {pattern: 'PROJ-[0-9]+'}\ngate: []\n",
 		"VERSION":     "1.2.3\n", "app.yaml": "name: app\nversion: \"1.2.3\"\nother-version: \"1.2.3\"\n",
@@ -2093,6 +2173,7 @@ func TestMergeVersionSyncConflictWithDifferentRegexMatchesRefuses(t *testing.T) 
 }
 
 func TestMergeVersionSyncMultipleTargetsInOneFile(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml":       "schema: 1\nversion:\n  mode: file\n  file: VERSION\n  sync:\n    - {path: package-lock.json, format: json, key: [version]}\n    - {path: package-lock.json, format: json, key: [packages, '', version]}\nticket: {pattern: 'PROJ-[0-9]+'}\ngate: []\n",
 		"VERSION":           "1.2.3\n",
@@ -2143,6 +2224,7 @@ func versionSyncMergeRepo(t *testing.T) *fixture {
 // A replace ref shows the checks one tree and pushes another: the merge
 // checks the objects the remote gets.
 func TestMergeChecksReplacedObjects(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	addMergeTask(f, "    run: [[sh, -c, '! grep -q unsafe feature.txt']]")
 	trunk := f.git("rev-parse", "HEAD")
@@ -2168,6 +2250,7 @@ func TestMergeChecksReplacedObjects(t *testing.T) {
 
 // push.followTags does not publish tags beside trunk.
 func TestMergeDoesNotFollowTags(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin", "mirror")
 	f.git("tag", "-a", "v0.1", "-m", "tag", "feature/PROJ-42")
 	f.git("config", "push.followTags", "true")
@@ -2182,6 +2265,7 @@ func TestMergeDoesNotFollowTags(t *testing.T) {
 // A push to a remote with several push URLs may land on some of them: the
 // failure does not say nothing was published.
 func TestMergePartialPushURLsSaysSo(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	refusing := filepath.Join(f.base, "refusing.git")
 	f.git("init", "-q", "--bare", refusing)
@@ -2234,6 +2318,7 @@ func mergeRepoWithSubmodule(t *testing.T) (*fixture, string) {
 }
 
 func TestMergeOnDemandChecksUnpublishedSubmodule(t *testing.T) {
+	t.Parallel()
 	f, subremote := mergeRepoWithSubmodule(t)
 	subBefore := f.gitIn(subremote, "rev-parse", "main")
 	mainBefore := f.gitIn(f.remote("origin"), "rev-parse", "main")
@@ -2254,6 +2339,7 @@ func TestMergeOnDemandChecksUnpublishedSubmodule(t *testing.T) {
 }
 
 func TestMergeOnDemandAllowsPublishedSubmodule(t *testing.T) {
+	t.Parallel()
 	f, subremote := mergeRepoWithSubmodule(t)
 	subTip := f.git("rev-parse", "feature/submodule:dep")
 	f.git("-C", filepath.Join(f.work, "dep"), "push", "-q", "origin", subTip+":refs/heads/main")
@@ -2272,6 +2358,7 @@ func TestMergeOnDemandAllowsPublishedSubmodule(t *testing.T) {
 }
 
 func TestMergeOnDemandWithoutSubmodule(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("config", "push.recurseSubmodules", "on-demand")
 	out := f.mustGraft("merge", "feature/PROJ-42")
@@ -2284,6 +2371,7 @@ func TestMergeOnDemandWithoutSubmodule(t *testing.T) {
 }
 
 func TestMergeRetryReportsLaggingPushURL(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	refusing := filepath.Join(f.base, "refusing.git")
 	f.run(f.base, "git", "init", "-q", "--bare", "-b", "main", refusing)
@@ -2302,6 +2390,7 @@ func TestMergeRetryReportsLaggingPushURL(t *testing.T) {
 }
 
 func TestMergeRetryFetchesAdvancedPushURLHead(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	mirror := filepath.Join(f.base, "mirror.git")
 	f.run(f.base, "git", "clone", "-q", "--bare", f.remote("origin"), mirror)
@@ -2338,6 +2427,7 @@ func TestMergeRetryFetchesAdvancedPushURLHead(t *testing.T) {
 }
 
 func TestMergeRetryContinuesAfterUnreachablePushURL(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	refusing := filepath.Join(f.base, "refusing.git")
 	f.run(f.base, "git", "init", "-q", "--bare", "-b", "main", refusing)
@@ -2360,6 +2450,7 @@ func TestMergeRetryContinuesAfterUnreachablePushURL(t *testing.T) {
 // A source already on the remote trunk while the local trunk lags behind
 // fast-forwards the local trunk.
 func TestMergeAlreadyMergedInstallsBehindTrunk(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("push", "-q", "origin", "feature/PROJ-42:main")
 	out := f.mustGraft("merge", "feature/PROJ-42")
@@ -2371,6 +2462,7 @@ func TestMergeAlreadyMergedInstallsBehindTrunk(t *testing.T) {
 
 // A grafts file rewrites history for the checks but not for the push.
 func TestMergeRefusesGraftsFile(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	grafts := f.git("rev-parse", "--path-format=absolute", "--git-path", "info/grafts")
 	if err := os.MkdirAll(filepath.Dir(grafts), 0o755); err != nil {
@@ -2391,6 +2483,7 @@ func TestMergeRefusesGraftsFile(t *testing.T) {
 // The tasks read refs/replace/ whatever GIT_REPLACE_REF_BASE graft runs
 // with: a replace ref there is refused under another base too.
 func TestMergeRefusesDefaultReplaceRefsUnderOtherBase(t *testing.T) {
+	t.Parallel()
 	f := mergeRepo(t, "origin")
 	f.git("replace", "-f", f.git("rev-parse", "feature/PROJ-42"), f.git("rev-parse", "main"))
 	f.env = append(f.env, "GIT_REPLACE_REF_BASE=refs/alternate/")
@@ -2406,6 +2499,7 @@ func TestMergeRefusesDefaultReplaceRefsUnderOtherBase(t *testing.T) {
 // graft merge moves the local trunk but runs no install task: it says what
 // it moved and names an installed binary the new trunk left behind.
 func TestMergeWarnsForStaleInstalledGoBinary(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\ntasks:\n  build:\n    run: [[go, build, -o, bin/tool, .]]\n  install:\n    deps: [build]\n    run: [{install: bin/tool}]\n",
 		".gitignore":  "bin/\n",

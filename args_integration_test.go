@@ -24,7 +24,7 @@ tasks:
     run: [`+helperStep("env", out, "A", "B", "C")+`]
 `)
 	f.mustGraft("env")
-	f.env = []string{"B=2"}
+	f.env = append(f.env, "B=2")
 	f.mustGraft("env")
 	if got := strings.Join(f.lines("out.txt"), ","); got != "A=1,B unset,C=3,A=1,B=2,C=3" {
 		t.Errorf("env = %s", got)
@@ -59,6 +59,7 @@ func TestMissingKeysStopTheTaskBeforeItsDeps(t *testing.T) {
 }
 
 func TestArgumentsAreVerbatim(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", map[string]string{".env": "DIR=/srv\n"})
 	out := f.path("out.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -113,7 +114,7 @@ esac
 			t.Fatal(err)
 		}
 	}
-	f.env = []string{"PATH=" + dir + string(os.PathListSeparator) + binDir + string(os.PathListSeparator) + os.Getenv("PATH")}
+	f.env = append(f.env, "PATH="+dir+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return calls
 }
 
@@ -167,6 +168,7 @@ exec tail -n "$5" "$3.log"
 }
 
 func TestSystemdServices(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, `services:
   web:
     desc: web through systemd
@@ -216,6 +218,7 @@ func TestSystemdServices(t *testing.T) {
 }
 
 func TestServiceLogs(t *testing.T) {
+	t.Parallel()
 	f, _ := serviceRepo(t, "fail")
 	f.graft("", "start")
 	if out := f.mustGraft("logs", "web", "--lines", "1"); strings.TrimSpace(out) != "gatehelper: failing on purpose" {
@@ -227,6 +230,7 @@ func TestServiceLogs(t *testing.T) {
 }
 
 func TestArgumentsAndKeysAreCheckedBeforeDeps(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", map[string]string{".env": "EMPTY=\nFULL=x\n"})
 	built := f.path("built.txt")
 	f.write(".graft.yaml", f.read(".graft.yaml")+`tasks:
@@ -264,6 +268,7 @@ func TestArgumentsAndKeysAreCheckedBeforeDeps(t *testing.T) {
 }
 
 func TestServiceSteps(t *testing.T) {
+	t.Parallel()
 	f, port := serviceRepo(t, "serve")
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "tasks:\n", "tasks:\n  up:\n    run: [{service: start web}]\n  down:\n    run: [{service: stop}]\n", 1))
 	f.mustGraft("up")
@@ -277,6 +282,7 @@ func TestServiceSteps(t *testing.T) {
 }
 
 func TestServiceLogsFollow(t *testing.T) {
+	t.Parallel()
 	f, _ := serviceRepo(t, "serve")
 	f.write("tmp/web.service.log", "old\n")
 	cmd, out := f.start(f.work, "logs", "web", "-f", "--lines", "1")
@@ -308,6 +314,7 @@ func waitFor(t *testing.T, cond func() bool) {
 }
 
 func TestTestDBUnknownActionIsUsageError(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "", nil)
 	out, code := f.graft("", "testdb", "bogus")
 	if code != 2 || !strings.Contains(out, "graft testdb up|down|status|recreate") {
@@ -329,7 +336,7 @@ func TestStepsDoNotInheritTheCallersPWD(t *testing.T) {
     env: {PWD: /own}
     run: [`+helperStep("env", out, "PWD")+`]
 `)
-	f.env = []string{"PWD=" + t.TempDir()}
+	f.env = append(f.env, "PWD="+t.TempDir())
 	f.mustGraft("bare")
 	f.mustGraft("own")
 	if got := strings.Join(f.lines("out.txt"), ","); got != "PWD unset,PWD=/own" {

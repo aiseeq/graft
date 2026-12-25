@@ -133,6 +133,7 @@ func followRepo(t *testing.T, tc workCase) *deployFixture {
 }
 
 func TestFollowGoesByTheWorkOnTheTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range workCases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := followRepo(t, tc)
@@ -146,6 +147,7 @@ func TestFollowGoesByTheWorkOnTheTarget(t *testing.T) {
 }
 
 func TestSweepGoesByTheWorkOnTheTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range workCases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := sweepRepo(t)
@@ -160,6 +162,7 @@ func TestSweepGoesByTheWorkOnTheTarget(t *testing.T) {
 
 // An item closed though its work was taken out is told of, and stays.
 func TestSweepTellsOfADoneItemWhoseWorkIsGone(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
 	d.statuses(map[string]string{"PROJ-12": "Done"}, nil)
@@ -175,6 +178,7 @@ func TestSweepTellsOfADoneItemWhoseWorkIsGone(t *testing.T) {
 // The items a deploy brings go by the same answer, and deploy check foretells
 // it.
 func TestDeployNotesGoByTheWorkOnTheTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range workCases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := deployRepo(t)
@@ -199,6 +203,7 @@ func TestDeployNotesGoByTheWorkOnTheTarget(t *testing.T) {
 // Work an item got by a merge alone, no commit of it named, and taken out in
 // the same deploy is not delivered, whatever of the item runs already.
 func TestDeployOnlyTakesOutWorkNamedByAMerge(t *testing.T) {
+	t.Parallel()
 	d := deployRepo(t)
 	d.writeLines()
 	d.mustPlainCommit("feat: PROJ-12 first part")
@@ -223,6 +228,7 @@ func TestDeployOnlyTakesOutWorkNamedByAMerge(t *testing.T) {
 // In a history cut short git tells nothing of the work: the deploy goes on
 // and says so.
 func TestDeployInAShallowCloneLeavesTheWorkUnknown(t *testing.T) {
+	t.Parallel()
 	d := followRepo(t, workCases[2])
 	cut := d.git("rev-parse", "HEAD~2")
 	writeFile(t, filepath.Join(d.work, ".git", "shallow"), cut+"\n")
@@ -236,6 +242,7 @@ func TestDeployInAShallowCloneLeavesTheWorkUnknown(t *testing.T) {
 // An item held for its comment is not handed over once its work is gone; what
 // of it a branch still has keeps nothing back.
 func TestHandoverGoesByTheWorkOnTheTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		then   func(d *deployFixture)

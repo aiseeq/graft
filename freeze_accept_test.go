@@ -109,6 +109,7 @@ func (d *deployFixture) freeze() (trunk string) {
 // branch from the trunk, pushes it and a tag of the freeze every clone sees,
 // shows the freeze, and refuses a second one and an unknown version.
 func TestFreezeCutsTheBranchAndTagsIt(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	head := d.git("rev-parse", "HEAD")
@@ -143,6 +144,7 @@ func TestFreezeCutsTheBranchAndTagsIt(t *testing.T) {
 // journaled; the trunk is refused unless --past-freeze gives a reason, which
 // is journaled too.
 func TestFrozenTargetTakesOnlyTheReleaseBranch(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	trunk := d.freeze()
@@ -207,6 +209,7 @@ func TestFrozenTargetTakesOnlyTheReleaseBranch(t *testing.T) {
 // none, and an item that joined the version after the freeze unless it is a
 // Bug; reverts and ignore_paths pass, as in approved_release.
 func TestFrozenTargetTakesOnlyTheFrozenVersion(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	// acc took another product's work before the freeze: what goes out is
 	// counted from what prod runs, so the branch must still drop it.
@@ -261,6 +264,7 @@ func TestFrozenTargetTakesOnlyTheFrozenVersion(t *testing.T) {
 // gate. A commit runs no gate since graft gate took it over, so it neither
 // stops on lint nor journals it: deploy and merge write the record.
 func TestAdvisoryTaskWarnsOnTheFrozenBranch(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	trunk := d.freeze()
@@ -296,6 +300,7 @@ func TestAdvisoryTaskWarnsOnTheFrozenBranch(t *testing.T) {
 // ends the freeze and its journal, the release page lists the journal, and
 // acc takes the trunk again; graft deploy thaw ends a freeze by hand.
 func TestFreezeEndsWhenTheBranchReachesProd(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	// Every remote carries the freeze and its journal, and loses them at the end.
 	mirror := d.remote("mirror")
@@ -374,6 +379,7 @@ func TestFreezeEndsWhenTheBranchReachesProd(t *testing.T) {
 }
 
 func TestFreezeUnapprovedReleasePage(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("approved.txt", "feat: PROJ-1 approved work")
 	d.commitFile("exception.txt", "feat: PROJ-6 exceptional work")
@@ -399,6 +405,7 @@ func TestFreezeUnapprovedReleasePage(t *testing.T) {
 }
 
 func TestFreezeUnapprovedApprovalCollectionFailure(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("approved.txt", "feat: PROJ-1 approved work")
 	d.freeze()
@@ -422,6 +429,7 @@ func TestFreezeUnapprovedApprovalCollectionFailure(t *testing.T) {
 }
 
 func TestFreezeUnapprovedShowsWithheldOnPage(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("approved.txt", "feat: PROJ-1 approved work")
 	withheld := d.commitFile("withheld.txt", "feat: PROJ-6 deferred work")
@@ -450,6 +458,7 @@ func TestFreezeUnapprovedShowsWithheldOnPage(t *testing.T) {
 }
 
 func TestFreezeUnapprovedAllExceptionsNeedReleaseName(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("exception.txt", "feat: PROJ-6 exceptional work")
 	d.freeze()
@@ -468,6 +477,7 @@ func TestFreezeUnapprovedAllExceptionsNeedReleaseName(t *testing.T) {
 // TestNoFreezeKeepsDeploysAsBefore: without freeze in the config acc takes
 // the trunk and any item, and a failing lint stops acc and prod as before.
 func TestNoFreezeKeepsDeploysAsBefore(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(freezeConfig(state, q), "      freeze: {types: [Bug], advisory: [lint]}\n", "", 1)
 	})
@@ -493,6 +503,7 @@ func TestNoFreezeKeepsDeploysAsBefore(t *testing.T) {
 // deploy keeps its order, the versions before the page, so the page header
 // links the window version this deploy created.
 func TestReleasePageLinksTheVersionItsDeployCreated(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, versionConfig)
 	d.jira.mu.Lock()
 	d.jira.manageVersions = true
@@ -514,6 +525,7 @@ func TestReleasePageLinksTheVersionItsDeployCreated(t *testing.T) {
 // refuses the journal's tag does not keep acc's deployed commit from being
 // recorded.
 func TestAFailedJournalStillRecordsTheDeploy(t *testing.T) {
+	t.Parallel()
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
 	trunk := d.freeze()

@@ -49,6 +49,7 @@ const wrapperTasks = `  sent:
 // A heavy task that only starts others need not wait for this machine to
 // send the first of them to the host.
 func TestUserRemoteHeavyWrapperStartsHostStepsBeforeAdmission(t *testing.T) {
+	t.Parallel()
 	f, state := wrapperRepo(t, wrapperTasks+`  outer:
     heavy: true
     run: [[`+yamlQuote(graftBin)+`, sent], {task: sent-too}, {task: here}]
@@ -226,6 +227,7 @@ func TestUserRemoteHeavyWrapperOpaqueStepWaits(t *testing.T) {
 
 // A task that ends before its admission takes its ticket with it.
 func TestUserRemoteHeavyWrapperWithdrawsItsTicket(t *testing.T) {
+	t.Parallel()
 	f, state := wrapperRepo(t, wrapperTasks+`  failing:
     heavy: true
     remote: true
@@ -272,6 +274,7 @@ func TestUserRemoteHeavyWrapperGoneNestedGraftQueues(t *testing.T) {
 
 // A killed wrapper leaves nothing that would run its nested work unadmitted.
 func TestUserRemoteHeavyWrapperKilledOrInterrupted(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGKILL, syscall.SIGINT} {
 		t.Run(sig.String(), func(t *testing.T) {
 			f, state := wrapperRepo(t, wrapperTasks+`  outer:

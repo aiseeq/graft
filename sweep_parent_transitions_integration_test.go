@@ -17,6 +17,7 @@ import (
 )
 
 func TestExternalMovesLockHolder(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv(movesLockPathEnv)
 	if path == "" {
 		return
@@ -91,6 +92,7 @@ func (d *deployFixture) assignedTo() []string {
 // by the target's transition after the deploy, handed over as a deploy
 // hands an item over.
 func TestSweepParentMovesByTheTargetTransition(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, upTransition, "Done", "Done")
 	d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
 	out := d.mustGraft("deploy", "up")
@@ -106,6 +108,7 @@ func TestSweepParentMovesByTheTargetTransition(t *testing.T) {
 // A parent past the target's transition, Ready for release on a target
 // before the last, is not taken back to the sweep's done status there.
 func TestSweepParentPastTheTargetStays(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, upTransition, "Done", "Done")
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-20"] = "Ready for release"
@@ -119,6 +122,7 @@ func TestSweepParentPastTheTargetStays(t *testing.T) {
 
 // A subtask not done keeps its parent where it is.
 func TestSweepParentStaysForASubtaskNotDone(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, upTransition, "Done", "Testing")
 	d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
 	out := d.mustGraft("deploy", "up")
@@ -131,6 +135,7 @@ func TestSweepParentStaysForASubtaskNotDone(t *testing.T) {
 // The work of a subtask on a branch the target does not run, or of the
 // parent itself, keeps the parent where it is.
 func TestSweepParentStaysForWorkOffTheTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, off, want string }{
 		{"subtask", "feat: PROJ-22 on a branch", "PROJ-20 stays In Progress: its subtask PROJ-22: its commits not on up: "},
 		{"parent", "feat: PROJ-20 on a branch", "PROJ-20 stays In Progress: its commits not on up: "},
@@ -156,6 +161,7 @@ func TestSweepParentStaysForWorkOffTheTarget(t *testing.T) {
 // A subtask commit withheld from the target is not on it, though the
 // target's history has it: the release took its change back out.
 func TestSweepParentStaysForWithheldSubtaskWork(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, upTransition, "Done", "Done")
 	d.pushCommits("feat: PROJ-21 a")
 	d.write("withheld.txt", "the change\n")
@@ -179,6 +185,7 @@ func TestSweepParentStaysForWithheldSubtaskWork(t *testing.T) {
 // stays and says so: a subtask without a commit, one whose work a revert
 // took out, one with work only on a local branch.
 func TestSweepParentStaysWhereTheWorkIsUnknown(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		work func(d *deployFixture)
@@ -233,6 +240,7 @@ func TestSweepParentStaysWhereTheWorkIsUnknown(t *testing.T) {
 // The work of any age counts, and what is left of it once a revert took a
 // part out.
 func TestSweepParentGoesOnWithOlderWorkButNotPartlyReverted(t *testing.T) {
+	t.Parallel()
 	old := time.Now().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
 	for _, tc := range []struct {
 		name   string
@@ -272,6 +280,7 @@ func TestSweepParentGoesOnWithOlderWorkButNotPartlyReverted(t *testing.T) {
 // deploy held is not moved past its comment by the sweep. The handover of
 // the held parent judges its work again: a subtask reopened keeps it held.
 func TestSweepParentHeldForItsCommentIsJudgedAgain(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, `{from: [In Progress], to: Testing, assign: qa, require_comment: "How to check"}`, "Done", "Done")
 	d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b", "feat: PROJ-1 ordinary")
 	out := d.mustGraft("deploy", "up")
@@ -320,6 +329,7 @@ func TestSweepParentHeldForItsCommentIsJudgedAgain(t *testing.T) {
 // Jira failing to read a subtask does not keep the deploy's release notes
 // back: the parent stays, with a warning.
 func TestSweepParentSubtaskReadFailureLeavesTheNotes(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, upTransition, "Done", "Done")
 	d.pushCommits("feat: PROJ-22 b")
 	d.mustGraft("deploy", "up")
@@ -356,6 +366,7 @@ func (d *deployFixture) envValue(name string) string {
 // With the target running the trunk's own commit, a commit withheld from it
 // is still not on it: neither the parent of its subtask nor its item moves.
 func TestSweepWithheldWhereTheTargetRunsTheTrunk(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, upTransition, "Done", "Done")
 	d.pushCommits("feat: PROJ-21 a")
 	d.write("withheld-22.txt", "the change\n")
@@ -382,6 +393,7 @@ func TestSweepWithheldWhereTheTargetRunsTheTrunk(t *testing.T) {
 // A held parent that gets a commit of its own moves at that deploy only as
 // the sweep would move it: with a subtask reopened it stays held.
 func TestSweepHeldParentWithItsOwnCommitIsJudgedAgain(t *testing.T) {
+	t.Parallel()
 	d := parentRepo(t, `{from: [In Progress], to: Testing, assign: qa, require_comment: "How to check"}`, "Done", "Done")
 	d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
 	out := d.mustGraft("deploy", "up")
@@ -401,6 +413,7 @@ func TestSweepHeldParentWithItsOwnCommitIsJudgedAgain(t *testing.T) {
 // Where Jira does not say whether the move to done ends the work, the
 // parent stays and the sweep says so.
 func TestSweepParentStaysWithoutTheCategoryOfDone(t *testing.T) {
+	t.Parallel()
 	d := sweepRepo(t)
 	d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
 	d.statuses(map[string]string{"PROJ-20": "In Progress", "PROJ-21": "Done", "PROJ-22": "Done"},
@@ -420,6 +433,7 @@ func TestSweepParentStaysWithoutTheCategoryOfDone(t *testing.T) {
 // transition without the comment require_comment asks for stays held until
 // graft deploy handover finds it.
 func TestSweepItemHeldForItsComment(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "release_notes: {transitions: [{from: [Ready for release], to: Done}], sweep: {}}",
 			`release_notes: {transitions: [{from: [Ready for release], to: Done, assign: qa, require_comment: "How to check"}], sweep: {apply: true}}`, 1)
@@ -551,6 +565,7 @@ func holdMoves(t *testing.T, d *deployFixture, target string) (release func()) {
 // A sweep that waited for the lock of the moves sweeps what the target runs
 // once it holds the lock: the deploy it waited for has put more on it.
 func TestSweepReadsTheTargetUnderTheLockOfTheMoves(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return sweepConfig(state, q) + "\nlock:\n  timeout: 200ms\n"
 	})
@@ -622,6 +637,7 @@ func TestDailySweepWaitsForTheLock(t *testing.T) {
 // A daily sweep that reaches its three-minute lock deadline warns and leaves
 // the old stamp so a later eligible command will try it again.
 func TestDailySweepLockDeadlineStaysDue(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "sweep: {}}", "sweep: {apply: true}}", 1) + "\nlock:\n  timeout: 200ms\n"
 	})
@@ -670,6 +686,7 @@ func TestDailySweepLockDeadlineStaysDue(t *testing.T) {
 // A daily sweep that cannot record what it held stays due: no handover
 // would find the item, so the next commit sweeps again.
 func TestDailySweepWithoutTheHeldRecordStaysDue(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "release_notes: {transitions: [{from: [Ready for release], to: Done}], sweep: {}}",
 			`release_notes: {transitions: [{from: [Ready for release], to: Done, assign: qa, require_comment: "How to check"}], sweep: {apply: true}}`, 1)

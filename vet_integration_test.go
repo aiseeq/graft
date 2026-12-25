@@ -16,6 +16,7 @@ const vetBad = "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Printf(\"%d\
 const vetGood = "package main\n\nfunc main() {}\n"
 
 func TestLightGoProjectGateRunsVetAndItsFailureFailsTheGate(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{"go.mod": vetGoMod, "main.go": vetBad})
 	out, code := f.graft("", "gate")
 	if code == 0 || !strings.Contains(out, "go vet ./...") || !strings.Contains(out, "gate failed") {
@@ -24,6 +25,7 @@ func TestLightGoProjectGateRunsVetAndItsFailureFailsTheGate(t *testing.T) {
 }
 
 func TestLightGateVetsModuleBelowRootWithoutRootGoMod(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{"backend/go.mod": vetGoMod, "backend/main.go": vetBad})
 	out, code := f.graft("", "gate")
 	if code == 0 || !strings.Contains(out, "go vet ./... (backend)") || !strings.Contains(out, "gate failed") {
@@ -142,6 +144,7 @@ func vetCacheBytes(t *testing.T, root string) int64 {
 }
 
 func TestGoProjectGatePassesCleanVetBeforeConfigSteps(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{"go.mod": vetGoMod, "main.go": vetGood})
 	out := f.mustGraft("gate")
 	vet, step := strings.Index(out, "gate 1/3: go vet ./..."), strings.Index(out, "gate 3/3:")
@@ -152,6 +155,7 @@ func TestGoProjectGatePassesCleanVetBeforeConfigSteps(t *testing.T) {
 }
 
 func TestGateWithoutGoModSkipsVet(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{"main.go": vetBad})
 	out := f.mustGraft("gate")
 	if strings.Contains(out, "go vet") {
@@ -160,6 +164,7 @@ func TestGateWithoutGoModSkipsVet(t *testing.T) {
 }
 
 func TestGoVetCanBeTurnedOffWithAReason(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "go_vet:\n  enabled: false\n  reason: synthetic test project\n", map[string]string{"go.mod": vetGoMod, "main.go": vetBad})
 	out := f.mustGraft("gate")
 	if strings.Contains(out, "go vet") {
@@ -169,6 +174,7 @@ func TestGoVetCanBeTurnedOffWithAReason(t *testing.T) {
 }
 
 func TestGoVetOffWithoutReasonIsNamed(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "go_vet:\n  enabled: false\n", map[string]string{"go.mod": vetGoMod, "main.go": vetBad})
 	out := f.mustGraft("gate")
 	if strings.Contains(out, "go vet ./...") || strings.Count(out, "go_vet.reason: no reason given") != 1 {
@@ -177,6 +183,7 @@ func TestGoVetOffWithoutReasonIsNamed(t *testing.T) {
 }
 
 func TestGateVetsEveryModuleAndPassesWhenClean(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{
 		"go.mod": vetGoMod, "main.go": vetGood,
 		"tools/a/go.mod": vetGoMod, "tools/a/main.go": vetGood,
@@ -191,6 +198,7 @@ func TestGateVetsEveryModuleAndPassesWhenClean(t *testing.T) {
 }
 
 func TestGateSkipsTestdataVendorAndNodeModulesModules(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{
 		"testdata/go.mod": vetGoMod, "testdata/main.go": vetBad,
 		"pkg/testdata/x/go.mod": vetGoMod, "pkg/testdata/x/main.go": vetBad,
@@ -204,6 +212,7 @@ func TestGateSkipsTestdataVendorAndNodeModulesModules(t *testing.T) {
 }
 
 func TestGoVetExcludeSkipsTheDirectory(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{"backend/go.mod": vetGoMod, "backend/main.go": vetBad, "tools/go.mod": vetGoMod, "tools/main.go": vetGood}
 	for reason, named := range map[string]bool{"": true, "  reason: generated code\n": false} {
 		f := vetRepo(t, "go_vet:\n  exclude: [backend]\n"+reason, files)
@@ -218,6 +227,7 @@ func TestGoVetExcludeSkipsTheDirectory(t *testing.T) {
 }
 
 func TestGateVetsOnlyTheModulesOfGoWork(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{
 		"go.work":        "go 1.21\n\nuse ./app\n",
 		"app/go.mod":     vetGoMod,
@@ -233,6 +243,7 @@ func TestGateVetsOnlyTheModulesOfGoWork(t *testing.T) {
 }
 
 func TestGateWithGoWorkStillFailsOnVetOfAUsedModule(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{
 		"go.work":     "go 1.21\n\nuse (\n\t.\n\t./app\n)\n",
 		"go.mod":      vetGoMod,
@@ -247,6 +258,7 @@ func TestGateWithGoWorkStillFailsOnVetOfAUsedModule(t *testing.T) {
 }
 
 func TestGateVetsAGoWorkModuleWithASpaceInItsPath(t *testing.T) {
+	t.Parallel()
 	f := vetRepo(t, "", map[string]string{
 		"go.work":        "go 1.21\n\nuse \"./my app\"\n",
 		"my app/go.mod":  vetGoMod,
@@ -263,6 +275,7 @@ func TestGateVetsAGoWorkModuleWithASpaceInItsPath(t *testing.T) {
 // TestGoVetEnvGivesTheBuildFlags: a file behind a build tag is vetted only
 // when go_vet.env gives the tag.
 func TestGoVetEnvGivesTheBuildFlags(t *testing.T) {
+	t.Parallel()
 	files := func() map[string]string {
 		return map[string]string{"go.mod": vetGoMod, "main.go": vetGood, "tagged.go": "//go:build special\n\n" + strings.Replace(vetBad, "func main()", "func init()", 1)}
 	}

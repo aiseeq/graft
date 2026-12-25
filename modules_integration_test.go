@@ -210,6 +210,7 @@ func requireLine(t *testing.T, gomod, module string) string {
 // TestLightCommitLeavesModulesAtTheirStagedVersions: module raising belongs
 // to install and release, so a light commit preserves the checked module files.
 func TestLightCommitLeavesModulesAtTheirStagedVersions(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	out, code := f.graft("", "commit", "-m", "feat: x")
@@ -250,6 +251,7 @@ func TestLightCommitLeavesModulesAtTheirStagedVersions(t *testing.T) {
 // TestInstallRaisesOwnModulesToTheirLatest covers tagged and untagged
 // dependencies in every module and a second install at the same versions.
 func TestInstallRaisesOwnModulesToTheirLatest(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	f.prepareModuleInstall()
@@ -318,6 +320,7 @@ func TestInstallRaisesOwnModulesToTheirLatest(t *testing.T) {
 // TestReleaseRaisesOwnModules checks the preparatory gate and provenance of
 // the dependency update that precedes the version commit.
 func TestReleaseRaisesOwnModules(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "gate:\n", "tools:\n  fake: {go_install: "+ownLib+"/cmd/fake@v0.1.0}\ngate:\n", 1))
@@ -349,6 +352,7 @@ func TestReleaseRaisesOwnModules(t *testing.T) {
 // TestOwnModulesStayWithoutTheSetting exercises install's raising path
 // with no module settings.
 func TestOwnModulesStayWithoutTheSetting(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), "", "Old")
 	f.prepareModuleInstall()
@@ -366,6 +370,7 @@ func TestOwnModulesStayWithoutTheSetting(t *testing.T) {
 }
 
 func TestBrokenLatestFailsPreparatoryGateAndIsDiscarded(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "Old")
 	f.prepareModuleInstall()
@@ -388,6 +393,7 @@ func TestBrokenLatestFailsPreparatoryGateAndIsDiscarded(t *testing.T) {
 }
 
 func TestUnreachableProxyWarnsAndInstalls(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "Old")
 	f.prepareModuleInstall()
@@ -402,6 +408,7 @@ func TestUnreachableProxyWarnsAndInstalls(t *testing.T) {
 }
 
 func TestForeignGoRaisesWithoutModulesLatest(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), foreignConfig, "New")
 	f.prepareModuleInstall()
@@ -419,6 +426,7 @@ func TestForeignGoRaisesWithoutModulesLatest(t *testing.T) {
 }
 
 func TestForeignGoDisabledLeavesDependencyAlone(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	f.prepareModuleInstall()
@@ -433,6 +441,7 @@ func TestForeignGoDisabledLeavesDependencyAlone(t *testing.T) {
 }
 
 func TestForeignGoSkipsIncompatibleMajor(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	proxy := goProxy(t,
 		proxyModule{path: ownLib, version: "v0.1.0", src: "package lib\nfunc Old() int { return 1 }\n"},
@@ -456,6 +465,7 @@ func TestForeignGoSkipsIncompatibleMajor(t *testing.T) {
 }
 
 func TestForeignGoDoesNotRaiseRetractedLatest(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	proxy := goProxy(t,
 		proxyModule{path: ownLib, version: "v0.1.0", src: "package lib\nfunc Old() int { return 1 }\n"},
@@ -480,6 +490,7 @@ func TestForeignGoDoesNotRaiseRetractedLatest(t *testing.T) {
 }
 
 func TestForeignGoFailureRollsBackOnlyForeignStep(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	proxy := goProxy(t,
 		proxyModule{path: ownLib, version: "v0.1.0", src: "package lib\nfunc Old() int { return 1 }\n"},
@@ -508,6 +519,7 @@ func TestForeignGoFailureRollsBackOnlyForeignStep(t *testing.T) {
 }
 
 func TestForeignGoVendorSkipsWithWarning(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), foreignConfig, "Old")
 	if out, code := f.exec(f.work, "", "go", "mod", "vendor"); code != 0 {
@@ -527,6 +539,7 @@ func TestForeignGoVendorSkipsWithWarning(t *testing.T) {
 }
 
 func TestForeignGoDirectiveChangeRollsBack(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	proxy := goProxy(t,
 		proxyModule{path: ownLib, version: "v0.1.0", src: "package lib\nfunc Old() int { return 1 }\n"},
@@ -555,6 +568,7 @@ func TestForeignGoDirectiveChangeRollsBack(t *testing.T) {
 }
 
 func TestForeignGoOfflineWarnsAndInstalls(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	proxy := modulesProxyWithoutForeignLatest(t)
 	f := modulesRepo(t, proxy, "modules: {latest: [example.com/own/], foreign_go: true}\n", "New")
@@ -576,6 +590,7 @@ func TestForeignGoOfflineWarnsAndInstalls(t *testing.T) {
 }
 
 func TestForeignGoGOPROXYOffPreservesOwnRaise(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	f.prepareModuleInstall()
@@ -603,6 +618,7 @@ func TestForeignGoGOPROXYOffPreservesOwnRaise(t *testing.T) {
 // of an own module at its latest release, whatever version go_install names;
 // the version stays the oldest the project works with.
 func TestToolsInstallTakesOwnToolsAtLatest(t *testing.T) {
+	t.Parallel()
 	const tool = "example.com/own/fake"
 	proxy := goProxy(t,
 		proxyModule{path: tool, version: "v0.1.0", src: "package main\n\nfunc main() {}\n"},
@@ -650,6 +666,7 @@ func TestToolsInstallTakesOwnToolsAtLatest(t *testing.T) {
 // branch carries an approved candidate, and a raise would ship a change
 // outside the approval. The code still builds only at the old release.
 func TestReleaseBranchKeepsItsModules(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), "modules:\n  latest: [example.com/own/]\n  foreign_go: true\n", "Old")
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "  mode: file\n", "  mode: file\n  build_branches: ['release/*']\n", 1))
@@ -682,6 +699,7 @@ func TestReleaseBranchKeepsItsModules(t *testing.T) {
 // modules.hold_branches branch leave the own modules where they are, without
 // the side effects of deploy.hotfix or version.build_branches.
 func TestHoldBranchesKeepsItsModules(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), "modules:\n  latest: [example.com/own/]\n  foreign_go: true\n", "Old")
 	f.write(".graft.yaml", f.read(".graft.yaml")+"\nmodules:\n  hold_branches: ['fix/*-hotfix']\n")
@@ -711,6 +729,7 @@ func TestHoldBranchesKeepsItsModules(t *testing.T) {
 }
 
 func TestLightCommitLeavesPinnedNPMGitDependency(t *testing.T) {
+	t.Parallel()
 	skipNPMInShort(t)
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1
@@ -839,6 +858,7 @@ go_fmt: {enabled: false, reason: no Go sources in this fixture}
 }
 
 func TestReleaseWithoutNPMKeepsDependencyAndPublishes(t *testing.T) {
+	t.Parallel()
 	skipNPMInShort(t)
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1

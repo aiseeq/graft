@@ -40,6 +40,7 @@ func setupReminderCommits(t *testing.T, d *deployFixture, oldKey, newKey string)
 }
 
 func TestDeployReviewerReminderReportsUnmentionedTaskAndSkipsThisRelease(t *testing.T) {
+	t.Parallel()
 	t.Run("older task", func(t *testing.T) {
 		d := reviewerReminderFixture(t)
 		setupReminderCommits(t, d, "PROJ-9", "PROJ-1")
@@ -63,6 +64,7 @@ func TestDeployReviewerReminderReportsUnmentionedTaskAndSkipsThisRelease(t *test
 }
 
 func TestDeployReviewerReminderDoesNotExcludeMentionedBodyKey(t *testing.T) {
+	t.Parallel()
 	d := reviewerReminderFixture(t)
 	d.write("reminder-body-mention-old.txt", "old work\n")
 	d.mustPlainCommit("old work PROJ-123")
@@ -84,6 +86,7 @@ func TestDeployReviewerReminderDoesNotExcludeMentionedBodyKey(t *testing.T) {
 }
 
 func TestDeployReviewerReminderDoesNotExcludeSkipKey(t *testing.T) {
+	t.Parallel()
 	d := reviewerReminderFixture(t)
 	d.write("reminder-skip-old.txt", "old work\n")
 	d.mustPlainCommit("old work PROJ-40")
@@ -105,6 +108,7 @@ func TestDeployReviewerReminderDoesNotExcludeSkipKey(t *testing.T) {
 }
 
 func TestDeployReviewerReminderFiltersAssigneeAndStatus(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, assignee, status string
 	}{
@@ -127,6 +131,7 @@ func TestDeployReviewerReminderFiltersAssigneeAndStatus(t *testing.T) {
 }
 
 func TestDeployReviewerReminderDoesNotIncludeUncommittedSubtasks(t *testing.T) {
+	t.Parallel()
 	d := reviewerReminderFixture(t)
 	setupReminderCommits(t, d, "PROJ-9", "PROJ-1")
 	d.jira.mu.Lock()
@@ -141,6 +146,7 @@ func TestDeployReviewerReminderDoesNotIncludeUncommittedSubtasks(t *testing.T) {
 }
 
 func TestDeployReviewerReminderExcludesSubtaskMovedWithItsParent(t *testing.T) {
+	t.Parallel()
 	d := reviewerReminderFixtureWithSubtasks(t, true)
 	d.write("reminder-follow-old.txt", "child work\n")
 	d.mustPlainCommit("child work PROJ-10")
@@ -166,6 +172,7 @@ func TestDeployReviewerReminderExcludesSubtaskMovedWithItsParent(t *testing.T) {
 }
 
 func TestDeployReviewerReminderExcludesCurrentReleaseParent(t *testing.T) {
+	t.Parallel()
 	d := reviewerReminderFixture(t)
 	setupReminderCommits(t, d, "PROJ-9", "PROJ-1")
 	d.jira.mu.Lock()
@@ -181,6 +188,7 @@ func TestDeployReviewerReminderExcludesCurrentReleaseParent(t *testing.T) {
 }
 
 func TestDeployReviewerReminderKeepsParentOfNamedSubtask(t *testing.T) {
+	t.Parallel()
 	d := reviewerReminderFixture(t)
 	setupReminderCommits(t, d, "PROJ-9", "PROJ-1")
 	d.jira.mu.Lock()
@@ -193,6 +201,7 @@ func TestDeployReviewerReminderKeepsParentOfNamedSubtask(t *testing.T) {
 }
 
 func TestDeployReviewerReminderWithoutKeysAndOnJiraFailure(t *testing.T) {
+	t.Parallel()
 	t.Run("no keys", func(t *testing.T) {
 		d := reviewerReminderFixture(t)
 		d.write("reminder-no-key.txt", "change\n")

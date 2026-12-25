@@ -12,6 +12,7 @@ import (
 // A file under worktree.copy goes with the tree only while it is what the main
 // worktree holds; clean and check judge it alike.
 func TestWorktreeCopyComparedWithItsSource(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree:\n  copy: [.env, conf]\n",
 		".gitignore":  ".env\nconf/\n", "VERSION": "1.0.0\n",
@@ -76,6 +77,7 @@ func TestWorktreeCopyComparedWithItsSource(t *testing.T) {
 
 // disposable comes before copy: a project whose setup rewrites a copy says so.
 func TestWorktreeDisposableBeforeCopy(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree:\n  copy: [.env]\n  disposable: [/.env]\n",
 		".gitignore":  ".env\n", "VERSION": "1.0.0\n",
@@ -91,6 +93,7 @@ func TestWorktreeDisposableBeforeCopy(t *testing.T) {
 // A leading / roots a name: the file at the root goes, a file of that name in a
 // folder stays, unlike the same name without it.
 func TestWorktreeDisposableRootedName(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree:\n  disposable: [/config.yaml, any.yaml]\n",
 		".gitignore":  "config.yaml\nany.yaml\n", "VERSION": "1.0.0\n",
@@ -111,6 +114,7 @@ func TestWorktreeDisposableRootedName(t *testing.T) {
 // The comparison reads past its first block; a source that is a folder or leads
 // back to the file itself is no copy.
 func TestWorktreeCopySourceEdgeCases(t *testing.T) {
+	t.Parallel()
 	f, add := newWorktreeCleanFixture(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\nworktree:\n  copy: [big.bin, data, own.env]\n",
 		".gitignore":  "big.bin\ndata\nown.env\n", "VERSION": "1.0.0\n",

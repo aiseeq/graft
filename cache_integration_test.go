@@ -9,6 +9,7 @@ import (
 )
 
 func TestCacheMissNamesTheChangedPart(t *testing.T) {
+	t.Parallel()
 	input := filepath.Join(t.TempDir(), "input")
 	writeFile(t, input, "one\n")
 	f, statsFile := statsRepo(t, "tasks:\n  verify:\n    cache:\n      files: ["+yamlQuote(input)+"]\n    run: ["+helperStep("ok")+"]\n")
@@ -62,6 +63,7 @@ tasks:
 // skipped, deps and inner tasks with it, while the tree, the definition and
 // the declared inputs are what they were; a change to any of them runs it.
 func TestTaskCacheSkipsOnlyAnUnchangedRun(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	ext, cmdOut, out := filepath.Join(state, "ext.txt"), filepath.Join(state, "cmd.txt"), filepath.Join(state, "out.txt")
 	writeFile(t, ext, "ext 1\n")
@@ -171,6 +173,7 @@ func TestTaskCacheSkipsOnlyAnUnchangedRun(t *testing.T) {
 // TestTaskCacheIsSharedByWorktrees: a worktree holding the same content
 // skips what another one passed.
 func TestTaskCacheIsSharedByWorktrees(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "out.txt")
 	f, _ := statsRepo(t, "tasks:\n  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "check")+"]\n")
 	f.write("a.txt", "a\n")
@@ -189,6 +192,7 @@ func TestTaskCacheIsSharedByWorktrees(t *testing.T) {
 }
 
 func TestCacheVersionSync(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "out.txt")
 	f := tasksRepo(t, "", map[string]string{
 		"VERSION":   "1.0.0\n",
@@ -240,6 +244,7 @@ tasks:
 // TestTaskCacheRefusesSideEffects: a task that deploys, releases, pushes or
 // acts on services must run every time.
 func TestTaskCacheRefusesSideEffects(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"[graft, deploy, prod]", "[git, push]", "[docker, push, app]", "{sh: 'graft release'}"} {
 		f := tasksRepo(t, "tasks:\n  ship:\n    cache: tree\n    run: ["+step+"]\n", nil)
 		if out, code := f.graft("", "tasks"); code == 0 || !strings.Contains(out, "tasks.ship.cache") {
@@ -253,6 +258,7 @@ func TestTaskCacheRefusesSideEffects(t *testing.T) {
 // message. A check that reads the change base takes no result of a standalone
 // task or an older base; one that does not read it runs once for them all.
 func TestTaskCacheInTheMessageGate(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "out.txt")
 	stop := out + ".stop"
 	f, _ := statsRepo(t, "cache_exclude: [VERSION, notes.txt]\ngate:\n  - task: verify\n  - task: plain\n  - task: message\n"+
@@ -307,6 +313,7 @@ func TestTaskCacheInTheMessageGate(t *testing.T) {
 }
 
 func TestLightTaskCacheInTheGate(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "out.txt")
 	f, _ := statsRepo(t, "gate:\n  - task: verify\ntasks:\n"+
 		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n")
