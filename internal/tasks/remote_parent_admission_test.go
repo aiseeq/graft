@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestRemoteHeavyParentAdmitsBeforeDependenciesWhenRunningHere(t *testing.T) {
@@ -39,7 +39,7 @@ func TestRemoteHeavyParentAdmitsBeforeDependenciesWhenRunningHere(t *testing.T) 
 			if strings.HasPrefix(mode, "down") {
 				cfg.RemoteHeavy = &config.RemoteHeavy{Host: "offline", Up: []string{"/bin/false"}, Run: []string{"/bin/false"}, Threads: 1, When: "always"}
 			}
-			var out bytes.Buffer
+			var out testutil.SyncBuffer // the admission runs beside the deps
 			r := NewRunner(t.TempDir(), cfg, &out, &out)
 			t.Cleanup(func() { _ = r.Close() })
 			var events []string
