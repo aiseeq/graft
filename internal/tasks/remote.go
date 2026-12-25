@@ -1247,7 +1247,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if n := len(r.frames); n > 0 {
 		words = append(words, "env", costEnv+"="+r.commandCostKey(r.frames[n-1], cmd.Args).String())
 	}
-	words = append(words, "env", "-u", placementEnv, "-u", costEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	words = append(words, "env", "-u", placementEnv, "-u", costEnv, "-u", ExecChainEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	words = appendPassedEnv(words, vars, wrapped, r.remoteHeavy.Host, flagged)
 	words = append(words, r.hostTaskEnv(cmd, t, vars, threads)...)
 	controlled := config.CommandNamesControl(command)

@@ -5310,8 +5310,7 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	if err != nil {
 		return nil, err
 	}
-	// Both the command as given and as it starts: a wrapper hands on the latter.
-	env = withExecChain(env, execLink(dir, argv), execLink(dir, commandArgv))
+	env = withStarted(env, execMark(t.Heavy)+execLink(dir, commandArgv), commandArgv[0])
 	cmd := exec.CommandContext(ctx, commandArgv[0], commandArgv[1:]...)
 	cmd.Dir, cmd.Env = dir, env
 	r.stopLocalCommand(cmd, !remote)
