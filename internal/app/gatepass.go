@@ -58,8 +58,8 @@ type gatePassEntry struct {
 	// IgnoredSources: the tree had sources git ignores when the gate started
 	// or ended, so the pass proves nothing to an install.
 	IgnoredSources bool `json:"ignored_sources,omitempty"`
-	// LeftFiles, of a commit pass: the gate left files git ignores that were
-	// not there before. A clone that takes the pass lacks them.
+	// LeftFiles: files git ignores were in the checkout after the gate. A clone
+	// that takes the pass lacks them.
 	LeftFiles bool `json:"left_files,omitempty"`
 }
 
@@ -430,7 +430,6 @@ type gatePassState struct {
 	// the commit will do, commitOnly that the checkout goes after this run.
 	commitKey            string
 	ofCommit, commitOnly bool
-	ignoredFiles         string // what git ignored there before the gate
 }
 
 // Only a clean checkout can use its commit as a content key. A build
@@ -497,18 +496,11 @@ func gateStatsHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
 // leftIgnoredFiles reports whether a gate left files git ignores in the clean
 // checkout it ran in: a task after it may read them.
 func leftIgnoredFiles(repo *gitx.Repo) (bool, error) {
-	files, err := ignoredFiles(repo)
-	return files != "", err
-}
-
-// ignoredFiles lists what git ignores in the checkout, a directory of such
-// files as one.
-func ignoredFiles(repo *gitx.Repo) (string, error) {
 	files, err := repo.GitStrict("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
 	if err != nil {
-		return "", fmt.Errorf("listing the files git ignores: %w", err)
+		return false, fmt.Errorf("listing the gate's outputs: %w", err)
 	}
-	return files, nil
+	return files != "", nil
 }
 
 func hiddenTrackedPaths(repo *gitx.Repo) ([]string, error) {
@@ -544,7 +536,7 @@ func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 	lk, err := lock.Acquire(ctx, filepath.Join(state.dir, state.key+".lock"), cfg.Lock.Timeout, "graft gate pass", a.Stderr)
 	if err != nil {
 		a.passNotUsed(err)
-		return run()
+		return a.runDropping(ctx, state, run)
 	}
 	defer lk.Release()
 	if err := validateGatePassState(ctx, repo, cfg, r, base, state); err != nil {
@@ -552,7 +544,7 @@ func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 			return err
 		}
 		a.passNotUsed(err)
-		return run()
+		return a.runDropping(ctx, state, run)
 	}
 	return a.runWithGatePass(ctx, repo, cfg, r, base, state, run)
 }
@@ -581,11 +573,7 @@ func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("reading HEAD tree: %w", err)
 	}
-	there, err := ignoredFiles(repo)
-	if err != nil {
-		return gatePassState{}, err
-	}
-	return gatePassState{root: root, key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes, commitKey: parts[commitPart], ignoredFiles: there}, nil
+	return gatePassState{root: root, key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes, commitKey: parts[commitPart]}, nil
 }
 
 func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) error {
@@ -621,7 +609,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 	if !a.NoCache && !a.NoCacheEnv {
 		if p, ok, err = lookupGatePass(state.dir, state.key, state.tree, base, time.Now()); err != nil {
 			a.passNotUsed(err)
-			return run()
+			return a.runDropping(ctx, state, run)
 		}
 	}
 	if ok && !state.install {
@@ -631,7 +619,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 	ignored, err := hasIgnoredSources(repo, cfg)
 	if err != nil {
 		a.passNotUsed(err)
-		return run()
+		return a.runDropping(ctx, state, run)
 	}
 	if ok && p.provesInstall(ignored) {
 		a.writeGatePassHit(state.root, p, state.head)
@@ -640,7 +628,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 	if state.ofCommit && !a.NoCache && !a.NoCacheEnv {
 		if p, ok, err = lookupCommitPass(repo, state, base, time.Now()); err != nil {
 			a.passNotUsed(err)
-			return run()
+			return a.runDropping(ctx, state, run)
 		}
 		if ok {
 			a.writeGatePassHit(state.root, p, state.head)
@@ -649,7 +637,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 	}
 	if err := removeGatePass(state.dir, state.key); err != nil {
 		a.passNotUsed(err)
-		return run()
+		return a.runDropping(ctx, state, run)
 	}
 	return a.runAndKeep(ctx, repo, cfg, r, base, state, ignored, run)
 }
@@ -657,12 +645,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 // runAndKeep runs the gate and keeps its pass; ignored says that the tree has
 // sources git ignores.
 func (a *App) runAndKeep(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, ignored bool, run func() error) error {
-	if err := run(); err != nil {
-		if ctx.Err() == nil && !errors.Is(err, errGatePassRestart) {
-			if dropErr := dropCommitPasses(state); dropErr != nil {
-				a.passNotUsed(dropErr)
-			}
-		}
+	if err := a.runDropping(ctx, state, run); err != nil {
 		return err
 	}
 	if a.NoCache || a.NoCacheEnv {
@@ -670,6 +653,18 @@ func (a *App) runAndKeep(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 	}
 	a.keepGatePass(ctx, repo, cfg, r, base, state, r.GateFindings(), ignored)
 	return nil
+}
+
+// runDropping runs the gate and takes the passes of the commit back when it is
+// red.
+func (a *App) runDropping(ctx context.Context, state gatePassState, run func() error) error {
+	err := run()
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errGatePassRestart) {
+		if dropErr := dropCommitPasses(state); dropErr != nil {
+			a.passNotUsed(dropErr)
+		}
+	}
+	return err
 }
 
 func removeGatePass(dir, key string) error {
@@ -730,12 +725,10 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		return
 	}
 	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: state.head, Tree: state.tree, Base: base, Parts: parts, Time: time.Now(), Findings: findings, IgnoredSources: ignored || now}
-	left, err := ignoredFiles(repo)
-	if err != nil {
+	if p.LeftFiles, err = leftIgnoredFiles(repo); err != nil {
 		a.passNotKept(err)
 		return
 	}
-	p.LeftFiles = left != state.ignoredFiles
 	if state.commitKey != "" && !p.IgnoredSources {
 		if err := storeCommitPass(state, p); err != nil {
 			a.passNotKept(err)

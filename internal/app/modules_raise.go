@@ -123,19 +123,10 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err != nil || !changed {
 		return "", "", err
 	}
-	install := opts.installGate
-	if install != nil {
-		// The gate of the update is reused only when the checkout's own gate
-		// would take the same base; otherwise it runs as an ordinary gate. Off
-		// a branch point the checkout takes the version tag before the update,
-		// as this worktree does.
-		if branchBase, _, found := branchGateBase(repo, cfg, head); found {
-			if rawBase, _ := gateBase(w, cfg, ""); rawBase != branchBase {
-				install = nil
-			}
-		}
-	}
-	if err := a.gateRaisedModules(ctx, w, wtPath, r, install); err != nil {
+	// The base the checkout's own gate would take: on a branch its branch
+	// point, which this detached worktree does not know.
+	base, _ := gateBaseOf(repo, cfg, r)
+	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r, base, opts.installGate); err != nil {
 		return "", "", err
 	}
 	var advancedRevision, advancedBranch string
@@ -234,10 +225,13 @@ func commitRaisedModules(w *gitx.Repo, files []string) (string, error) {
 }
 
 // gateRaisedModules gates the raise in its work tree by the config of the raise:
-// the checkout may have an edited one.
-func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath, revision string, install *installRaiseGate) error {
-	cfg, err := config.Load(wtPath)
-	if err != nil {
+// the checkout, which cfg is of, may have an edited one. Only a config git does
+// not track is the checkout's.
+func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string, cfg *config.Config, revision, base string, install *installRaiseGate) error {
+	own, err := config.Load(wtPath)
+	if err == nil {
+		cfg = own
+	} else if _, statErr := os.Lstat(filepath.Join(wtPath, config.FileName)); !errors.Is(statErr, os.ErrNotExist) {
 		return fmt.Errorf("build(deps) %s: %w", revision, err)
 	}
 	internal := a.runner(w, cfg)
@@ -254,7 +248,7 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath, revis
 		}
 		internal = a.runner(w, cfg)
 	}
-	internal.GateBase, _ = gateBase(w, cfg, "")
+	internal.GateBase = base
 	if install != nil {
 		internal.NoCache = true
 		key, err := installGateKey(ctx, internal, internal.GateBase)

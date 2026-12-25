@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
 // mergeApp is projectA at the tag v1.0.0, whose gate counts its runs in the
@@ -42,6 +45,19 @@ func mergeChange(t *testing.T, a *gatePassTestApp, repo *gitx.Repo, text string)
 	}
 }
 
+// addWorktreeSetup makes every work tree run step first, from the tag on.
+func addWorktreeSetup(t *testing.T, repo *gitx.Repo, step string) {
+	t.Helper()
+	path := filepath.Join(repo.Root, ".graft.yaml")
+	config, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, string(config)+fmt.Sprintf("  prepare:\n    run: [{sh: %q}]\nworktree: {setup: [prepare]}\n", step))
+	gittest.Run(t, repo.Root, "commit", "-am", "chore: prepare work trees")
+	gittest.Run(t, repo.Root, "tag", "-f", "v1.0.0")
+}
+
 func commitUngated(t *testing.T, repo *gitx.Repo) {
 	t.Helper()
 	writeTestFile(t, filepath.Join(repo.Root, "by-hand.txt"), "by hand\n")
@@ -58,6 +74,7 @@ func TestReleaseAndInstallTakeTheGateOfTheMerge(t *testing.T) {
 	onDemand := func(t *testing.T, a *gatePassTestApp) error { return a.Gate(t.Context()) }
 	for name, tc := range map[string]struct {
 		step   string // what the gate does besides
+		setup  string // what the merge runs in its tree first
 		before func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo)
 		after  func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo)
 		next   func(t *testing.T, a *gatePassTestApp) error
@@ -84,10 +101,11 @@ func TestReleaseAndInstallTakeTheGateOfTheMerge(t *testing.T) {
 		"graft gate minds an ignored file": {next: onDemand, runs: 2, step: "test ! -f local.conf || test ! -d .git", after: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
 			writeTestFile(t, filepath.Join(repo.Root, "local.conf"), "of this checkout\n")
 		}},
-		"install without what the gate makes": {next: install, runs: 2, step: "mkdir -p out; echo made > out/file"},
-		"release without what the gate makes": {next: release, runs: 1, step: "mkdir -p out; echo made > out/file"},
-		"the gate made an ignored source":     {next: release, runs: 2, step: "echo package projecta > ignored.go"},
-		"the gate reads the message":          {next: release, runs: 2, step: `: "$GRAFT_COMMIT_MESSAGE_FILE"`},
+		"install without what the gate makes in a directory there already": {next: install, runs: 2, step: "mkdir -p out; echo made > out/file", setup: "mkdir out"},
+		"install without what the gate makes":                              {next: install, runs: 2, step: "mkdir -p out; echo made > out/file"},
+		"release without what the gate makes":                              {next: release, runs: 1, step: "mkdir -p out; echo made > out/file"},
+		"the gate made an ignored source":                                  {next: release, runs: 2, step: "echo package projecta > ignored.go"},
+		"the gate reads the message":                                       {next: release, runs: 2, step: `: "$GRAFT_COMMIT_MESSAGE_FILE"`},
 		"another input": {next: release, runs: 2, after: func(t *testing.T, _ *gatePassTestApp, _ *gitx.Repo) {
 			t.Setenv("CGO_CFLAGS", "-O1 -DPROJECTA")
 		}},
@@ -98,6 +116,9 @@ func TestReleaseAndInstallTakeTheGateOfTheMerge(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, repo, counter := mergeApp(t, tc.step)
+			if tc.setup != "" {
+				addWorktreeSetup(t, repo, tc.setup)
+			}
 			if tc.before != nil {
 				tc.before(t, a, repo)
 			}
@@ -187,4 +208,95 @@ func ageCommitPasses(t *testing.T, head string, age time.Duration) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// The third try of a gate whose checkout keeps changing takes the pass of the
+// commit back too when it is red.
+func TestRedThirdTryDropsThePassOfTheMerge(t *testing.T) {
+	broken := filepath.Join(t.TempDir(), "broken")
+	a, repo, counter := mergeApp(t, `test ! -e '`+broken+`'`)
+	mergeChange(t, a, repo, "last")
+	writeTestFile(t, broken, "")
+	calls := 0
+	gatePassKeyHook = func(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, configBytes []byte) (string, map[string]string, error) {
+		hook := gatePassKeyHook
+		gatePassKeyHook = nil
+		defer func() { gatePassKeyHook = hook }()
+		key, parts, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+		calls++
+		return fmt.Sprintf("%s-%d", key, calls), parts, err
+	}
+	t.Cleanup(func() { gatePassKeyHook = nil })
+	if err := a.Gate(t.Context()); err == nil {
+		t.Fatal("the broken gate passed")
+	}
+	gatePassKeyHook = nil
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.gate(t.Context(), gateOfRelease); err != nil {
+		t.Fatal(err)
+	}
+	if got := countGatePassRuns(t, counter); got != 3 {
+		t.Errorf("gate ran %d times, want 3: the merge, the red one and the release\n%s", got, a.stderr.String())
+	}
+}
+
+// On a branch the gate of a module raise looks at what changed since the branch
+// point, as the gate of the checkout does, not at the trunk since the tag.
+func TestRaiseOnABranchIsGatedFromItsBranchPoint(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "bases")
+	root, _, _ := installRaiseProject(t, "none", fmt.Sprintf("[{sh: %q}]", `printf '%s\n' "$GRAFT_GATE_BASE" >> '`+record+`'`))
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	point := gittest.Run(t, root, "rev-parse", "HEAD")
+	gittest.Run(t, root, "switch", "-q", "-c", "work")
+	writeTestFile(t, filepath.Join(root, "note.md"), "on the branch\n")
+	gittest.Run(t, root, "add", "note.md")
+	gittest.Run(t, root, "commit", "-m", "branch")
+	a := newGatePassAppForRoot(root)
+	if err := a.Run(t.Context(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, a.stderr.String())
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(data)); got != point {
+		t.Errorf("bases of the gates = %q, want the branch point %s once\n%s", got, point, a.stderr.String())
+	}
+}
+
+// A long history of merges without a tag is searched in one go.
+func TestCommitPassCoversALongChain(t *testing.T) {
+	_, repo, _ := mergeApp(t, "")
+	want := gittest.Run(t, repo.Root, "rev-parse", "HEAD")
+	base, tree := want, gittest.Run(t, repo.Root, "rev-parse", "HEAD^{tree}")
+	var last gatePassEntry
+	const links = 300
+	for i := range links {
+		head := gittest.Run(t, repo.Root, "commit-tree", "-p", base, "-m", fmt.Sprint(i), tree)
+		last = gatePassEntry{Schema: 1, Kind: "full-gate", Head: head, Tree: tree, Base: base, Time: time.Now()}
+		dir, err := commitPassesDir(head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storeGatePass(dir, "pass", last); err != nil {
+			t.Fatal(err)
+		}
+		base = head
+	}
+	if covers, err := commitPassCovers(repo, last, want); err != nil || !covers {
+		t.Fatalf("a chain of %d passes covers = %v, %v", links, covers, err)
+	}
+	middle := strings.Fields(gittest.Run(t, repo.Root, "rev-list", last.Head))[links/2]
+	dir, err := commitPassesDir(middle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if covers, err := commitPassCovers(repo, last, want); err != nil || covers {
+		t.Errorf("a chain with a gap covers = %v, %v", covers, err)
+	}
 }

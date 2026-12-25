@@ -75,7 +75,7 @@ func lookupCommitPass(repo *gitx.Repo, state gatePassState, base string, now tim
 		if p.Parts[commitPart] != state.commitKey || p.Tree != state.tree || !p.fresh(now) || state.install && p.LeftFiles {
 			continue
 		}
-		covers, err := commitPassCovers(repo, p.Base, base)
+		covers, err := commitPassCovers(repo, p, base)
 		if err != nil {
 			return gatePassEntry{}, false, err
 		}
@@ -86,40 +86,43 @@ func lookupCommitPass(repo *gitx.Repo, state gatePassState, base string, now tim
 	return gatePassEntry{}, false, nil
 }
 
-// commitPassCovers reports whether a gate that looked at what changed since
-// from saw all that changed since want. It did when from is want or before it.
-// Else a pass of from itself carries on from its own base, and so on back to
-// want: as behind a version tag, what passed is not checked again.
-func commitPassCovers(repo *gitx.Repo, from, want string) (bool, error) {
-	empty, err := emptyTree(repo)
-	if err != nil {
+// commitPassCovers reports whether the gate of p saw all that changed in its
+// commit since want. It did when its base is want or before it. Else a pass of
+// the base itself carries on from its own base, and so on back to want: as
+// behind a version tag, what passed is not checked again.
+func commitPassCovers(repo *gitx.Repo, p gatePassEntry, want string) (bool, error) {
+	args := []string{"rev-list", p.Head, "--not", want}
+	if empty, err := emptyTree(repo); err != nil {
 		return false, err
+	} else if want == empty {
+		args = args[:2]
 	}
-	seen := map[string]bool{}
-	for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
+	out, err := repo.Git(args...)
+	if err != nil {
+		return false, fmt.Errorf("listing the commits a gate is to cover: %w", err)
+	}
+	// The base of a gate is before its commit: one that is not here is behind
+	// want.
+	unseen := map[string]bool{}
+	for commit := range strings.FieldsSeq(out) {
+		unseen[commit] = true
+	}
+	taken := map[string]bool{}
+	for queue := []string{p.Base}; len(queue) > 0; queue = queue[1:] {
 		base := queue[0]
-		if base == want || base == empty {
+		if !unseen[base] {
 			return true, nil
 		}
-		if seen[base] {
+		if taken[base] {
 			continue
 		}
-		seen[base] = true
-		if want != empty {
-			_, err := repo.Git("merge-base", "--is-ancestor", base, want)
-			if err == nil {
-				return true, nil
-			}
-			if gitx.ExitCode(err) != 1 {
-				return false, fmt.Errorf("comparing the bases of gates: %w", err)
-			}
-		}
+		taken[base] = true
 		passes, err := readCommitPasses(base)
 		if err != nil {
 			return false, err
 		}
-		for _, p := range passes {
-			queue = append(queue, p.Base)
+		for _, link := range passes {
+			queue = append(queue, link.Base)
 		}
 	}
 	return false, nil
@@ -188,15 +191,15 @@ func (a *App) recordCommitGate(ctx context.Context, repo *gitx.Repo, cfg *config
 	state, err := prepareGatePass(ctx, repo, cfg, r, r.GateBase, repo.Root)
 	if err != nil {
 		if !errors.Is(err, errGatePassIneligible) {
-			a.passNotKept(err)
+			a.passNotUsed(err)
 		}
 		return run()
 	}
 	state.commitOnly = true
 	ignored, err := hasIgnoredSources(repo, cfg)
 	if err != nil {
-		a.passNotKept(err)
-		return run()
+		a.passNotUsed(err)
+		return a.runDropping(ctx, state, run)
 	}
 	return a.runAndKeep(ctx, repo, cfg, r, r.GateBase, state, ignored, run)
 }

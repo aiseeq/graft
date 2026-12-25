@@ -1565,7 +1565,12 @@ func (a *App) gate(ctx context.Context, use gateUse) error {
 			return nil
 		}
 		if attempt == 2 {
-			err = run()
+			// The checkout keeps changing: no pass of it is taken or kept.
+			state, stateErr := prepareGatePass(ctx, repo, cfg, runner, base, repo.Root)
+			if stateErr != nil && !errors.Is(stateErr, errGatePassIneligible) {
+				a.passNotUsed(stateErr)
+			}
+			err = a.runDropping(ctx, state, run)
 		} else {
 			err = a.cachedGate(ctx, repo, cfg, runner, base, use, run)
 		}

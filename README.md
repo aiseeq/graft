@@ -1303,8 +1303,8 @@ the module raise or of another worktree. Its base may be a later one when gates
 within the last 30 days saw all that changed before it, back to the base asked
 for, as when every commit since the version tag came by `graft merge`. The gate
 runs when that tree had an ignored source, when a step names
-`GRAFT_COMMIT_MESSAGE_FILE`, and for an install also when the other gate left
-ignored files that were not there before.
+`GRAFT_COMMIT_MESSAGE_FILE`, and for an install also when that tree had any
+ignored file after its gate: the clone would lack it.
 
 The pass does not see the project version (`GRAFT_VERSION`), tags and other
 refs, ignored files, undeclared `.env` keys, the network and other tools. So a
