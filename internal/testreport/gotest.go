@@ -217,14 +217,7 @@ func goTestRun(words []string) (value, skip string, found bool) {
 		case !known:
 			return "", "", false
 		case !takesValue:
-			if !hasValue {
-				continue
-			}
-			// Off is go's default for every switch here. Only -json and -v
-			// change the stream with it: no run events, nothing to check.
-			// go test itself fails on another value.
-			on, valid := switchValues[inline]
-			if !valid || !on && (name == "json" || name == "v") {
+			if hasValue && !keepsRunEvents(name, inline) {
 				return "", "", false
 			}
 			continue
@@ -249,6 +242,15 @@ func goTestRun(words []string) (value, skip string, found bool) {
 		}
 	}
 	return value, skip, found
+}
+
+// keepsRunEvents says whether a go test with the switch at value still shows
+// its run events. Off is go's default for every switch of goTestFlags. Only
+// -json and -v change the stream with it: no run events, nothing to check.
+// go test itself fails on another value.
+func keepsRunEvents(name, value string) bool {
+	on, valid := switchValues[value]
+	return valid && (on || name != "json" && name != "v")
 }
 
 // switchValues are the booleans go's flag package reads.
@@ -537,17 +539,7 @@ func (g *GoTest) lineEvent(e event) {
 	}
 	pkg := g.pkg(e.Package)
 	if e.Test == "" {
-		switch e.Action {
-		case "start":
-			if pkg.started {
-				g.incomplete = true
-			}
-			pkg.started = true
-		case "output":
-			g.packageOutput(pkg, e.Output)
-		case stats.ResultPass, stats.ResultFail, stats.ResultSkip:
-			g.finish(e.Package, e)
-		}
+		g.packageEvent(pkg, e)
 		return
 	}
 	if e.Action == "run" && !strings.Contains(e.Test, "/") {
@@ -571,6 +563,21 @@ func (g *GoTest) lineEvent(e event) {
 		g.testOutput(e.Test, t, e.Output)
 	case stats.ResultPass, stats.ResultFail, stats.ResultSkip:
 		g.result(pkg, e.Test, e.Elapsed, e.Action)
+	}
+}
+
+// packageEvent takes an event of a package itself, not of a test of it.
+func (g *GoTest) packageEvent(pkg *goPackage, e event) {
+	switch e.Action {
+	case "start":
+		if pkg.started {
+			g.incomplete = true
+		}
+		pkg.started = true
+	case "output":
+		g.packageOutput(pkg, e.Output)
+	case stats.ResultPass, stats.ResultFail, stats.ResultSkip:
+		g.finish(e.Package, e)
 	}
 }
 

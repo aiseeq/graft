@@ -123,24 +123,9 @@ func (a *App) commitTicketNote(ctx context.Context, repo *gitx.Repo, plan commit
 	if plan.head.sha != "" {
 		line = fmt.Sprintf("graft commit after %s on %s: %s", gitx.Short(plan.head.sha), plan.branch, strings.TrimSpace(first))
 	}
-	scratch, err := os.MkdirTemp("", "graft-ticket-")
+	noted, err := target.noteCopy(ctx, content, line)
 	if err != nil {
-		return nil, fmt.Errorf("a directory for the ticket note: %w", err)
-	}
-	defer os.RemoveAll(scratch)
-	copyPath := filepath.Join(scratch, "docs", "tasks", filepath.Base(target.path))
-	if err := os.MkdirAll(filepath.Dir(copyPath), 0o700); err != nil {
-		return nil, fmt.Errorf("a directory for the ticket note: %w", err)
-	}
-	if err := os.WriteFile(copyPath, content, 0o600); err != nil {
-		return nil, fmt.Errorf("copying the ticket for its note: %w", err)
-	}
-	if _, _, err := runTicketCommand(ctx, scratch, target.env, target.tk, "note", target.tkID, line, "--by", "graft"); err != nil {
-		return nil, fmt.Errorf("tk note: %w", err)
-	}
-	noted, err := os.ReadFile(copyPath)
-	if err != nil {
-		return nil, fmt.Errorf("reading the noted ticket: %w", err)
+		return nil, err
 	}
 	if bytes.Equal(noted, content) {
 		return nil, nil
@@ -150,6 +135,31 @@ func (a *App) commitTicketNote(ctx context.Context, repo *gitx.Repo, plan commit
 		return nil, err
 	}
 	return &ownPath{path: rel, mode: mode, base: blob, next: next}, nil
+}
+
+// noteCopy is the ticket's content with the note tk adds to a copy of it in a
+// scratch root.
+func (t *ticketJournalTarget) noteCopy(ctx context.Context, content []byte, line string) ([]byte, error) {
+	scratch, err := os.MkdirTemp("", "graft-ticket-")
+	if err != nil {
+		return nil, fmt.Errorf("a directory for the ticket note: %w", err)
+	}
+	defer os.RemoveAll(scratch)
+	copyPath := filepath.Join(scratch, "docs", "tasks", filepath.Base(t.path))
+	if err := os.MkdirAll(filepath.Dir(copyPath), 0o700); err != nil {
+		return nil, fmt.Errorf("a directory for the ticket note: %w", err)
+	}
+	if err := os.WriteFile(copyPath, content, 0o600); err != nil {
+		return nil, fmt.Errorf("copying the ticket for its note: %w", err)
+	}
+	if _, _, err := runTicketCommand(ctx, scratch, t.env, t.tk, "note", t.tkID, line, "--by", "graft"); err != nil {
+		return nil, fmt.Errorf("tk note: %w", err)
+	}
+	noted, err := os.ReadFile(copyPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading the noted ticket: %w", err)
+	}
+	return noted, nil
 }
 
 func (a *App) findTicketJournalTarget(ctx context.Context, repo *gitx.Repo, msg string) (*ticketJournalTarget, bool, error) {

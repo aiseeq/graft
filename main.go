@@ -301,7 +301,7 @@ func commandTaskCandidate(name string) string {
 		return ""
 	}
 	switch name {
-	case "amend", "init", "check", "leaks", "gate", "merge", "stats":
+	case "amend", "init", "leaks", "stats":
 		return ""
 	}
 	return name
@@ -614,7 +614,7 @@ var parsesItsFlags = map[string]bool{
 var subcommands = map[string]func(context.Context, *app.App, []string) error{
 	"commit": commitCmd, "release": releaseCmd, "version": versionCmd, "hook": hookCmd, "flags": flagsCmd,
 	"deploy": deployCmd, "worktree": worktreeCmd, "gocache": gocacheCmd, "exec": execCmd, "reap": reapCmd,
-	"cancel": cancelCmd,
+	"cancel": cancelCmd, "check": checkCmd, "gate": gateCmd, "merge": mergeCmd,
 }
 
 func cancelCmd(ctx context.Context, a *app.App, args []string) error {
@@ -659,8 +659,6 @@ func dispatch(ctx context.Context, a *app.App, args []string) error {
 			return a.InitGlobal()
 		}
 		return noArgs(a, cmd, rest, func() error { return a.Init(ctx) })
-	case "check":
-		return checkCmd(ctx, a, rest)
 	case "verify":
 		// Projects that already have a verify task keep their shortcut.
 		cfg, found, err := a.ProjectConfig()
@@ -676,10 +674,6 @@ func dispatch(ctx context.Context, a *app.App, args []string) error {
 			return usageOf("leaks", "")
 		}
 		return a.Leaks(rest)
-	case "gate":
-		return gateCmd(ctx, a, rest)
-	case "merge":
-		return mergeCmd(ctx, a, rest)
 	case "stats":
 		return statsCmd(a, rest)
 	default:

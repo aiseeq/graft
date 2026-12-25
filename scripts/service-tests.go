@@ -132,12 +132,24 @@ func rerun(out io.Writer, pkg string, names, flags []string) error {
 		}
 		delete(pending, test.Name)
 	}
-	// The report keeps top-level tests; a subtest's result is in the stream.
-	dec := json.NewDecoder(&stream)
+	if err := settleSubtests(&stream, pending); err != nil {
+		return err
+	}
+	if len(pending) != 0 {
+		return fmt.Errorf("missing local results for %v", slices.Sorted(maps.Keys(pending)))
+	}
+	return nil
+}
+
+// settleSubtests takes the subtests with a result out of pending and refuses
+// a skipped one: the report keeps top-level tests, a subtest's result is in
+// the stream.
+func settleSubtests(stream io.Reader, pending map[string]bool) error {
+	dec := json.NewDecoder(stream)
 	for {
 		var ev struct{ Action, Test string }
 		if err := dec.Decode(&ev); err != nil { //nolint:silent-error-handling // The stream also carries plain test output; pending results detect missing JSON events.
-			break
+			return nil
 		}
 		if !strings.Contains(ev.Test, "/") || !pending[ev.Test] {
 			continue
@@ -149,10 +161,6 @@ func rerun(out io.Writer, pkg string, names, flags []string) error {
 			return fmt.Errorf("%s still skipped locally", ev.Test)
 		}
 	}
-	if len(pending) != 0 {
-		return fmt.Errorf("missing local results for %v", slices.Sorted(maps.Keys(pending)))
-	}
-	return nil
 }
 
 // Strip only the file and line added by testing, leaving the message intact.

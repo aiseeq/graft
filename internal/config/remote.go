@@ -104,20 +104,20 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return err
 	}
 	for _, name := range r.Programs {
-		if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+		if name != filepath.Base(name) || name == "." || name == ".." {
 			return fmt.Errorf("remote_heavy.programs: %q is not a program's name without a directory", name)
 		}
 	}
 	switch {
 	case r.Host == "":
 		return errors.New("remote_heavy.host: name the machine")
-	case len(r.Up) == 0 || r.Up[0] == "":
+	case noProgram(r.Up):
 		return errors.New("remote_heavy.up: a command that exits 0 when the host takes commands")
-	case len(r.Run) == 0 || r.Run[0] == "":
+	case noProgram(r.Run):
 		return errors.New("remote_heavy.run: the command that runs a step on the host")
-	case r.RunGit != nil && (len(r.RunGit) == 0 || r.RunGit[0] == ""):
+	case r.RunGit != nil && noProgram(r.RunGit):
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
-	case r.TestDB != nil && (len(r.TestDB) == 0 || r.TestDB[0] == ""):
+	case r.TestDB != nil && noProgram(r.TestDB):
 		return errors.New("remote_heavy.test_db: a command that brings the test database up on the host and prints its port or the directory of its socket, such as [ssh, -o, BatchMode=yes, pc, graft, testdb, server]")
 	case r.Threads < 0:
 		return fmt.Errorf("remote_heavy.threads: %d is below 0", r.Threads)
@@ -128,6 +128,9 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 	}
 	return nil
 }
+
+// noProgram says whether a command names no program to run.
+func noProgram(command []string) bool { return len(command) == 0 || command[0] == "" }
 
 func validateRemoteHeavyCommands(r *RemoteHeavy) error {
 	for name, command := range map[string][]string{"run": r.Run, "run_git": r.RunGit} {

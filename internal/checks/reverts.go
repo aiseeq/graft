@@ -61,13 +61,19 @@ func Reverts(repo *gitx.Repo, cfg config.Reverts, versionFiles []string, message
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	return takeBacks(repo, candidates, base, strings.TrimSpace(tree), linked)
+}
+
+// takeBacks finds the candidates whose staged file takes the commit's change
+// back. tree is the staged tree, linked its files behind symbolic links.
+func takeBacks(repo *gitx.Repo, candidates []revertPair, base, tree string, linked map[string]bool) ([]Finding, error) {
 	tmp, err := os.MkdirTemp("", "graft-reverts-")
 	if err != nil {
 		return nil, fmt.Errorf("a directory for the revert check: %w", err)
 	}
 	defer os.RemoveAll(tmp)
 	now, before := filepath.Join(tmp, "staged"), filepath.Join(tmp, "base")
-	for index, rev := range map[string]string{now: strings.TrimSpace(tree), before: base} {
+	for index, rev := range map[string]string{now: tree, before: base} {
 		if _, err := repo.GitEnv([]string{"GIT_INDEX_FILE=" + index}, "read-tree", rev); err != nil {
 			return nil, err
 		}

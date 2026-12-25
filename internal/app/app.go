@@ -290,9 +290,6 @@ func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, revisi
 	warn := func(reason string, args ...any) {
 		a.warn("raised modules on branch %s at %s; trunk may be ahead of remote: "+reason, append([]any{branch, revision}, args...)...)
 	}
-	warnUnpublishedAncestors := func(reason string, args ...any) {
-		a.warn("raised modules on branch %s at %s; not pushed: "+reason, append([]any{branch, revision}, args...)...)
-	}
 	remotes, err := repo.Remotes()
 	if err != nil {
 		warn("could not resolve remotes: %v", err)
@@ -338,47 +335,13 @@ func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, revisi
 			return
 		}
 		for _, url := range pushURLs {
-			out, err := repo.Git("ls-remote", "--heads", url, "refs/heads/"+branch)
+			why, err := raiseNotPushable(repo, url, branch, parent)
 			if err != nil {
-				warn("could not check branch %s at URL %s: %v", branch, url, err)
+				warn("%v", err)
 				return
 			}
-			remoteHead := ""
-			for line := range strings.SplitSeq(out, "\n") {
-				fields := strings.Fields(line)
-				if len(fields) == 2 && fields[1] == "refs/heads/"+branch {
-					remoteHead = fields[0]
-					break
-				}
-			}
-			if remoteHead != parent {
-				if remoteHead == "" {
-					warnUnpublishedAncestors("URL %s has no branch refs/heads/%s", url, branch)
-					return
-				}
-				if _, err := repo.Git("fetch", "--no-tags", url, remoteHead); err != nil {
-					warn("could not fetch branch %s at URL %s for comparison: %v", branch, url, err)
-					return
-				}
-				remoteAhead, err := isAncestorCommit(repo, parent, remoteHead)
-				if err != nil {
-					warn("could not compare branch %s at URL %s with raise parent: %v", branch, url, err)
-					return
-				}
-				if remoteAhead {
-					warnUnpublishedAncestors("remote URL %s is ahead at %s; raise parent is %s. Fetch and reconcile the branch before pushing", url, remoteHead, parent)
-					return
-				}
-				localAhead, err := isAncestorCommit(repo, remoteHead, parent)
-				if err != nil {
-					warn("could not compare branch %s at URL %s with raise parent: %v", branch, url, err)
-					return
-				}
-				if localAhead {
-					warnUnpublishedAncestors("local trunk has commits absent from URL %s at %s; publish them with `git push %q %q`", url, remoteHead, url, branch)
-					return
-				}
-				warnUnpublishedAncestors("URL %s at %s has diverged from raise parent %s; fetch and reconcile the branch before pushing", url, remoteHead, parent)
+			if why != "" {
+				a.warn("raised modules on branch %s at %s; not pushed: %s", branch, revision, why)
 				return
 			}
 		}
@@ -389,15 +352,34 @@ func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, revisi
 	}
 }
 
-func isAncestorCommit(repo *gitx.Repo, ancestor, descendant string) (bool, error) {
-	_, err := repo.Git("merge-base", "--is-ancestor", ancestor, descendant)
-	if err == nil {
-		return true, nil
+// raiseNotPushable says why a raise on top of parent may not go to the branch
+// at url, "" when that branch is at parent.
+func raiseNotPushable(repo *gitx.Repo, url, branch, parent string) (string, error) {
+	out, err := repo.Git("ls-remote", "--heads", url, "refs/heads/"+branch)
+	if err != nil {
+		return "", fmt.Errorf("could not check branch %s at URL %s: %w", branch, url, err)
 	}
-	if gitx.ExitCode(err) == 1 {
-		return false, nil
+	remoteHead, _, _ := parseLiveRemoteRefs(out, "refs/heads/"+branch, "")
+	if remoteHead == parent {
+		return "", nil
 	}
-	return false, err
+	if remoteHead == "" {
+		return fmt.Sprintf("URL %s has no branch refs/heads/%s", url, branch), nil
+	}
+	if _, err := repo.Git("fetch", "--no-tags", url, remoteHead); err != nil {
+		return "", fmt.Errorf("could not fetch branch %s at URL %s for comparison: %w", branch, url, err)
+	}
+	if remoteAhead, err := repo.IsAncestor(parent, remoteHead); err != nil {
+		return "", fmt.Errorf("could not compare branch %s at URL %s with raise parent: %w", branch, url, err)
+	} else if remoteAhead {
+		return fmt.Sprintf("remote URL %s is ahead at %s; raise parent is %s. Fetch and reconcile the branch before pushing", url, remoteHead, parent), nil
+	}
+	if localAhead, err := repo.IsAncestor(remoteHead, parent); err != nil {
+		return "", fmt.Errorf("could not compare branch %s at URL %s with raise parent: %w", branch, url, err)
+	} else if localAhead {
+		return fmt.Sprintf("local trunk has commits absent from URL %s at %s; publish them with `git push %q %q`", url, remoteHead, url, branch), nil
+	}
+	return fmt.Sprintf("URL %s at %s has diverged from raise parent %s; fetch and reconcile the branch before pushing", url, remoteHead, parent), nil
 }
 
 // gateForMessage runs the gate of a commit whose message is known: steps find

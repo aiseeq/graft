@@ -365,6 +365,7 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 	if err := st.recheckBeforePush(); err != nil {
 		return err
 	}
+	done := "checked " + st.R
 	if st.noRemotes {
 		a.printf("no remotes configured, nothing pushed")
 		if err := a.recordCommitAdvisoryAfterPush(st.w, st.resultCfg, st.frozen, st.advisoryFailed); err != nil {
@@ -374,20 +375,15 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		if err := st.push(); err != nil {
 			return err
 		}
+		done = "published " + st.R + " to " + st.primary
 		// The trunk's remote has it, whatever becomes of the local trunk.
 		*entries = append(*entries, st.mergeEntry())
 	}
 	if err := st.checkoutUnchanged(); err != nil {
-		if st.noRemotes {
-			return fmt.Errorf("checked %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.trunk, st.R)
-		}
-		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.trunk, st.R)
+		return fmt.Errorf("%s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", done, st.trunk, st.local, err, st.trunk, st.R)
 	}
 	if err := st.advanceLocal(); err != nil {
-		if st.noRemotes {
-			return fmt.Errorf("checked %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
-		}
-		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.R)
+		return fmt.Errorf("%s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", done, st.trunk, st.local, err, st.R)
 	}
 	if st.noRemotes {
 		*entries = append(*entries, st.mergeEntry())

@@ -860,13 +860,9 @@ func createWorktreeArchiveTag(repo *gitx.Repo, tag, reason, commit string) (stri
 }
 
 func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
-	var re *regexp.Regexp
-	var err error
-	if match != "" {
-		re, err = regexp.Compile(match)
-		if err != nil {
-			return fmt.Errorf("archive list expression: %w", err)
-		}
+	re, err := regexp.Compile(match) // an empty one matches every tag
+	if err != nil {
+		return fmt.Errorf("archive list expression: %w", err)
 	}
 	out, err := repo.Git("for-each-ref", "--format=%(refname:short)", "refs/tags/archive/")
 	if err != nil {
@@ -880,48 +876,23 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 		ref := "refs/tags/" + tag
 		kind, err := repo.Git("cat-file", "-t", ref)
 		if err != nil {
-			if re != nil && !re.MatchString(tag) {
+			if !re.MatchString(tag) {
 				continue
 			}
 			a.printArchiveTagError(tag, err)
 			unread = true
 			continue
 		}
-		var reason, line string
-		if strings.TrimSpace(kind) == "tag" {
-			record, err := repo.Git("cat-file", "tag", ref)
-			if err != nil {
-				a.printArchiveTagError(tag, err)
-				unread = true
-				continue
-			}
-			_, reason, _ = strings.Cut(record, "\n\n")
-			reason = strings.Join(strings.Fields(reason), " ")
-			line = tag + ": " + reason
-		} else if strings.TrimSpace(kind) == "commit" {
-			commit, err := revParse(repo, ref)
-			if err != nil {
-				a.printArchiveTagError(tag, err)
-				unread = true
-				continue
-			}
-			reason = "no reason recorded"
-			line = fmt.Sprintf("%s: %s (no reason recorded)", tag, commit)
-		} else {
-			objectType := strings.TrimSpace(kind)
-			object, err := revParse(repo, ref)
-			if err != nil {
-				a.printArchiveTagError(tag, err)
-				unread = true
-				continue
-			}
-			reason = "no reason recorded"
-			line = fmt.Sprintf("%s: %s %s (no reason recorded)", tag, objectType, object)
-		}
-		if re != nil && !re.MatchString(tag+"\n"+reason) {
+		reason, shown, err := archiveTagReason(repo, ref, strings.TrimSpace(kind))
+		if err != nil {
+			a.printArchiveTagError(tag, err)
+			unread = true
 			continue
 		}
-		fmt.Fprintln(a.Stdout, strings.TrimSpace(line))
+		if !re.MatchString(tag + "\n" + reason) {
+			continue
+		}
+		fmt.Fprintln(a.Stdout, strings.TrimSpace(tag+": "+shown))
 		found = true
 	}
 	out, err = repo.Git("for-each-ref", "--format=%(refname)", archiveDraftRefs)
@@ -934,7 +905,7 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 			return err
 		}
 		reason = strings.Join(strings.Fields(reason), " ")
-		if re != nil && !re.MatchString(ref+"\n"+reason) {
+		if !re.MatchString(ref + "\n" + reason) {
 			continue
 		}
 		fmt.Fprintf(a.Stdout, "%s: %s (local draft, on no remote: git show --first-parent %s)\n", ref, reason, ref)
@@ -947,6 +918,28 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 		return errors.New("one or more archive tags could not be read")
 	}
 	return nil
+}
+
+// archiveTagReason is the reason an archive tag records, and what the list
+// shows of the tag: a lightweight one records none, so its object too.
+func archiveTagReason(repo *gitx.Repo, ref, kind string) (reason, shown string, err error) {
+	if kind == "tag" {
+		record, err := repo.Git("cat-file", "tag", ref)
+		if err != nil {
+			return "", "", err
+		}
+		_, reason, _ = strings.Cut(record, "\n\n")
+		reason = strings.Join(strings.Fields(reason), " ")
+		return reason, reason, nil
+	}
+	object, err := revParse(repo, ref)
+	if err != nil {
+		return "", "", err
+	}
+	if kind != "commit" {
+		object = kind + " " + object
+	}
+	return "no reason recorded", object + " (no reason recorded)", nil
 }
 
 // printArchiveTagError is one line of the list, whatever git printed.

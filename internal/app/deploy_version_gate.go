@@ -438,27 +438,7 @@ func (v *releaseVersionCheck) notInVersion(ctx context.Context, issue jira.Issue
 	var msg strings.Builder
 	fmt.Fprintf(&msg, "%s is %s, fix versions %s: not in %s", issue.Key, issue.Status, fixVersionNames(issue), v.selected.Name)
 	msg.WriteString(removalTail(ctx, v.gate.gate.client, issue.Key, "it", func(id, _ string) bool { return id == v.selected.ID }))
-	var stale []string
-	undeclared := slices.Clone(v.sources[issue.Key])
-	for _, source := range v.sources[issue.Key] {
-		if item, ok := v.gate.conf.OutsideFor(source); ok && v.returned[source] {
-			if item.OutsideVersion == v.selected.Name {
-				undeclared = slices.DeleteFunc(undeclared, func(s string) bool { return s == source })
-				switch {
-				case v.selected.Released:
-					stale = append(stale, source+"'s dormant entry names this version, which is released")
-				case v.selected.Archived:
-					stale = append(stale, source+"'s dormant entry names this version, which is archived")
-				case !v.liveInSelected:
-					stale = append(stale, source+"'s dormant entry names this version, but no live work of it goes out in this release")
-				case !v.gate.gate.versions[v.selected.ID]:
-					stale = append(stale, source+"'s dormant entry names this version, which not every approver has approved")
-				}
-			} else {
-				stale = append(stale, source+"'s dormant entry is for "+item.OutsideVersion+", this release is "+v.selected.Name)
-			}
-		}
-	}
+	stale, undeclared := v.unlinkedEntries(issue.Key)
 	if len(stale) > 0 {
 		msg.WriteString(" (" + strings.Join(stale, "; ") + ")")
 	}
@@ -503,6 +483,35 @@ func (v *releaseVersionCheck) notInVersion(ctx context.Context, issue jira.Issue
 		}
 	}
 	return msg.String()
+}
+
+// unlinkedEntries are the reasons why the dormant entries of the commit keys
+// that brought top in do not link them to this release, and the keys with no
+// entry for it.
+func (v *releaseVersionCheck) unlinkedEntries(top string) (stale, undeclared []string) {
+	for _, source := range v.sources[top] {
+		item, ok := v.gate.conf.OutsideFor(source)
+		if !ok || !v.returned[source] {
+			undeclared = append(undeclared, source)
+			continue
+		}
+		if item.OutsideVersion != v.selected.Name {
+			undeclared = append(undeclared, source)
+			stale = append(stale, source+"'s dormant entry is for "+item.OutsideVersion+", this release is "+v.selected.Name)
+			continue
+		}
+		switch {
+		case v.selected.Released:
+			stale = append(stale, source+"'s dormant entry names this version, which is released")
+		case v.selected.Archived:
+			stale = append(stale, source+"'s dormant entry names this version, which is archived")
+		case !v.liveInSelected:
+			stale = append(stale, source+"'s dormant entry names this version, but no live work of it goes out in this release")
+		case !v.gate.gate.versions[v.selected.ID]:
+			stale = append(stale, source+"'s dormant entry names this version, which not every approver has approved")
+		}
+	}
+	return stale, undeclared
 }
 
 // adviseSelected tells, for every outside_version entry whose item or its

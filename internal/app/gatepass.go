@@ -72,34 +72,14 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 	if err != nil {
 		return "", nil, err
 	}
-	goEnvCmd := exec.CommandContext(ctx, "go", "env", "-json")
-	goEnvCmd.Dir = repo.Root
-	goEnv, err := goEnvCmd.Output()
+	goValues, err := gateGoEnv(ctx, repo.Root, root)
 	if err != nil {
-		return "", nil, fmt.Errorf("go env -json: %w", err)
+		return "", nil, err
 	}
 	parts := map[string]string{}
 	parts["tree"] = hashGatePart(strings.TrimSpace(head))
 	parts["base"] = hashGatePart(base)
 	parts["config"] = hashGatePart(string(configBytes))
-	var goValues map[string]any
-	if err := json.Unmarshal(goEnv, &goValues); err != nil {
-		return "", nil, fmt.Errorf("decoding go env -json: %w", err)
-	}
-	// Hash the complete Go environment so settings such as GOPATH cannot be
-	// missed. GOGCCFLAGS and GOTMPDIR can contain per-invocation temporary
-	// paths, so omit only those unstable fields.
-	delete(goValues, "GOGCCFLAGS")
-	delete(goValues, "GOTMPDIR")
-	// How many packages build at once changes no verdict.
-	if flags, ok := goValues["GOFLAGS"].(string); ok {
-		if goValues["GOFLAGS"], err = tasks.WithoutGoP(flags); err != nil {
-			return "", nil, fmt.Errorf("reading GOFLAGS: %w", err)
-		}
-	}
-	if root != repo.Root && goValues["GOMOD"] == filepath.Join(repo.Root, "go.mod") {
-		goValues["GOMOD"] = filepath.Join(root, "go.mod")
-	}
 	stableGoEnv, err := json.Marshal(goValues)
 	if err != nil {
 		return "", nil, fmt.Errorf("encoding stable go env: %w", err)
@@ -109,17 +89,14 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 		envFields = append(envFields, name, cfg.GoVet.Env[name])
 	}
 	if goValues["CGO_ENABLED"] == "1" {
-		cc := exec.CommandContext(ctx, "go", "env", "CC")
-		cc.Dir = repo.Root
-		out, err := cc.Output()
-		if err != nil {
-			return "", nil, fmt.Errorf("go env CC: %w", err)
-		}
-		cmd := exec.CommandContext(ctx, strings.TrimSpace(string(out)), "--version")
+		// CC may carry arguments or a wrapper: ccache gcc.
+		value, _ := goValues["CC"].(string)
+		cc := append(strings.Fields(value), "--version")
+		cmd := exec.CommandContext(ctx, cc[0], cc[1:]...)
 		cmd.Dir = repo.Root
 		v, err := cmd.Output()
 		if err != nil {
-			return "", nil, fmt.Errorf("%s --version: %w", strings.TrimSpace(string(out)), err)
+			return "", nil, fmt.Errorf("%s: %w", strings.Join(cc, " "), err)
 		}
 		envFields = append(envFields, strings.SplitN(string(v), "\n", 2)[0])
 	}
@@ -140,7 +117,7 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 	} else if toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "lex", "--version"); err != nil {
 		return "", nil, err
 	}
-	if len(toolFields) == 0 || toolFields[0] == "" {
+	if r.GraftVersion == "" {
 		return "", nil, fmt.Errorf("missing graft version")
 	}
 	parts["tools"] = hashGatePart(toolFields...)
@@ -153,6 +130,36 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 		fmt.Fprintf(h, "%d:%s\n%d:%s\n", len(name), name, len(parts[name]), parts[name])
 	}
 	return hex.EncodeToString(h.Sum(nil)), parts, nil
+}
+
+// gateGoEnv is the Go environment of a gate in dir as the key of root holds
+// it: without what changes no verdict.
+func gateGoEnv(ctx context.Context, dir, root string) (map[string]any, error) {
+	cmd := exec.CommandContext(ctx, "go", "env", "-json")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go env -json: %w", err)
+	}
+	var values map[string]any
+	if err := json.Unmarshal(out, &values); err != nil {
+		return nil, fmt.Errorf("decoding go env -json: %w", err)
+	}
+	// Hash the complete Go environment so settings such as GOPATH cannot be
+	// missed. GOGCCFLAGS and GOTMPDIR can contain per-invocation temporary
+	// paths, so omit only those unstable fields.
+	delete(values, "GOGCCFLAGS")
+	delete(values, "GOTMPDIR")
+	// How many packages build at once changes no verdict.
+	if flags, ok := values["GOFLAGS"].(string); ok {
+		if values["GOFLAGS"], err = tasks.WithoutGoP(flags); err != nil {
+			return nil, fmt.Errorf("reading GOFLAGS: %w", err)
+		}
+	}
+	if root != dir && values["GOMOD"] == filepath.Join(dir, "go.mod") {
+		values["GOMOD"] = filepath.Join(root, "go.mod")
+	}
+	return values, nil
 }
 
 func hashGatePart(fields ...string) string {

@@ -299,18 +299,11 @@ func (h *workHistory) readCommits() error {
 		if rec == "" {
 			continue
 		}
-		f := strings.SplitN(rec, "\x1f", 7)
-		if len(f) != 7 {
-			return fmt.Errorf("unexpected git log record %q", rec)
-		}
-		sec, err := strconv.ParseInt(f[3], 10, 64)
+		c, parentSHAs, err := parseWorkCommit(rec)
 		if err != nil {
-			return fmt.Errorf("unexpected commit time %q of %s", f[3], f[0])
+			return err
 		}
-		c := &workCommit{deliveredCommit: deliveredCommit{sha: f[0], subject: f[5], body: f[6]}, when: time.Unix(sec, 0), at: len(h.commits), tree: f[2], origin: f[4]}
-		parents[c] = strings.Fields(f[1])
-		c.merge = len(parents[c]) > 1
-		c.revert = !c.merge && (saysRevertRe.MatchString(c.subject) || strings.Contains(c.body, "This reverts commit "))
+		c.at, parents[c] = len(h.commits), parentSHAs
 		bySHA[c.sha] = c
 		h.commits = append(h.commits, c)
 	}
@@ -347,6 +340,23 @@ func (h *workHistory) readCommits() error {
 	}
 	h.empty = strings.TrimSpace(h.empty)
 	return nil
+}
+
+// parseWorkCommit reads a record of the log readCommits asks for: the commit
+// and the hashes of its parents.
+func parseWorkCommit(rec string) (*workCommit, []string, error) {
+	f := strings.SplitN(rec, "\x1f", 7)
+	if len(f) != 7 {
+		return nil, nil, fmt.Errorf("unexpected git log record %q", rec)
+	}
+	sec, err := strconv.ParseInt(f[3], 10, 64)
+	if err != nil {
+		return nil, nil, fmt.Errorf("unexpected commit time %q of %s", f[3], f[0])
+	}
+	parents := strings.Fields(f[1])
+	c := &workCommit{deliveredCommit: deliveredCommit{sha: f[0], subject: f[5], body: f[6], merge: len(parents) > 1}, when: time.Unix(sec, 0), tree: f[2], origin: f[4]}
+	c.revert = !c.merge && (saysRevertRe.MatchString(c.subject) || strings.Contains(c.body, "This reverts commit "))
+	return c, parents, nil
 }
 
 // since are the items with a commit, not a merge, made after from, each with

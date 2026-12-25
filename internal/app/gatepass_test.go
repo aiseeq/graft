@@ -156,6 +156,15 @@ func TestGatePassKeyRefusesUnreadableGoFlags(t *testing.T) {
 	}
 }
 
+func TestGatePassKeyTakesCompilerWithArguments(t *testing.T) {
+	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("CC", "env LC_ALL=C sh -c true")
+	if key, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes); err != nil || key == "" {
+		t.Fatalf("key = %q, err = %v; want a key with a compiler of several words", key, err)
+	}
+}
+
 func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
 	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
 	key := func() string {

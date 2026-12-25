@@ -2287,9 +2287,6 @@ func (c *cleaner) remoteDeletionDisabled() bool {
 }
 
 func (c *cleaner) deleteRemoteCopy(remote, name string) error {
-	if len(c.remotes) == 0 {
-		return nil
-	}
 	key := remote + "\x00" + name
 	if c.remoteBranchChecked[key] {
 		return nil
@@ -2337,20 +2334,7 @@ func (c *cleaner) deleteRemoteCopy(remote, name string) error {
 		return nil
 	}
 	if !c.opts.Apply {
-		if c.dryRunRemoteChecked == nil {
-			c.dryRunRemoteChecked = map[string]bool{}
-		}
-		if !c.dryRunRemoteChecked[remote] {
-			c.dryRunRemoteChecked[remote] = true
-			if _, err := c.deleteRemoteBranch(remote, name, sha, true); err != nil {
-				return err
-			}
-			if c.readOnlyRemotes[remote] {
-				return nil
-			}
-		}
-		c.line("would remove", "branch "+remote+"/"+name, why)
-		return nil
+		return c.wouldRemoveRemoteCopy(remote, name, sha, why)
 	}
 	if !merged {
 		if moved, err := c.movedSince(remote, name, sha, trunkSHA); err != nil || moved {
@@ -2364,6 +2348,25 @@ func (c *cleaner) deleteRemoteCopy(remote, name string) error {
 	if deleted {
 		c.line("removed", "branch "+remote+"/"+name, why)
 	}
+	return nil
+}
+
+// wouldRemoveRemoteCopy lists the branch a dry run leaves, unless the first
+// deletion tried on that remote, a dry run too, finds it read-only.
+func (c *cleaner) wouldRemoveRemoteCopy(remote, name, sha, why string) error {
+	if c.dryRunRemoteChecked == nil {
+		c.dryRunRemoteChecked = map[string]bool{}
+	}
+	if !c.dryRunRemoteChecked[remote] {
+		c.dryRunRemoteChecked[remote] = true
+		if _, err := c.deleteRemoteBranch(remote, name, sha, true); err != nil {
+			return err
+		}
+		if c.readOnlyRemotes[remote] {
+			return nil
+		}
+	}
+	c.line("would remove", "branch "+remote+"/"+name, why)
 	return nil
 }
 

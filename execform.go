@@ -170,10 +170,7 @@ func execWordCandidates(argv []string, depth int) [][]string {
 		return nil
 	}
 	words := stripCommandPrefixes(argv)
-	if len(words) == 0 {
-		return nil
-	}
-	if commandV(words) || isExecNoop(words) {
+	if isExecNoop(words) {
 		return nil
 	}
 	script, ok := shellScript(words)
@@ -195,7 +192,7 @@ func execWordCandidates(argv []string, depth int) [][]string {
 			args = args[min(shiftCount(segment), len(args)):]
 			continue
 		}
-		if len(segment) == 0 || shellSetup[segment[0]] || isExecNoop(segment) {
+		if isExecNoop(segment) || shellSetup[segment[0]] {
 			continue
 		}
 		// A script that runs its arguments is a wrapper: the work is theirs.
