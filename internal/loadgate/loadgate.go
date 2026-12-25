@@ -23,6 +23,7 @@ import (
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/gofrs/flock"
 
+	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
@@ -59,6 +60,9 @@ const (
 	WhyIO        = "io"
 	WhyWriteback = "writeback"
 	WhySwap      = "swap"
+	// WhyMemory is the wait for the heavy tasks to need less than the memory
+	// their slice may hold.
+	WhyMemory = "memory"
 	// WhySettle covers the admission interval and filling the runnable window.
 	WhySettle = "settle"
 	// WhyOutput is the wait out of the queue for the task's own messages to
@@ -1470,6 +1474,13 @@ type machine struct {
 	// hostRushTicket is Priority.RushTicket.
 	hostRushTicket string
 	meter          machineMeter
+	// readSlice reads the memory of the heavy tasks' slice, and lastSlice is
+	// the last look at it.
+	readSlice func() (iosched.SliceMemory, bool, error)
+	lastSlice *sliceLook
+	// sliceReread is what the last look at a full slice gave, in MiB/s.
+	sliceReread    *float64
+	sliceFaultTold bool
 	lastView       pressure.Verdict
 	haveView       bool
 	// queueMessage names who is ahead once for all the tickets of the admission.
@@ -1546,7 +1557,7 @@ func newMachine(l userconfig.MachineLoad, log io.Writer, name, kind string) *mac
 		proc = dir
 	}
 	limits, limitsErr := pressure.UserLimits()
-	return &machine{proc: proc, bootNow: bootNow, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, readLimits: pressure.UserLimits, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), waits: Waits{}, admissionStart: time.Now()}
+	return &machine{proc: proc, bootNow: bootNow, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, readLimits: pressure.UserLimits, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), readSlice: func() (iosched.SliceMemory, bool, error) { return iosched.ReadSliceMemory(os.Getenv(ProcEnv)) }, waits: Waits{}, admissionStart: time.Now()}
 }
 
 // refreshLimits takes the limits as they are now: a task may wait for hours,
@@ -1688,7 +1699,8 @@ var measures = map[string]struct{ why, setting string }{
 // can: smoothed runnable at its limit, LA1 at la1Limit, a disk
 // freeze going on or the IO pressure of the last 5 seconds at
 // or above its limit, or the memory pressure above its limit while the
-// machine swaps. fresh measures the swapping, and without the disk state
+// machine swaps, or the memory of the heavy tasks' slice short (sliceWait).
+// fresh measures the swapping, and without the disk state
 // source the IO pressure, over the configured swap window; otherwise since
 // the last call. A measure the system lacks is
 // skipped and told once.
@@ -1707,6 +1719,11 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	v, err := m.meter.Check(ctx, m.limits, m.kind, fresh)
 	if err != nil {
 		return busyness{}, fmt.Errorf("measuring the machine: %w", err)
+	}
+	// Before the samples of the decision: a look at a full slice takes a second.
+	sliceWait, err := m.sliceWait(ctx)
+	if err != nil {
+		return busyness{}, err
 	}
 	if m.seat != nil {
 		// Meter.Check can take a full swap window. Sample at the decision.
@@ -1739,6 +1756,10 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	var b busyness
 	if v.Measure == pressure.CPU {
 		return m.cpuWait(v), nil
+	}
+	// Tasks short of memory read the disk without end: the IO is not the cause.
+	if sliceWait.why != "" {
+		return sliceWait, nil
 	}
 	if v.Busy() {
 		// A measure graft does not know yet still makes the machine busy.

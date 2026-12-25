@@ -186,6 +186,10 @@ of this holds:
   writeback memory is below `max_dirty_mb`;
 - memory pressure is not above `max_mem_some` while the machine swaps more than
   `max_swap_kbs` over `swap_window`. Swap in use alone does not block;
+- the running heavy tasks are not short of the memory they share: their slice
+  is less than 95% full, or reads back less than 1% of its ceiling a second of
+  what it evicted. A slice full of file cache alone does not block. The wait
+  names the largest tasks;
 - quiet mode is off. `busy --quiet-until TIME` or `busy --quiet DURATION` turns
   it on, `busy --quiet-off` ends it;
 - `load.interval` has passed since the last admission, or the task admitted last
@@ -2105,6 +2109,7 @@ task waited. A light gate never enters the queue and has no line.
 | `short_window` | the readings of an admission without a full `load.settle` |
 | `blocked`, `io_some`, `io_full` | tasks in D state, and IO pressure in percent |
 | `dirty_mb`, `dirty_limit_mb` | data waiting to be written, and its limit |
+| `slice_reread_mbs` | MiB/s the heavy tasks read again after eviction, while their slice is full |
 | `capped`, `open`, `open_capped` | from the disk state source: the IO wait comes from an `io.max` cap, a freeze is still open, and that freeze comes from a cap |
 | `disk_fault` | why the disk state source gave no reading |
 | `priority`, `rerun`, `past_load` | a priority entry, a priority rerun, the reason of `--past-load` |
