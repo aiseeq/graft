@@ -188,7 +188,9 @@ of this holds:
 - quiet mode is off. `busy --quiet-until TIME` or `busy --quiet DURATION` turns
   it on, `busy --quiet-off` ends it;
 - `load.interval` has passed since the last admission, or the task admitted last
-  has already ended.
+  has already ended, or the tasks admitted since that pause are too cheap to show:
+  with `order: cost`, their forecasts add up to fewer core seconds than the
+  runnable limit.
 
 These limits are shared with akit's `busy` and belong in
 `<user config dir>/akit/pressure.yaml`, not in `load:`; see the [keys and

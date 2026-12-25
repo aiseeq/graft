@@ -1502,6 +1502,9 @@ type machine struct {
 	// lastEnded says that the task of the last admission has ended, when
 	// decision.SinceLastS is known.
 	lastEnded bool
+	// unseen is the forecast work admitted since the last kept interval, in
+	// core seconds, when the measures may not show it yet.
+	unseen float64
 	// lastAdmittedAt is the boot time of the last admission, when
 	// decision.SinceLastS is known.
 	lastAdmittedAt time.Duration

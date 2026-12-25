@@ -4,7 +4,6 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
-
 	"testing"
 	"time"
 
@@ -72,5 +71,51 @@ func TestByCostOfAHugeCost(t *testing.T) {
 		if m.delay != costCap {
 			t.Errorf("%g core seconds: delay %s, want %s", coreS, m.delay, costCap)
 		}
+	}
+}
+
+// A stream of cheap tasks does not take the admissions one by one: a pause is
+// for the load of the last task to show, and theirs is too small for that. A
+// task of an unknown cost, a dear one and the cheap ones together do pause.
+func TestCheapTasksDoNotPause(t *testing.T) {
+	cheap := stats.CostForecast{CoreS: 4, By: "class"}
+	const pause = 5 * time.Second
+	for _, tc := range []struct {
+		name  string
+		tasks []stats.CostForecast
+		want  []time.Duration // from one admission to the next
+	}{
+		{"cheap ones", []stats.CostForecast{cheap, cheap, cheap}, []time.Duration{0, 0}},
+		{"sixteen core seconds together", []stats.CostForecast{cheap, cheap, cheap, cheap, cheap, cheap}, []time.Duration{0, 0, 0, pause, 0}},
+		{"a dear one after a cheap one", []stats.CostForecast{cheap, {CoreS: 500, By: "step"}, cheap}, []time.Duration{0, pause}},
+		{"unknown cost", []stats.CostForecast{{CoreS: 4, By: stats.ForecastUnknown}, cheap}, []time.Duration{pause}},
+		{"no order by cost", []stats.CostForecast{{}, cheap}, []time.Duration{pause}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setRunnable, _, _ := fakeMachine(t)
+			setRunnableLimit(t, 16)
+			setRunnable(1)
+			path := filepath.Join(t.TempDir(), "load.lock")
+			now := time.Unix(1_800_000_000, 0)
+			r3Seed(t, path, "synthetic", now, 1)
+			var got []time.Duration
+			var last time.Time
+			for _, f := range tc.tasks {
+				m := measuredMachine(t, &now, path)
+				ByCost(f)(m)
+				adm, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				if !last.IsZero() {
+					got = append(got, adm.AdmittedAt.Sub(last))
+				}
+				last = adm.AdmittedAt
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("pauses between the admissions %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

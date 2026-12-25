@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 // The pressure meter compares both instantaneous CPU measures with the
@@ -99,6 +100,9 @@ type bootStamp struct {
 type lastAdmission struct {
 	bootStamp
 	Admitted string `json:"admitted,omitempty"`
+	// UnseenCoreS is the work, by its forecast, of this admission and of those
+	// it followed without the interval. Zero is unknown.
+	UnseenCoreS float64 `json:"unseen_core_s,omitempty"`
 }
 
 func writeStamp(path string, stamp bootStamp) error {
@@ -119,7 +123,11 @@ func writeLast(path string, last lastAdmission) error {
 // has sent the task elsewhere. The interval lets the load of the last
 // admitted task show in the readings; once that task has ended, by its
 // released or dead admission marker, there is no load left to show and the
-// interval does not hold the next one. The load measures still do.
+// interval does not hold the next one. Nor does it after cheap tasks, while
+// their work together is too small to show: under a core-second for each task
+// of the runnable limit. Otherwise a stream of them would take one admission
+// after another, and the dear tasks behind would wait on an idle machine. The
+// load measures hold in both cases.
 func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	data, err := os.ReadFile(path + ".last")
 	if errors.Is(err, os.ErrNotExist) {
@@ -149,7 +157,11 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	m.decision.SinceLastS = new(elapsed.Seconds())
 	m.lastAdmittedAt = last.At
 	m.lastEnded = lastEnded(path, last.Admitted)
+	m.unseen = 0
 	if elapsed < m.l.Interval && !m.lastEnded {
+		m.unseen = last.UnseenCoreS
+	}
+	if elapsed < m.l.Interval && !m.lastEnded && (last.UnseenCoreS <= 0 || last.UnseenCoreS >= m.runnableLimit) {
 		if b.why == "" {
 			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
 		}
@@ -295,12 +307,21 @@ func (m *machine) publishAdmission(path string, at time.Time) (func() error, err
 	}
 	stamp, err := m.bootNow()
 	if err == nil {
-		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker)})
+		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker), UnseenCoreS: m.unseenWith(m.forecast)})
 	}
 	if err != nil {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil
+}
+
+// unseenWith is the work not seen yet once a task of forecast f starts, zero
+// when the history does not know it.
+func (m *machine) unseenWith(f stats.CostForecast) float64 {
+	if f.CoreS <= 0 || f.By == stats.ForecastUnknown {
+		return 0
+	}
+	return m.unseen + f.CoreS
 }
 
 func liveAdmissions(path string) (map[string]liveAdmission, error) {

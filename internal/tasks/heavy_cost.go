@@ -33,7 +33,7 @@ func (r *Runner) commandCostKey(f *frame, argv []string) stats.CostKey {
 // forecastCost expects the cost of the task about to queue. Without a history
 // it can read the task queues as one of unknown cost.
 func (r *Runner) forecastCost(f *frame) stats.CostForecast {
-	forecast := stats.CostForecast{CoreS: stats.UnknownCoreS, By: "none"}
+	forecast := stats.CostForecast{CoreS: stats.UnknownCoreS, By: stats.ForecastUnknown}
 	path, err := stats.Path()
 	if err == nil {
 		forecast, err = stats.ForecastCost(path, r.costKey(f))

@@ -20,7 +20,8 @@ import (
 )
 
 // What a heavy run took, in core seconds, is kept to order the queue by
-// load.order: cost. It never decides whether the machine takes a task.
+// load.order: cost, and to tell the tasks too cheap to show in the load. It
+// never decides whether the machine takes a task: its load does.
 
 const (
 	costStepRuns    = 10
@@ -32,6 +33,8 @@ const (
 	costFloor = 0.1
 	// UnknownCoreS is the cost of a command without any runs behind it.
 	UnknownCoreS = 60
+	// ForecastUnknown is the By of such a forecast.
+	ForecastUnknown = "none"
 	// idleCores is what a run that mostly waits counts as: it holds its
 	// place on the machine all the same.
 	idleCores = 0.3
@@ -141,7 +144,7 @@ func (k CostKey) path(statsPath, step string) string {
 // long run among short ones would send the next short ones to the end of the
 // queue. Not the median: of two runs far apart it has to take one.
 func ForecastCost(statsPath string, k CostKey) (CostForecast, error) {
-	unknown := CostForecast{CoreS: UnknownCoreS, By: "none"}
+	unknown := CostForecast{CoreS: UnknownCoreS, By: ForecastUnknown}
 	if k.Step != "" {
 		runs, err := readCosts(k.path(statsPath, k.Step))
 		if err != nil {
