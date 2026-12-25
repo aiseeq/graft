@@ -157,11 +157,7 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	m.decision.SinceLastS = new(elapsed.Seconds())
 	m.lastAdmittedAt = last.At
 	m.lastEnded = lastEnded(path, last.Admitted)
-	m.unseen = 0
-	if elapsed < m.l.Interval && !m.lastEnded {
-		m.unseen = last.UnseenCoreS
-	}
-	if elapsed < m.l.Interval && !m.lastEnded && (last.UnseenCoreS <= 0 || last.UnseenCoreS >= m.runnableLimit) {
+	if m.heldByInterval(elapsed, last.UnseenCoreS) {
 		if b.why == "" {
 			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
 		}
@@ -170,6 +166,17 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 		}
 	}
 	return b, nil
+}
+
+// heldByInterval tells whether the load of the tasks admitted elapsed ago may
+// not show yet and is worth waiting for, unseen being their work.
+func (m *machine) heldByInterval(elapsed time.Duration, unseen float64) bool {
+	m.unseen = 0
+	if elapsed >= m.l.Interval || m.lastEnded {
+		return false
+	}
+	m.unseen = unseen
+	return unseen <= 0 || unseen >= m.runnableLimit
 }
 
 // lastEnded reports whether the marker of the last admission is known to be
