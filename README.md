@@ -436,7 +436,11 @@ On Linux every local command of a task and of `graft exec`, and
 `test_db.migrate`, runs under a reaper (`graft-reap` in `ps`). When the command
 ends, processes it left in its session get SIGTERM after 0.5 seconds and SIGKILL
 2 seconds later. A server that must outlive its step has to leave the session
-(`setsid`) or run under systemd.
+(`setsid`) or run under systemd. A process that is already ending as the command
+ends, such as the pid 1 of a `bwrap` sandbox, is waited for, up to 2 seconds, so
+that its CPU time is counted. The CPU time of a sandbox stopped by a signal or a
+time limit is not, nor that of processes still running in one when its command
+ends.
 `graft reap -- <command> [args]` does the same for any command, but passes
 SIGTERM to that command alone and, once it ends, kills what is left at once.
 

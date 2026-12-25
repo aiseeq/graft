@@ -78,16 +78,18 @@ func firstSignal(pid int) unix.Signal {
 	// Of a process that is gone nothing is left to read or to signal.
 	status, err := os.ReadFile(dir + "/status")
 	reportUnread(err)
-	has := func(set string, sig unix.Signal) bool {
-		_, rest, _ := strings.Cut(string(status), "\n"+set+":")
-		line, _, _ := strings.Cut(rest, "\n")
-		mask, _ := strconv.ParseUint(strings.TrimSpace(line), 16, 64) //nolint:ignored-error // Missing or malformed procfs masks mean no signal bits are set.
-		return mask&(1<<(sig-1)) != 0
-	}
-	if has("SigIgn", unix.SIGINT) || has("SigCgt", unix.SIGTERM) && !has("SigCgt", unix.SIGINT) {
+	if hasSignal(status, "SigIgn", unix.SIGINT) || hasSignal(status, "SigCgt", unix.SIGTERM) && !hasSignal(status, "SigCgt", unix.SIGINT) {
 		return unix.SIGTERM
 	}
 	return unix.SIGINT
+}
+
+// hasSignal tells whether the mask set of a /proc status file has sig.
+func hasSignal(status []byte, set string, sig unix.Signal) bool {
+	_, rest, _ := strings.Cut(string(status), "\n"+set+":")
+	line, _, _ := strings.Cut(rest, "\n")
+	mask, _ := strconv.ParseUint(strings.TrimSpace(line), 16, 64) //nolint:ignored-error // Missing or malformed procfs masks mean no signal bits are set.
+	return mask&(1<<(sig-1)) != 0
 }
 
 // reportUnread tells err of reading a process, but of one that is gone or

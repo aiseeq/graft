@@ -18,6 +18,7 @@ import (
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 // TestTaskConfirmChecksNoNewPrivs tests the default refusal with a synthetic
@@ -91,5 +92,79 @@ func TestDaemonHoldingPipeDoesNotFailStep(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("the step that exited 0 failed: %v", err)
+	}
+}
+
+// burnEnv makes the test binary a command that takes burnCPU of CPU time and
+// leaves files in /dev/shm behind.
+const burnEnv = "GRAFT_TEST_BURN"
+
+const burnCPU = time.Second
+
+// In init: TestMain writes to directories a sandbox has read-only.
+func init() {
+	if os.Getenv(burnEnv) == "" {
+		return
+	}
+	// A sandbox's pid 1 frees them as it ends, which keeps it from ending at once.
+	if err := os.WriteFile("/dev/shm/held", make([]byte, 64<<20), 0o600); err != nil {
+		panic(err)
+	}
+	for {
+		user, system, err := stats.ProcessCPU()
+		if err != nil {
+			panic(err)
+		}
+		if user+system >= burnCPU.Seconds() {
+			os.Exit(0)
+		}
+	}
+}
+
+// What a command took in a sandbox is in its record once: bwrap ends without
+// waiting for the sandbox's pid 1, which holds it.
+func TestStepRecordsCPUOfSandbox(t *testing.T) {
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skipf("no bwrap: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := []string{bwrap, "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session",
+		"--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--"}
+	if out, err := exec.Command(box[0], append(box[1:], "true")...).CombinedOutput(); err != nil {
+		// Its own words, and no command's: a container or a policy forbids it
+		// the namespaces.
+		if strings.HasPrefix(string(out), "bwrap: ") {
+			t.Skipf("no sandbox can be made here: %s", out)
+		}
+		t.Fatalf("starting a sandbox: %v: %s", err, out)
+	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	r := &Runner{
+		Root: t.TempDir(), Stats: stats.NewRecorder(io.Discard), Stdout: io.Discard, Stderr: os.Stderr,
+		frames: []*frame{{task: stats.GateTask}}, noRepoName: true,
+	}
+	cmd := exec.CommandContext(t.Context(), box[0], append(box[1:], exe)...)
+	cmd.Env = append(os.Environ(), burnEnv+"=1")
+	r.stopLocalCommand(cmd, true)
+	if _, err := r.measureWithReason(t.Context(), cmd, "sandbox", true, true, nil, nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := stats.Load(path, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("records = %+v, want one step", records)
+	}
+	if got := records[0].UserS + records[0].SysS; got < .8*burnCPU.Seconds() || got > 1.8*burnCPU.Seconds() {
+		t.Fatalf("recorded CPU = %.3fs, want about %v", got, burnCPU)
 	}
 }

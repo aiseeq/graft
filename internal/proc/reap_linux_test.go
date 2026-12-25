@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -526,5 +527,190 @@ env >"$1/env"; mv "$1/fds.tmp" "$1/fds"; echo $$ >"$1/pid"; exec sleep 30`, "sh"
 	_ = cmd.Wait()
 	if err := unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		t.Fatalf("lock after the reaper ended: %v, want it free", err)
+	}
+}
+
+// boxEnv makes TestBoxCommand and TestBoxHelper run as commands.
+const boxEnv = "GRAFT_TEST_BOX"
+
+// boxCPU is the CPU time the helper takes, and boxExit how its command exits.
+const (
+	boxCPU  = time.Second
+	boxExit = 3
+)
+
+// TestBoxCommand is a command for TestReapCountsCPUOfDyingOrphan. It leaves
+// the way a sandbox does: it ends as soon as its helper is done, and the
+// kernel then kills the helper, which leads a session of its own, instead of
+// the command waiting for it.
+func TestBoxCommand(t *testing.T) {
+	if os.Getenv(boxEnv) == "" {
+		t.Skip("a command of TestReapCountsCPUOfDyingOrphan")
+	}
+	// The parent death signal follows the thread.
+	runtime.LockOSThread()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestBoxHelper$")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
+	done, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := done.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(boxExit)
+}
+
+// TestBoxHelper takes boxCPU, tells its command and waits for its end.
+func TestBoxHelper(t *testing.T) {
+	if os.Getenv(boxEnv) == "" {
+		t.Skip("a command of TestBoxCommand")
+	}
+	var used unix.Rusage
+	for time.Duration(used.Utime.Nano()+used.Stime.Nano()) < boxCPU {
+		if err := unix.Getrusage(unix.RUSAGE_SELF, &used); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Memory to give back makes its end take a while, as the files of a
+	// sandbox's /tmp do.
+	held := make([]byte, 128<<20)
+	for i := 0; i < len(held); i += 4096 {
+		held[i] = 1
+	}
+	if _, err := os.Stdout.Write(held[:1]); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Second)
+}
+
+// The CPU of a process killed as the command ended is in the command's usage,
+// though the command did not wait for it: bwrap leaves its pid 1 so.
+func TestReapCountsCPUOfDyingOrphan(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestBoxCommand$")
+	cmd.Env = append(os.Environ(), boxEnv+"=1")
+	cmd.Stderr = os.Stderr
+	Reap(cmd)
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != boxExit {
+		t.Fatalf("want the command's exit %d, got %v", boxExit, err)
+	}
+	if got := cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime(); got < boxCPU*8/10 {
+		t.Fatalf("the usage has %v of CPU, want the %v of the orphan in it", got, boxCPU)
+	}
+}
+
+// A daemon is not taken for a dying process, not even one whose main thread
+// has ended.
+func TestDying(t *testing.T) {
+	t.Setenv(stubbornEnv, filepath.Join(t.TempDir(), "signals"))
+	t.Setenv(headlessEnv, "1")
+	daemon := exec.Command("sleep", "30")
+	headless := exec.Command(os.Args[0], "-test.run=^$")
+	for name, cmd := range map[string]*exec.Cmd{"daemon": daemon, "headless": headless} {
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { killTree(cmd, func(err error) { t.Error(err) }) })
+		if name == "headless" {
+			waitZombie(t, cmd.Process.Pid)
+		}
+		if got, err := dying(cmd.Process.Pid); err != nil || got {
+			t.Errorf("%s: dying = %v, %v, want false", name, got, err)
+		}
+	}
+	// Not waited for yet, the killed process stays in /proc.
+	if err := daemon.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waitZombie(t, daemon.Process.Pid)
+	if got, err := dying(daemon.Process.Pid); err != nil || !got {
+		t.Errorf("killed: dying = %v, %v, want true", got, err)
+	}
+	if err := daemon.Wait(); signalOf(t, err) != syscall.SIGKILL {
+		t.Fatal(err)
+	}
+	if got, err := dying(daemon.Process.Pid); err != nil || got {
+		t.Errorf("gone: dying = %v, %v, want false", got, err)
+	}
+}
+
+// waitZombie waits for the main thread of pid to end.
+func waitZombie(t *testing.T, pid int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if stat, err := ReadProcessStat(pid); err == nil && stat.State == "Z" {
+			return
+		} else if err != nil || time.Now().After(deadline) {
+			t.Fatalf("the main thread of %d runs on: %+v, %v", pid, stat, err)
+		}
+	}
+}
+
+func TestThreadEnds(t *testing.T) {
+	const kill, term = "0000000000000100", "0000000000004000"
+	for name, tc := range map[string]struct {
+		own, shared string
+		flags       uint64
+		want        bool
+	}{
+		"running":                {own: "0", shared: "0", flags: 0x400000},
+		"other signal":           {own: term, shared: term},
+		"SIGKILL to the thread":  {own: kill, shared: "0", want: true},
+		"SIGKILL to the process": {own: "0", shared: kill, want: true},
+		"in its exit":            {own: "0", shared: "0", flags: 0x400004, want: true},
+	} {
+		status := "Name:\tx\nSigPnd:\t" + tc.own + "\nShdPnd:\t" + tc.shared + "\nSigBlk:\t" + kill + "\n"
+		if got := threadEnds([]byte(status), ProcessStat{Flags: tc.flags}); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A child stuck in its exit holds the reaper up for a bounded time, a shorter
+// one under a stop, also one asked for during the wait.
+func TestReapDyingIsBounded(t *testing.T) {
+	wait, stopWait := dyingWait, dyingStopWait
+	if wait > 2*time.Second {
+		t.Errorf("a command waits %v for a stuck child, the README says 2s", wait)
+	}
+	if stopWait+orphanKill >= reaperSettle {
+		t.Errorf("a stopped reaper may take %v for a stuck child and %v for its build directories, its caller kills it after %v", stopWait, orphanKill, reaperSettle)
+	}
+	stuck := exec.Command("sleep", "30")
+	if err := stuck.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		dyingWait, dyingStopWait, isDying = wait, stopWait, dying
+		killTree(stuck, func(err error) { t.Error(err) })
+	})
+	isDying = func(pid int) (bool, error) { return pid == stuck.Process.Pid, nil }
+	const short, long = 100 * time.Millisecond, 4 * time.Second
+	for _, tc := range []struct {
+		name           string
+		wait, stopWait time.Duration
+		stop, signal   bool
+	}{
+		{name: "command ended", wait: short, stopWait: long},
+		{name: "stopped before", wait: long, stopWait: short, stop: true},
+		{name: "stopped meanwhile", wait: long, stopWait: short, signal: true},
+	} {
+		dyingWait, dyingStopWait = tc.wait, tc.stopWait
+		sigs := make(chan os.Signal, 1)
+		if tc.signal {
+			sigs <- unix.SIGTERM
+		}
+		start := time.Now()
+		if err := (&reaper{done: true, stop: tc.stop}).reapDying(sigs); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if took := time.Since(start); took < short || took > long/2 {
+			t.Errorf("%s: waited %v, want %v", tc.name, took, short)
+		}
 	}
 }
