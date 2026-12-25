@@ -104,7 +104,7 @@ const gapReadings = 100
 func (w *runnableWindow) bridge(now bootStamp, counter *cpuCounter, length time.Duration) {
 	gap := now.At - w.Updated
 	step := min(time.Second, length/3)
-	if w.BootID != now.BootID || len(w.Samples) == 0 || gap >= length || step <= 0 || w.Counter == nil || w.Counter.At != w.Updated {
+	if w.BootID != now.BootID || gap >= length || step <= 0 {
 		return
 	}
 	work, ok := counter.since(w.Counter)
@@ -112,7 +112,8 @@ func (w *runnableWindow) bridge(now bootStamp, counter *cpuCounter, length time.
 		return
 	}
 	mean := int(math.Round(work / gap.Seconds() * gapReadings))
-	for at := w.Updated + step; at < now.At; at += step {
+	// The step of now is left to the reading taken now: a mean would dilute it.
+	for at := w.Updated + step; at/step < now.At/step; at += step {
 		w.Samples = append(w.Samples, runnableSample{At: at, Sum: mean, Readings: gapReadings})
 	}
 	w.Updated = now.At

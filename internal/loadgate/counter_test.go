@@ -231,3 +231,40 @@ func TestVolleyWithKernelCounters(t *testing.T) {
 		t.Fatalf("starts %v, want %v", got, want)
 	}
 }
+
+// The seconds the kernel counted do not dilute the reading taken now, and
+// without comparable ones there is nothing to continue.
+func TestBridgeKeepsTheReadingOfNow(t *testing.T) {
+	const length = 10 * time.Second
+	at := func(ms int) bootStamp {
+		return bootStamp{BootID: "synthetic", At: time.Duration(ms) * time.Millisecond}
+	}
+	count := func(ms int, seconds float64) *cpuCounter {
+		return &cpuCounter{At: at(ms).At, CPUs: map[string]uint64{"cpu0": uint64((1000 + seconds) * 1e9)}}
+	}
+	full := func() runnableWindow {
+		var w runnableWindow
+		for ms := 1100; ms <= 11100; ms += 1000 {
+			w.add(at(ms), 0, length)
+		}
+		w.Counter = count(11100, 0)
+		return w
+	}
+	w := full()
+	w.bridge(at(13700), count(13700, 5.2), length)
+	w.add(at(13700), 100, length)
+	last := w.Samples[len(w.Samples)-1]
+	if last.Sum != 100 || last.Readings != 1 || w.remaining(length) != 0 {
+		t.Errorf("the reading of now became %+v of a window with %s to fill, want 100 of a full one", last, w.remaining(length))
+	}
+	if gap := w.Samples[len(w.Samples)-2]; gap.At != at(12100).At || gap.Sum != 2*gap.Readings {
+		t.Errorf("the gap became %+v, want a mean of 2 at 12.1 s", gap)
+	}
+	for name, now := range map[string]bootStamp{"another boot": {BootID: "other", At: at(13700).At}, "a gap of the window": at(21100)} {
+		w := full()
+		w.bridge(now, &cpuCounter{At: now.At, CPUs: count(0, 5).CPUs}, length)
+		if w.Updated != at(11100).At {
+			t.Errorf("%s: the window went on to %s", name, w.Updated)
+		}
+	}
+}
