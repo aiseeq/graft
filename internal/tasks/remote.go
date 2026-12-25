@@ -1191,6 +1191,10 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	words = appendPassedEnv(words, vars, wrapped, r.remoteHeavy.Host, flagged)
 	words = append(words, r.hostTaskEnv(cmd, t, vars, threads)...)
 	controlled := config.CommandNamesControl(command)
+	if controlled {
+		// GO follows the host's READY, so the command starts admitted.
+		words = append(words, AdmittedEnv+"=1")
+	}
 	hostCtx := ctx
 	var control *workerControl
 	if controlled {

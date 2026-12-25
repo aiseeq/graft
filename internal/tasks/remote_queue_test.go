@@ -110,6 +110,49 @@ func queuePayload() []string {
 	return []string{"sh", "-c", `sh count.sh; echo "$GRAFT_THREADS"`}
 }
 
+// A command the host admitted passes that on to a graft it starts; a host that
+// does not say it admits leaves the nested graft to queue there.
+func TestHostCommandCarriesTheAdmissionOfTheHost(t *testing.T) {
+	for name, tc := range map[string]struct {
+		control string
+		want    string
+	}{
+		"admitted": {"--control-fd={control}", "1\n"},
+		"unsaid":   {"", "unset\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			script := filepath.Join(t.TempDir(), "pc")
+			writeTestFile(t, script, `status=$1
+if [ "$2" = "--control-fd=3" ]; then
+  printf 'READY\n' >&3
+  IFS= read -r reply <&3 && [ "$reply" = GO ] || exit 93
+  shift
+fi
+shift 4
+"$@"
+code=$?
+printf '{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":%s}\n' "$code" > "$status"
+exit "$code"
+`)
+			run := []string{"sh", script, "{status}"}
+			if tc.control != "" {
+				run = append(run, tc.control)
+			}
+			setPCFirstRemoteRun(t, append(run, "--tree", "{root}", "--"))
+			t.Setenv(AdmittedEnv, "")
+			var out, log bytes.Buffer
+			r := p.runner(&config.Config{}, &out, &log)
+			if err := r.Exec(t.Context(), p.root, []string{"sh", "-c", `echo "${GRAFT_ADMITTED:-unset}"`}, true, false); err != nil {
+				t.Fatalf("exec: %v\n%s", err, log.String())
+			}
+			if out.String() != tc.want {
+				t.Errorf("GRAFT_ADMITTED on the host = %q, want %q\n%s", out.String(), tc.want, log.String())
+			}
+		})
+	}
+}
+
 func TestRemoteQueueKeepsTicketUntilPCReady(t *testing.T) {
 	p := newPCFirst(t)
 	dir := queueWorker(t, p, "fifo")
