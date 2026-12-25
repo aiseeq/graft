@@ -405,8 +405,11 @@ type frame struct {
 	// forecast is what load.order: cost expected of the task, nil without it.
 	// ownBefore and cpuBefore are what it took before its first admission, such
 	// as the gate an install runs first.
+	// admitted tells that it queued here and got its place, also after the
+	// place is given up: a split gate gives it up before the task ends.
 	argv           []string
 	forecast       *stats.CostForecast
+	admitted       bool
 	ownBefore      time.Duration
 	cpuBefore      time.Duration
 	stepsHost      string
@@ -6341,7 +6344,7 @@ func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax string) (leave 
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, adm.Waits.Total().Seconds())
 		if f != nil {
 			r.markLocalWinner(f)
-			if f.releaseAdmission == nil {
+			if !f.admitted {
 				f.ownBefore, f.cpuBefore = f.spent()
 			}
 			f.releaseAdmission = release
@@ -6360,6 +6363,9 @@ func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax string) (leave 
 		log.hold()
 	}
 	placed = true
+	if admittedNow && f != nil {
+		f.admitted = true
+	}
 	r.heavy++
 	return sync.OnceValue(func() error {
 		err := release()

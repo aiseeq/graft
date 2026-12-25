@@ -76,7 +76,7 @@ func TestRecordCost(t *testing.T) {
 	use := stats.Usage{Wall: 3 * time.Minute, Wait: 2 * time.Minute, User: 90 * time.Second, Sys: 10 * time.Second}
 	run := func(rec stats.Record) stats.Record {
 		t.Helper()
-		f := &frame{task: "test", releaseAdmission: func() error { return nil }}
+		f := &frame{task: "test", admitted: true}
 		r.forecastCost(f)
 		if err := r.recordCost(f, &rec, use); err != nil {
 			t.Fatal(err)
@@ -166,6 +166,38 @@ func TestRecordCostStartsAtTheFirstAdmission(t *testing.T) {
 	}
 }
 
+// TestSplitGateKeepsTheCostOfItsTasks: a split gate gives the admission of a
+// task up at its next host step, not at the end of the task; the task keeps its
+// cost all the same.
+func TestSplitGateKeepsTheCostOfItsTasks(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	r := newPCFirst(t).runner(&config.Config{}, io.Discard, io.Discard)
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		r.forecastCost(r.frames[0])
+		return loadgate.Admission{}, func() error { return nil }, nil
+	}
+	r.gateSplit = true
+	f := r.begin(t.Context(), "smoke")
+	for range 2 {
+		if err := r.enterSplit(t.Context(), "smoke", "", false); err != nil {
+			t.Fatal(err)
+		}
+		f.use.User += 100 * time.Second
+		leave := r.splitLeave
+		r.splitLeave = nil
+		if err := leave(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.end(f, nil)
+	if rec, ok := r.Stats.LastTask("smoke"); !ok || rec.CoreS != 200 || rec.ForecastBy != "none" {
+		t.Errorf("cost %g core seconds, forecast by %q; want 200 of both its admissions, by none", rec.CoreS, rec.ForecastBy)
+	}
+	if next := r.forecastCost(&frame{task: "smoke"}); next.By != "profile" {
+		t.Errorf("the next run is forecast by %q; want its profile", next.By)
+	}
+}
+
 // TestExecCostGoesByItsKinds: a graft exec no run of which is known is expected
 // to cost what its form does, here and on the host its command is sent to; the
 // step of a task goes by its profile.
@@ -178,7 +210,7 @@ func TestExecCostGoesByItsKinds(t *testing.T) {
 	r.ExecClass, r.ExecForm = "go test", "go test -run ./a"
 	run := func(coreS time.Duration, argv ...string) {
 		t.Helper()
-		f := &frame{task: ExecTask, program: "go", argv: argv, releaseAdmission: func() error { return nil }}
+		f := &frame{task: ExecTask, program: "go", argv: argv, admitted: true}
 		r.forecastCost(f)
 		if err := r.recordCost(f, &stats.Record{}, stats.Usage{Wall: coreS, User: coreS}); err != nil {
 			t.Fatal(err)
@@ -242,7 +274,7 @@ func TestStepsOnHostAreNotOwnTime(t *testing.T) {
 		t.Errorf("a step here: own time %v; want the whole minute", use.Own())
 	}
 	r := p.runner(&config.Config{}, io.Discard, io.Discard)
-	f := &frame{task: "test", releaseAdmission: func() error { return nil }}
+	f := &frame{task: "test", admitted: true}
 	r.forecastCost(f)
 	start := time.Now()
 	use := stats.Usage{Wall: time.Hour, User: time.Second, HostSpans: []stats.WaitSpan{stats.NewWaitSpan(start, start.Add(time.Hour-10*time.Second), WhyHost)}}
