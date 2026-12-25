@@ -104,7 +104,7 @@ func (c *checkRun) recoverCached(history []taskcache.Entry) {
 	}
 }
 
-func (r *Runner) startCheck(ctx context.Context, name string, args []string, prior string) *checkRun {
+func (r *Runner) startCheck(ctx context.Context, name string, args []string, prior taskKey) *checkRun {
 	stack, err := r.stackID(ctx, name)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v. Running for debugging, this run will not count. %s\n", name, err, r.rebuildHint(ctx))
@@ -115,8 +115,8 @@ func (r *Runner) startCheck(ctx context.Context, name string, args []string, pri
 		fmt.Fprintf(r.Stderr, "graft: %s: cannot record this run: %v\n", name, err)
 		return nil
 	}
-	if stack == "" && prior != "" && prior != check.Key {
-		fmt.Fprintf(r.Stderr, "graft: %s: inputs changed during dependencies, not recorded\n", name)
+	if stack == "" && prior.id != "" && prior.id != check.Key {
+		fmt.Fprintf(r.Stderr, "graft: %s: %s changed before its steps began, not recorded\n", name, r.changedInputs(name, prior, check.start))
 		return nil
 	}
 	return check
@@ -127,7 +127,7 @@ func (r *Runner) checkInputs(ctx context.Context, name string, args []string, st
 	if err != nil {
 		return nil, err
 	}
-	key, parts, err := r.cacheKeyOn(ctx, name, args, tree, stack)
+	key, err := r.cacheKeyOn(ctx, name, args, tree, stack)
 	if err != nil {
 		return nil, err
 	}
@@ -136,13 +136,13 @@ func (r *Runner) checkInputs(ctx context.Context, name string, args []string, st
 		return nil, err
 	}
 	rec := taskcache.Record{
-		Key: key, Content: whole, Stack: stack, Head: tree.Head, Dirty: tree.Dirty,
+		Key: key.id, Content: whole, Stack: stack, Head: tree.Head, Dirty: tree.Dirty,
 		Args: slices.Clone(args), Run: os.Getenv(stats.EnvRun), Repo: r.recordRepo(), Result: stats.ResultPass,
 	}
 	if err := r.noteIgnoredSource(&rec, name); err != nil {
 		return nil, err
 	}
-	return &checkRun{Record: rec, start: taskKey{key, parts, tree}, packages: map[[2]string]bool{}}, nil
+	return &checkRun{Record: rec, start: key, packages: map[[2]string]bool{}}, nil
 }
 
 // noteIgnoredSource marks a run while the tree has a source git ignores.
@@ -231,7 +231,7 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 	if err != nil {
 		return err
 	}
-	key, parts, err := r.cacheKeyOn(ctx, name, args, tree, stack)
+	key, err := r.cacheKeyOn(ctx, name, args, tree, stack)
 	if err != nil {
 		return err
 	}
@@ -239,8 +239,8 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 	if err != nil {
 		return err
 	}
-	if c.Key != key || c.Content != whole {
-		return fmt.Errorf("%s changed while it ran; not recorded", r.changedInputs(name, c.start, taskKey{key, parts, tree}))
+	if c.Key != key.id || c.Content != whole {
+		return fmt.Errorf("%s changed while it ran; not recorded", r.changedInputs(name, c.start, key))
 	}
 	if err := r.noteIgnoredSource(&c.Record, name); err != nil {
 		return err
@@ -257,9 +257,9 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 			return err
 		}
 	}
-	e := taskcache.Entry{Record: &c.Record, Task: name, Project: r.project(), Time: time.Now(), Parts: parts,
+	e := taskcache.Entry{Record: &c.Record, Task: name, Project: r.project(), Time: time.Now(), Parts: key.parts,
 		WallS: use.Wall.Seconds(), UserS: use.User.Seconds(), SysS: use.Sys.Seconds()}
-	return taskcache.Store(dir, key, e)
+	return taskcache.Store(dir, key.id, e)
 }
 
 // judgeFull tells by the full passes of task name in dir whether the check c

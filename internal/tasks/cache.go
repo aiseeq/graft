@@ -184,11 +184,15 @@ type taskKey struct {
 	id    string
 	parts map[string]string
 	tree  *gitx.Content
+	// inputs are hashes of what the config names in cache.env, cache.files and
+	// cache.commands, by what a message calls each.
+	inputs map[string]string
 }
 
 // changedInputs names what differs between two keys of a task: the files of
 // the tree its key covers or, without them, those its cache paths leave out,
-// and the kinds of its other inputs.
+// and its other inputs, those of cache.env, cache.files and cache.commands by
+// name.
 func (r *Runner) changedInputs(name string, before, after taskKey) string {
 	covers := r.Config.CacheIncludes(name)
 	var files, others, named []string
@@ -200,9 +204,22 @@ func (r *Runner) changedInputs(name string, before, after taskKey) string {
 		}
 	}
 	for _, part := range taskcache.ChangedParts(before.parts, after.parts) {
-		if part != "tree" {
-			named = append(named, "its "+part)
+		if part == "tree" {
+			continue
 		}
+		var inputs []string
+		if part == "inputs" {
+			for _, input := range slices.Sorted(maps.Keys(after.inputs)) {
+				// One that was not there is new to the key.
+				if sum, was := before.inputs[input]; !was || sum != after.inputs[input] {
+					inputs = append(inputs, input)
+				}
+			}
+		}
+		if len(inputs) == 0 {
+			inputs = []string{"its " + part}
+		}
+		named = append(named, inputs...)
 	}
 	if len(files) == 0 {
 		files = others
@@ -229,8 +246,7 @@ func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (task
 			return taskKey{}, err
 		}
 	}
-	id, parts, err := r.cacheKeyOn(ctx, name, args, tree, stack)
-	return taskKey{id, parts, tree}, err
+	return r.cacheKeyOn(ctx, name, args, tree, stack)
 }
 
 func (r *Runner) content() (*gitx.Content, error) {
@@ -264,16 +280,24 @@ const checkCacheFormat = "graft check cache 1"
 
 // cacheKeyOn hashes the selected tree, task graph and declared inputs.
 // The gate's base and message belong to the gate, outside a check's key.
-func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tree *gitx.Content, stack string) (string, map[string]string, error) {
+func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tree *gitx.Content, stack string) (taskKey, error) {
 	hashes := map[string]hash.Hash{"tree": sha256.New(), "definition": sha256.New(), "inputs": sha256.New(), "graft": sha256.New()}
 	addDefinition := func(p ...string) { addTo(hashes["definition"], p...) }
 	addInputs := func(p ...string) { addTo(hashes["inputs"], p...) }
+	inputs := map[string]string{}
+	addNamed := func(p ...string) {
+		addInputs(p...)
+		// Two of the inner tasks may name one input.
+		label, sum := inputLabel(p[0], p[1]), sha256.New()
+		addTo(sum, append(p, inputs[label])...)
+		inputs[label] = hex.EncodeToString(sum.Sum(nil))
+	}
 	checking := r.Config.CheckingTask(name)
 	if checking {
 		addTo(hashes["graft"], checkCacheFormat, runtime.GOOS, runtime.GOARCH, name)
 		v, err := json.Marshal(r.Config.Verify)
 		if err != nil {
-			return "", nil, fmt.Errorf("encoding verify configuration: %w", err)
+			return taskKey{}, fmt.Errorf("encoding verify configuration: %w", err)
 		}
 		addDefinition("verify", string(v))
 	} else {
@@ -290,12 +314,12 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	addTo(hashes["inputs"], "args", fmt.Sprint(len(args)))
 	addInputs(args...)
 	if err := r.treeKey(tree, name, func(p ...string) { addTo(hashes["tree"], p...) }); err != nil {
-		return "", nil, err
+		return taskKey{}, err
 	}
 	var reads gateReads
 	seen := map[string]bool{}
 	if err := r.keyDefinitions(addDefinition, addInputs, name, seen, &reads); err != nil {
-		return "", nil, err
+		return taskKey{}, err
 	}
 	if base := cmp.Or(r.GateBase, os.Getenv(GateBaseEnv)); reads.base && base != "" && !checking {
 		addInputs("gate base", base) // a graft a gate's step started has it in its environment
@@ -303,12 +327,12 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	if path, ok := r.Extra[MessageFileEnv]; ok && reads.message && !checking {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", nil, fmt.Errorf("the commit message for the cache key: %w", err)
+			return taskKey{}, fmt.Errorf("the commit message for the cache key: %w", err)
 		}
 		addInputs("message", string(data))
 	}
-	if err := r.keyInputs(ctx, addInputs, r.Config.Tasks[name].Cache); err != nil {
-		return "", nil, err
+	if err := r.keyInputs(ctx, addNamed, r.Config.Tasks[name].Cache); err != nil {
+		return taskKey{}, err
 	}
 	if checking {
 		for _, ref := range slices.Sorted(maps.Keys(seen)) {
@@ -316,8 +340,8 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 				continue
 			}
 			addInputs("task inputs", ref)
-			if err := r.keyInputs(ctx, addInputs, r.Config.Tasks[ref].Cache); err != nil {
-				return "", nil, err
+			if err := r.keyInputs(ctx, addNamed, r.Config.Tasks[ref].Cache); err != nil {
+				return taskKey{}, err
 			}
 		}
 	}
@@ -329,7 +353,24 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 		parts[part] = hex.EncodeToString(buf)
 		addTo(h, part, parts[part])
 	}
-	return hex.EncodeToString(h.Sum(nil)), parts, nil
+	return taskKey{hex.EncodeToString(h.Sum(nil)), parts, tree, inputs}, nil
+}
+
+// inputLabel is what a message calls an input of kind, one of those keyInputs
+// adds: never its value, which may be a secret.
+func inputLabel(kind, name string) string {
+	const most = 60
+	name = strings.Join(strings.Fields(name), " ")
+	if text := []rune(name); len(text) > most {
+		name = string(text[:most]) + "…"
+	}
+	switch kind {
+	case "env":
+		return "$" + name
+	case "command":
+		return "the output of `" + name + "`"
+	}
+	return name
 }
 
 // GateInputs adds the declared inputs of tasks reached from configured gate

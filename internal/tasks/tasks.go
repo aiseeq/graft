@@ -2885,12 +2885,12 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		return err
 	}
 	f.rerun = rerun
-	return r.runPrepared(ctx, f, t, args, key.id, request)
+	return r.runPrepared(ctx, f, t, args, key, request)
 }
 
 // runPrepared places the task of f and runs it with its dependencies. prior is
 // its cache key from before the run, request the stack lock it needs.
-func (r *Runner) runPrepared(ctx context.Context, f *frame, t *config.Task, args []string, prior string, request *stackHold) (err error) {
+func (r *Runner) runPrepared(ctx context.Context, f *frame, t *config.Task, args []string, prior taskKey, request *stackHold) (err error) {
 	// A rerun admission is for the selected task alone. Finish dependencies
 	// with normal cache and placement rules before asking for the ticket.
 	if f.rerun != nil {

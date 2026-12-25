@@ -96,7 +96,7 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 			}
 			id = stack
 		}
-		key, _, err := r.cacheKeyOn(ctx, name, nil, tree, id)
+		key, err := r.cacheKeyOn(ctx, name, nil, tree, id)
 		if err != nil {
 			if !required {
 				continue
@@ -105,7 +105,7 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 			noPass(name, fmt.Sprintf("no pass (%v); fix that first, or a run is not recorded", err))
 			continue
 		}
-		runs, why, err := r.verifiedRuns(dir, name, key, full, install)
+		runs, why, err := r.verifiedRuns(dir, name, key.id, full, install)
 		if err != nil {
 			return nil, err
 		}
