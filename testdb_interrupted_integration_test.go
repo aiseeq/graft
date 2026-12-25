@@ -134,7 +134,6 @@ func (d *interruptedDB) letGo() {
 // migration leaves nothing the next one stumbles over, for the source of a
 // migration set, a configured one and one of a plain name alike.
 func TestTestDBInterruptedMigration(t *testing.T) {
-	t.Parallel()
 	d := newInterruptedDB(t)
 	for _, tc := range []struct{ name, database, more string }{
 		// The first: the image creates this database, not graft.
@@ -171,7 +170,6 @@ func TestTestDBInterruptedMigration(t *testing.T) {
 // every run until the file is fixed: on a new source, and in a file that a
 // migrated set gets.
 func TestTestDBBrokenMigration(t *testing.T) {
-	t.Parallel()
 	d := newInterruptedDB(t)
 	broken := func(d *interruptedDB, file string) {
 		d.t.Helper()
@@ -210,7 +208,6 @@ func TestTestDBBrokenMigration(t *testing.T) {
 // TestTestDBKilledDuringMigration: the migration of a graft killed outright
 // goes on; the next run waits for its end and then migrates.
 func TestTestDBKilledDuringMigration(t *testing.T) {
-	t.Parallel()
 	d := newInterruptedDB(t)
 	d.use("sets_test_source", "  migrations: migrations\n")
 	g := d.heldUp()
@@ -239,7 +236,6 @@ func TestTestDBKilledDuringMigration(t *testing.T) {
 // TestTestDBReadySourceStays: a run on a migrated source migrates it again
 // and keeps it with its data.
 func TestTestDBReadySourceStays(t *testing.T) {
-	t.Parallel()
 	d := newInterruptedDB(t)
 	for i, tc := range []struct{ name, database, more string }{
 		{"plain", "plain_test", ""},
@@ -266,7 +262,6 @@ func TestTestDBReadySourceStays(t *testing.T) {
 // TestTestDBMoreStepsThanConnections: steps on a host, which share no file
 // lock, all finish on a server with fewer connections than there are steps.
 func TestTestDBMoreStepsThanConnections(t *testing.T) {
-	t.Parallel()
 	d := newInterruptedDB(t)
 	d.use("sets_test_source", "  migrations: migrations\n  settings: [fsync=off, max_connections=8]\n")
 	d.mustGraft("testdb", "up")
@@ -293,7 +288,6 @@ func TestTestDBMoreStepsThanConnections(t *testing.T) {
 // TestTestDBMissingProgram: a migrate that cannot start, for want of its
 // program or of a variable, does not touch the database however often it runs.
 func TestTestDBMissingProgram(t *testing.T) {
-	t.Parallel()
 	d := newInterruptedDB(t)
 	d.use("conf_test_source", "")
 	d.mustGraft("testdb", "up")

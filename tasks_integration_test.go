@@ -824,7 +824,6 @@ func TestDeadTestDBContainers(t *testing.T) {
 
 // A container of a dead run goes, one of a live run stays.
 func TestTestDBContainerSweep(t *testing.T) {
-	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -853,7 +852,6 @@ func TestTestDBContainerSweep(t *testing.T) {
 
 // TestTestDB needs docker and the postgres image; graft test enables it.
 func TestTestDB(t *testing.T) {
-	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -919,7 +917,6 @@ tasks:
 // share the container never see each other's migrations; a source unused for
 // a week is dropped with the databases made from it.
 func TestTestDBPerMigrationSet(t *testing.T) {
-	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -987,7 +984,6 @@ func TestTestDBPerMigrationSet(t *testing.T) {
 // TestTestDBMigrateOnFreshClone: without a .env file, ${dsn_var} in migrate
 // still resolves to the DSN of the database just brought up.
 func TestTestDBMigrateOnFreshClone(t *testing.T) {
-	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -1018,7 +1014,6 @@ func TestTestDBMigrateOnFreshClone(t *testing.T) {
 // TestTestDBTmpfs: with tmpfs the data lives in RAM only, and a restarted
 // container (an empty cluster again) is migrated by the next testdb up.
 func TestTestDBTmpfs(t *testing.T) {
-	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}

@@ -234,7 +234,6 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 // creates the container on a port docker picks, which the server answers
 // on, and the next run prints the same port without a warning.
 func TestTestDBServerOnAFreePort(t *testing.T) {
-	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
@@ -268,7 +267,6 @@ func TestTestDBServerOnAFreePort(t *testing.T) {
 // exec --test-db brings the container up as a test_db task does and hands
 // the command its DSN, the command's stdout left as it is.
 func TestExecTestDBBringsUpTheDatabase(t *testing.T) {
-	t.Parallel()
 	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
 		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
 	}
