@@ -120,11 +120,11 @@ func stdoutOfSSH() (bool, error) {
 	if own.Dev != its.Dev || own.Ino != its.Ino {
 		return false, nil
 	}
-	stat, err := akitproc.ReadStat("/proc", leader)
+	stat, err := ReadProcessStat(leader)
 	if err != nil {
 		return false, fmt.Errorf("the session's leader: %w", err)
 	}
-	parent, err := akitproc.ReadStat("/proc", stat.Ppid)
+	parent, err := akitproc.ReadStat("/proc", stat.Parent)
 	if err != nil {
 		return false, fmt.Errorf("the parent of the session's leader: %w", err)
 	}
@@ -139,27 +139,35 @@ func stdoutOfSSH() (bool, error) {
 	if !strings.HasPrefix(pipe, "pipe:[") { // a named one
 		return false, nil
 	}
-	read, err := hasReader(leader, pipe)
+	read, err := hasReader(leader, stat, pipe)
 	return err == nil && !read, err
 }
 
 // hasReader reports whether a process younger than the session's leader reads
-// the pipe; sshd is older. The fds of a process of the session may be closed
-// to us, as in >(sudo tee log): then it counts as a reader.
-func hasReader(leader int, pipe string) (bool, error) {
+// the pipe; sshd is older. The time of the start tells the age: pids begin anew
+// when they run out. The fds of a process of the session may be closed to us,
+// as in >(sudo tee log): then it counts as a reader.
+func hasReader(leader int, its ProcessStat, pipe string) (bool, error) {
 	procs, err := os.ReadDir("/proc")
 	if err != nil {
 		return false, fmt.Errorf("listing processes: %w", err)
 	}
 	for _, p := range procs {
 		pid, err := strconv.Atoi(p.Name())
-		if err != nil || pid <= leader { // or not a process: /proc/meminfo and the like
+		if err != nil || pid == leader || pid == its.Parent { // or not a process: /proc/meminfo and the like
 			continue
+		}
+		stat, err := ReadProcessStat(pid)
+		if Gone(err) || err == nil && stat.StartTime < its.StartTime {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("a process: %w", err)
 		}
 		reads, err := readsPipe(pid, pipe)
 		if errors.Is(err, os.ErrPermission) {
-			stat, statErr := akitproc.ReadStat("/proc", pid)
-			reads, err = statErr == nil && stat.Sid == leader, nil
+			sid, sidErr := unix.Getsid(pid)
+			reads, err = sidErr == nil && sid == leader, nil
 		}
 		if err != nil || reads {
 			return reads, err

@@ -6373,19 +6373,26 @@ func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax string) (leave 
 		err = errors.Join(err, log.flush())
 		if r.heavy == 0 {
 			procRoot := os.Getenv(loadgate.ProcEnv)
-			if len(r.frames) > 0 && r.heavyScopeOwned {
-				f := r.frames[len(r.frames)-1]
-				if mb, err := iosched.MemoryPeakMB(procRoot); err == nil {
-					f.cgroupPeakMB = &mb
-				}
-				if peak, err := iosched.PIDsPeak(procRoot); err == nil {
-					f.pidsPeak = &peak
-				}
-			}
+			r.keepScopePeaks(procRoot)
 			r.reportPIDsLimit(name, procRoot, pidsBefore)
 		}
 		return err
 	}), nil
+}
+
+// keepScopePeaks keeps what the heavy scope of this graft peaked at for the
+// record of the innermost task.
+func (r *Runner) keepScopePeaks(procRoot string) {
+	if len(r.frames) == 0 || !r.heavyScopeOwned {
+		return
+	}
+	f := r.frames[len(r.frames)-1]
+	if mb, err := iosched.MemoryPeakMB(procRoot); err == nil {
+		f.cgroupPeakMB = &mb
+	}
+	if peak, err := iosched.PIDsPeak(procRoot); err == nil {
+		f.pidsPeak = &peak
+	}
 }
 
 // stepLog serializes diagnostics with writes to the same destination.

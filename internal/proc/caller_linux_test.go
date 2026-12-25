@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -132,5 +133,38 @@ func TestCallerWatcherSurvivesAnInterruptedPoll(t *testing.T) {
 	}
 	if cause := context.Cause(ctx); !errors.Is(cause, errorsCallerGone) {
 		t.Fatalf("cause = %v, want %v", cause, errorsCallerGone)
+	}
+}
+
+// TestReaderOfAnOlderPID: pids begin anew when they run out, so a process older
+// than the leader, sshd as a rule, may have the greater pid.
+func TestReaderOfAnOlderPID(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = r.Close(), w.Close() }()
+	pipe, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", r.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := ReadProcessStat(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leader = 1 // less than the pid of this process, which reads the pipe
+	for _, tc := range []struct {
+		name string
+		its  ProcessStat
+		want bool
+	}{
+		{"an older process", ProcessStat{StartTime: own.StartTime + 1}, false},
+		{"a younger one", ProcessStat{StartTime: own.StartTime - 1}, true},
+		{"one of the same tick", ProcessStat{StartTime: own.StartTime}, true},
+		{"sshd of the same tick", ProcessStat{StartTime: own.StartTime, Parent: os.Getpid()}, false},
+	} {
+		if got, err := hasReader(leader, tc.its, pipe); err != nil || got != tc.want {
+			t.Errorf("%s: reader %t, %v; want %t", tc.name, got, err, tc.want)
+		}
 	}
 }
