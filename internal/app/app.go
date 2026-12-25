@@ -429,6 +429,8 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 		})
 	} else if a.runCommitGate != nil {
 		gateErr = a.runCommitGate(ctx, repo, cfg, branch, message)
+	} else if newTree {
+		gateErr = a.recordCommitGate(ctx, repo, cfg, r, func() error { return r.Gate(ctx) })
 	} else {
 		gateErr = r.Gate(ctx)
 	}

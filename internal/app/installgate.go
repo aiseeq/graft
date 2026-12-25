@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -32,7 +30,7 @@ func (a *App) installGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner,
 			a.writeRaiseGateHit(main, raised)
 			return nil
 		}
-		return a.gate(ctx, true)
+		return a.gate(ctx, gateOfInstall)
 	}
 	return a.cloneGate(ctx, main, r, raised)
 }
@@ -40,11 +38,12 @@ func (a *App) installGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner,
 // cloneGate gates the clean clone r stands in with the base the main tree's
 // gate would take: a detached clone knows no branch point of its own.
 //
-// Three passes stand in for the gate. Of the main tree, while it is still at
-// this commit (mainGateHead): the raise gate of this run and the pass of graft gate
-// and graft release (keys name the main tree's root for that). Of an earlier
-// clone of this commit: its own pass, kept apart from the main tree's, since
-// the clone has none of the files git ignores.
+// Four passes stand in for the gate. Of the main tree, while it is still at
+// this commit: the raise gate of this run and the pass of graft gate and graft
+// release (keys name the main tree's root for that). Of an earlier clone of this
+// commit: its own pass, kept apart from the main tree's, since the clone has
+// none of the files git ignores. Of the commit in any other checkout, such as
+// the tree of graft merge: see lookupCommitPass.
 func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, raised installRaiseGate) error {
 	out, err := r.Repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
@@ -73,7 +72,8 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 	}
 	mainDir := state.dir
 	state.dir = filepath.Join(mainDir, "install")
-	mainHead, err := mainGateHead(main)
+	state.install, state.ofCommit = true, true
+	mainHead, err := headCommit(main)
 	if err != nil {
 		a.passNotUsed(err)
 	}
@@ -115,22 +115,6 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 		}
 		return err
 	})
-}
-
-// mainGateHead is the commit of the main tree when a gate that tree passed may
-// stand for a clone of the commit, "" under a config that is not the commit's.
-// Another edit is a later one: a pass is kept only of a clean tree and says
-// whether it had sources git ignores, and the raise is gated in a tree of its
-// own.
-func mainGateHead(main *gitx.Repo) (string, error) {
-	edited, err := main.ChangedFilesIncludingSubmodules()
-	if err != nil {
-		return "", fmt.Errorf("listing changed files: %w", err)
-	}
-	if slices.Contains(edited, config.FileName) {
-		return "", nil
-	}
-	return headCommit(main)
 }
 
 // raiseGateCovers reports whether the module raise of this run gated the

@@ -135,7 +135,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 			}
 		}
 	}
-	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r, install); err != nil {
+	if err := a.gateRaisedModules(ctx, w, wtPath, r, install); err != nil {
 		return "", "", err
 	}
 	var advancedRevision, advancedBranch string
@@ -233,7 +233,13 @@ func commitRaisedModules(w *gitx.Repo, files []string) (string, error) {
 	return strings.TrimSpace(r), nil
 }
 
-func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string, cfg *config.Config, revision string, install *installRaiseGate) error {
+// gateRaisedModules gates the raise in its work tree by the config of the raise:
+// the checkout may have an edited one.
+func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath, revision string, install *installRaiseGate) error {
+	cfg, err := config.Load(wtPath)
+	if err != nil {
+		return fmt.Errorf("build(deps) %s: %w", revision, err)
+	}
 	internal := a.runner(w, cfg)
 	defer func() { _ = internal.Close() }()
 	waited, err := internal.WaitGateRush(ctx)
@@ -248,8 +254,8 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 		}
 		internal = a.runner(w, cfg)
 	}
+	internal.GateBase, _ = gateBase(w, cfg, "")
 	if install != nil {
-		internal.GateBase, _ = gateBase(w, cfg, "")
 		internal.NoCache = true
 		key, err := installGateKey(ctx, internal, internal.GateBase)
 		if err != nil {
@@ -257,7 +263,7 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 		}
 		*install = key
 	}
-	if err := internal.Gate(ctx); err != nil {
+	if err := a.recordCommitGate(ctx, w, cfg, internal, func() error { return internal.Gate(ctx) }); err != nil {
 		return fmt.Errorf("build(deps) %s fails the gate: %w", revision, err)
 	}
 	if install != nil {

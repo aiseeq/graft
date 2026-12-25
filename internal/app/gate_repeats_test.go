@@ -157,10 +157,10 @@ func TestInstallRaisedGateContent(t *testing.T) {
 }
 
 // A file edited in the main tree while the raise waits and is gated is not in
-// the raised commit: its gate still stands for the install. An edited config
-// may be the one the raise was gated by.
+// the raised commit: its gate still stands for the install. So does an edited
+// config: the raise is gated by its own.
 func TestInstallRaisedGateStandsOverLaterEdits(t *testing.T) {
-	for name, runs := range map[string]int{"note.md": 1, ".graft.yaml": 2} {
+	for _, name := range []string{"note.md", ".graft.yaml"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			count := filepath.Join(t.TempDir(), "runs")
@@ -170,8 +170,8 @@ func TestInstallRaisedGateStandsOverLaterEdits(t *testing.T) {
 			if err := a.Run(t.Context(), nil, "install", nil); err != nil {
 				t.Fatalf("install: %v\n%s", err, a.stderr.String())
 			}
-			if got := countGatePassRuns(t, count); got != runs {
-				t.Errorf("the gate ran %d times, want %d\n%s", got, runs, a.stderr.String())
+			if got := countGatePassRuns(t, count); got != 1 {
+				t.Errorf("the gate ran %d times, want once\n%s", got, a.stderr.String())
 			}
 		})
 	}

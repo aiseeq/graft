@@ -403,7 +403,7 @@ func (a *App) releaseGatedHead(ctx context.Context, repo *gitx.Repo, cfg *config
 			}); err != nil {
 				return err
 			}
-			if err := a.Gate(ctx); err != nil {
+			if err := a.gate(ctx, gateOfRelease); err != nil {
 				return err
 			}
 			matched := false
@@ -1524,10 +1524,10 @@ func (a *App) CheckIgnoredSources() error {
 }
 
 // Gate runs the gate on demand.
-func (a *App) Gate(ctx context.Context) error { return a.gate(ctx, false) }
+func (a *App) Gate(ctx context.Context) error { return a.gate(ctx, gateOnDemand) }
 
-// gate is Gate; install says that the tree is installed from after it.
-func (a *App) gate(ctx context.Context, install bool) error {
+// gate is Gate before what use says.
+func (a *App) gate(ctx context.Context, use gateUse) error {
 	for attempt := range 3 {
 		repo, cfg, err := a.open()
 		if err != nil {
@@ -1567,7 +1567,7 @@ func (a *App) gate(ctx context.Context, install bool) error {
 		if attempt == 2 {
 			err = run()
 		} else {
-			err = a.cachedGate(ctx, repo, cfg, runner, base, install, run)
+			err = a.cachedGate(ctx, repo, cfg, runner, base, use, run)
 		}
 		_ = runner.Close()
 		if errors.Is(err, errGatePassRestart) {

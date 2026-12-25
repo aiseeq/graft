@@ -324,12 +324,10 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	if base := cmp.Or(r.GateBase, os.Getenv(GateBaseEnv)); reads.base && base != "" && !checking {
 		addInputs("gate base", base) // a graft a gate's step started has it in its environment
 	}
-	if path, ok := r.Extra[MessageFileEnv]; ok && reads.message && !checking {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return taskKey{}, fmt.Errorf("the commit message for the cache key: %w", err)
+	if !checking {
+		if err := r.keyMessage(reads, func(message string) { addInputs("message", message) }); err != nil {
+			return taskKey{}, err
 		}
-		addInputs("message", string(data))
 	}
 	if err := r.keyInputs(ctx, addNamed, r.Config.Tasks[name].Cache); err != nil {
 		return taskKey{}, err
@@ -377,9 +375,14 @@ func inputLabel(kind, name string) string {
 // steps, including their dependencies and nested tasks.
 func (r *Runner) GateInputs(ctx context.Context, add func(...string)) error {
 	seen := map[string]bool{}
+	var reads gateReads
 	for _, step := range r.Config.Gate {
+		def, err := json.Marshal(step)
+		if err != nil {
+			return fmt.Errorf("a gate step for the cache key: %w", err)
+		}
+		reads.note(def)
 		for _, name := range r.stepTasks(step) {
-			var reads gateReads
 			if err := r.keyDefinitions(func(parts ...string) {
 				add(append([]string{"definition"}, parts...)...)
 			}, add, name, seen, &reads); err != nil {
@@ -393,7 +396,7 @@ func (r *Runner) GateInputs(ctx context.Context, add func(...string)) error {
 			return err
 		}
 	}
-	return nil
+	return r.keyMessage(reads, func(message string) { add("message", message) })
 }
 
 // keyDefinitions adds the task, its deps and inner tasks. Definitions and
@@ -534,6 +537,20 @@ type gateReads struct{ message, base bool }
 func (g *gateReads) note(def []byte) {
 	g.message = g.message || namesMessage(def)
 	g.base = g.base || strings.Contains(string(def), GateBaseEnv)
+}
+
+// keyMessage adds the commit message of this run where a step may read it.
+func (r *Runner) keyMessage(reads gateReads, add func(string)) error {
+	path, ok := r.Extra[MessageFileEnv]
+	if !ok || !reads.message {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("the commit message for the cache key: %w", err)
+	}
+	add(string(data))
+	return nil
 }
 
 // namesMessage says whether a task's JSON definition names the commit

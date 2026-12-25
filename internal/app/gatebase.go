@@ -149,7 +149,7 @@ func fullGatePasses() (passes map[string][]gatePassEntry, unread []string, err e
 		}
 		p, ok := decodeGatePass(data)
 		switch {
-		case ok && p.Schema == 1 && p.Kind == "full-gate":
+		case ok && p.isFullGate():
 			passes[p.Head] = append(passes[p.Head], p)
 		case !ok && !ofAnotherSchema(data):
 			unread = append(unread, file+" is not used: it is broken")

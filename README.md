@@ -1297,6 +1297,15 @@ run the gate. It is off with an active `go.work`, a local `replace` or a
 symlink that leads outside, and `GOFLAGS` with an overlay or a modfile. What
 `gofmt` and `go fix` found is printed again.
 
+`graft release` and an install from a clean clone ask about the commit, not about
+the checkout. They take its pass from any checkout: the gate of `graft merge`, of
+the module raise or of another worktree. Its base may be a later one when gates
+within the last 30 days saw all that changed before it, back to the base asked
+for, as when every commit since the version tag came by `graft merge`. The gate
+runs when that tree had an ignored source, when a step names
+`GRAFT_COMMIT_MESSAGE_FILE`, and for an install also when the other gate left
+ignored files that were not there before.
+
 The pass does not see the project version (`GRAFT_VERSION`), tags and other
 refs, ignored files, undeclared `.env` keys, the network and other tools. So a
 check of the tag or the version belongs in a release or install task, not in the

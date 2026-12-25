@@ -256,8 +256,8 @@ func TestInstallRedCloneGateDropsTheMainTreesPass(t *testing.T) {
 	}
 }
 
-// graft release gates the commit it tags; the install after it does not gate
-// it again.
+// The module raise gates the commit it makes; the release that tags it and the
+// install after it do not gate it again.
 func TestInstallCloneGateTakesTheReleasesPass(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "runs")
 	root, _, dest := installRaiseProject(t, "git-tag", fmt.Sprintf("[{sh: %q}]", `printf 'run\n' >> '`+counter+`'`))
@@ -265,15 +265,14 @@ func TestInstallCloneGateTakesTheReleasesPass(t *testing.T) {
 	if err := a.Release(t.Context(), ReleaseOptions{}); err != nil {
 		t.Fatalf("release: %v\n%s", err, a.stderr.String())
 	}
-	released := countGatePassRuns(t, counter)
-	if released != 2 {
-		t.Fatalf("the gate ran %d times, want the module raise's and the release's\n%s", released, a.stderr.String())
+	if got := countGatePassRuns(t, counter); got != 1 {
+		t.Fatalf("the gate ran %d times by the end of the release, want once\n%s", got, a.stderr.String())
 	}
 	if err := a.Run(t.Context(), nil, "install", nil); err != nil {
 		t.Fatalf("install: %v\n%s", err, a.stderr.String())
 	}
-	if got := countGatePassRuns(t, counter); got != released {
-		t.Errorf("the gate ran %d times by the end of the install, want the release's %d\n%s", got, released, a.stderr.String())
+	if got := countGatePassRuns(t, counter); got != 1 {
+		t.Errorf("the gate ran %d times by the end of the install, want once\n%s", got, a.stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
 		t.Errorf("not installed: %v", err)
