@@ -702,8 +702,7 @@ func (w *workItem) judge() keyWork {
 	answer := keyWork{commits: map[string]commitFate{}}
 	commits := w.work(answer.commits)
 	answer.counted, answer.none = len(commits), len(answer.commits)+len(commits) == 0
-	whys := map[commitFate][]string{}
-	present, idle, bumps := false, false, false
+	tally := workTally{whys: map[commitFate][]string{}}
 	for i, c := range slices.Concat(commits, w.merges) {
 		fate, why := w.fate(c, commits)
 		answer.commits[c.sha] = fate
@@ -713,37 +712,48 @@ func (w *workItem) judge() keyWork {
 		case fate == commitMissing:
 			answer.missing = append(answer.missing, c.sha)
 		case why != "":
-			if !slices.Contains(whys[fate], why) {
-				whys[fate] = append(whys[fate], why)
+			if !slices.Contains(tally.whys[fate], why) {
+				tally.whys[fate] = append(tally.whys[fate], why)
 			}
 		case len(c.files) == 0:
-			idle, bumps = idle || c.idle, bumps || c.bumps
+			tally.idle, tally.bumps = tally.idle || c.idle, tally.bumps || c.bumps
 		default:
-			present = true
+			tally.present = true
 		}
 	}
-	answer.out = strings.Join(slices.Concat(whys[commitUnsure], whys[commitUndone]), "; ")
+	tally.conclude(&answer)
+	return answer
+}
+
+// workTally is what the commits of an item came to: why some are not there or
+// may not be, and what the rest changes.
+type workTally struct {
+	whys                 map[commitFate][]string
+	present, idle, bumps bool
+}
+
+func (t workTally) conclude(answer *keyWork) {
+	answer.out = strings.Join(slices.Concat(t.whys[commitUnsure], t.whys[commitUndone]), "; ")
 	switch {
-	case answer.out != "" && present:
+	case answer.out != "" && t.present:
 		answer.why = answer.out + "; the rest of it is there"
-	case answer.out != "" && idle:
+	case answer.out != "" && t.idle:
 		answer.why = answer.out + "; what is left of it changes only files the target ignores"
-	case len(whys[commitUnsure]) > 0:
+	case len(t.whys[commitUnsure]) > 0:
 		answer.why = answer.out
 	case len(answer.missing) > 0:
 		answer.state, answer.why = keyWorkMissing, "not on the target under any hash"
 	case answer.out != "":
 		answer.state, answer.why = keyWorkUndone, answer.out
-	case present:
+	case t.present:
 		answer.state, answer.why = keyWorkPresent, "it reached the target, and no revert took it out"
-	case idle || bumps:
+	case t.idle || t.bumps:
 		answer.state, answer.why = keyWorkPresent, "its commits change only version files and files the target ignores"
-	case len(commits) > 0:
+	case answer.counted > 0:
 		answer.why = "its commits change nothing"
 	default:
 		answer.why = "no commit on the target or a remote branch is its work"
 	}
-	return answer
 }
 
 // work are the commits of the item and those of its reverts that neither name
