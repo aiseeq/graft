@@ -105,19 +105,9 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 			noPass(name, fmt.Sprintf("no pass (%v); fix that first, or a run is not recorded", err))
 			continue
 		}
-		limit := 1
-		if full {
-			limit = 0
-		}
-		runs, err := taskcache.Runs(dir, name, key, limit)
+		runs, why, err := r.verifiedRuns(dir, name, key, full, install)
 		if err != nil {
 			return nil, err
-		}
-		why := ""
-		if install {
-			if runs, why, err = r.installRuns(name, runs); err != nil {
-				return nil, err
-			}
 		}
 		if !r.showRuns(out, name, line.whole, runs, full) {
 			missing, unread[name] = append(missing, name), why
@@ -133,6 +123,20 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 		delete(unread, n.task)
 	}
 	return next, err
+}
+
+// verifiedRuns are the runs of task name under key that verify judges: the
+// last one, all of them with full. why is as installRuns tells it.
+func (r *Runner) verifiedRuns(dir, name, key string, full, install bool) (runs []taskcache.Entry, why string, err error) {
+	limit := 1
+	if full {
+		limit = 0
+	}
+	runs, err = taskcache.Runs(dir, name, key, limit)
+	if err != nil || !install {
+		return runs, "", err
+	}
+	return r.installRuns(name, runs)
 }
 
 // installRuns leaves out the passes that prove nothing to an install: a source
@@ -190,6 +194,27 @@ func (r *Runner) showRuns(out io.Writer, name, whole string, runs []taskcache.En
 		return false
 	}
 	e := current[0]
+	r.showRun(out, name, e, full)
+	ok := e.Full && e.Result == stats.ResultPass && (!full || len(e.Flaky) == 0)
+	if full && ok {
+		failed, total := 0, 0
+		for _, v := range current {
+			if v.Full {
+				total++
+				if v.Result != stats.ResultPass || len(v.Flaky) > 0 {
+					failed++
+				}
+			}
+		}
+		if failed > 0 {
+			fmt.Fprintf(out, "  %s failed on this tree before it passed (%d of %d full runs)\n", name, failed, total)
+		}
+	}
+	return ok
+}
+
+// showRun prints the run e of task name with the tests that did not pass in it.
+func (r *Runner) showRun(out io.Writer, name string, e taskcache.Entry, full bool) {
 	status := e.Result
 	if full && len(e.Flaky) > 0 {
 		status = "fail (flaky)"
@@ -222,22 +247,6 @@ func (r *Runner) showRuns(out io.Writer, name, whole string, runs []taskcache.En
 			fmt.Fprintf(out, "  %s: %s\n", group.kind, strings.Join(test[:], " "))
 		}
 	}
-	ok := e.Full && e.Result == stats.ResultPass && (!full || len(e.Flaky) == 0)
-	if full && ok {
-		failed, total := 0, 0
-		for _, v := range current {
-			if v.Full {
-				total++
-				if v.Result != stats.ResultPass || len(v.Flaky) > 0 {
-					failed++
-				}
-			}
-		}
-		if failed > 0 {
-			fmt.Fprintf(out, "  %s failed on this tree before it passed (%d of %d full runs)\n", name, failed, total)
-		}
-	}
-	return ok
 }
 
 func (r *Runner) verifyCommand(ctx context.Context, name string, full bool) string {

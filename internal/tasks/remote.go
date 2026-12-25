@@ -551,21 +551,29 @@ func outsideGoModuleRoot(t *config.Task, dir string) (root, why string) {
 	if err != nil {
 		return "", outsideGoWhy(outsideGoUnread("go.mod", err))
 	}
-
 	if chdir != "" && !outsideGoSameDir(chdir) {
 		return "", outsideGoWhy("-C runs go in another directory")
 	}
+	if what := outsideGoModuleKeeps(root, data, argv[subAt:]); what != "" {
+		return "", outsideGoWhy(what)
+	}
+	return root, ""
+}
+
+// outsideGoModuleKeeps is what of the module at root, whose go.mod is data, or
+// of go's environment keeps go's subcommand args here, "" for nothing.
+func outsideGoModuleKeeps(root string, data []byte, args []string) string {
 	if gowork, set := os.LookupEnv("GOWORK"); set && gowork != "off" {
-		return "", outsideGoWhy("GOWORK is " + outsideGoName(gowork) + ", not off")
+		return "GOWORK is " + outsideGoName(gowork) + ", not off"
 	}
 	if strings.Contains(os.Getenv("GOFLAGS"), "-modfile") {
-		return "", outsideGoWhy("GOFLAGS has -modfile")
+		return "GOFLAGS has -modfile"
 	}
-	if why := outsideGoLeadsOut(argv[subAt+1:]); why != "" {
-		return "", outsideGoWhy(why)
+	if why := outsideGoLeadsOut(args[1:]); why != "" {
+		return why
 	}
 	if why := outsideGoOwnDir(root); why != "" {
-		return "", outsideGoWhy(why)
+		return why
 	}
 	mod, err := modfile.Parse("go.mod", data, nil)
 	if err != nil {
@@ -573,20 +581,17 @@ func outsideGoModuleRoot(t *config.Task, dir string) (root, why string) {
 		if list, ok := errors.AsType[modfile.ErrorList](err); ok && len(list) > 0 {
 			err = &list[0]
 		}
-		return "", outsideGoWhy(fmt.Sprintf("go.mod does not parse: %v", err))
+		return fmt.Sprintf("go.mod does not parse: %v", err)
 	}
 	for _, replace := range mod.Replace {
 		if modfile.IsDirectoryPath(replace.New.Path) {
-			return "", outsideGoWhy("go.mod replaces " + replace.Old.Path + " with the directory " + outsideGoName(replace.New.Path))
+			return "go.mod replaces " + replace.Old.Path + " with the directory " + outsideGoName(replace.New.Path)
 		}
 	}
 	if why := outsideGoWorkspace(root); why != "" {
-		return "", outsideGoWhy(why)
+		return why
 	}
-	if why := outsideGoTreeKeeps(root, argv[subAt] == "test"); why != "" {
-		return "", outsideGoWhy(why)
-	}
-	return root, ""
+	return outsideGoTreeKeeps(root, args[0] == "test")
 }
 
 // outsideGoWhy is the reason a Go module outside git stays here for what. It

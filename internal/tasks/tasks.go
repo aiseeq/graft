@@ -1536,29 +1536,14 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 		stepHere = inner.here
 	}
 	heavy := heavyFrame != nil && heavyFrame.remote == (stepHost != "")
+	stepUse := use
+	if len(use.WaitSpans) > 0 {
+		stepUse.Wait = 0
+		stepUse.WaitWhy = nil
+		stepUse.WaitSpans = nil
+	}
 	for _, f := range r.frames {
-		if f.stepsHostSet && f.stepsHost != stepHost {
-			f.mixedStepHosts = true
-		} else if !f.stepsHostSet {
-			f.stepsHost, f.stepsHostSet = stepHost, true
-		}
-		f.steps++
-		if stepHost != "" {
-			f.pcSteps++
-		}
-		stepUse := use
-		if len(use.WaitSpans) > 0 {
-			stepUse.Wait = 0
-			stepUse.WaitWhy = nil
-			stepUse.WaitSpans = nil
-		}
-		f.use.Add(stepUse)
-		if f.exit == 0 {
-			f.exit = code
-		}
-		if code != 0 && f.reason == "" {
-			f.reason = reason
-		}
+		f.addStep(stepHost, stepUse, code, reason)
 	}
 	for _, span := range use.WaitSpans {
 		r.recordWaitSpan(span, nil)
@@ -1580,21 +1565,44 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 		inner.firstLocal = r.pendingGatePlacement
 		r.pendingGatePlacement = stats.Placement{}
 	}
-	if rememberedHostReason(stepHere) || r.retryingHostGit {
-		rec.HostWroteKey = inner.hostWroteKey
-	}
-	rec.HostRemembered = strings.HasPrefix(stepHere, WhyHostWrote) && !r.hostWroteNoted[stepHere]
-	if strings.HasPrefix(stepHere, WhyHostWrote) {
-		rec.HostWroteRule = hostWroteRule
-	}
-	if strings.HasPrefix(stepHere, WhyHostGit) && !r.hostGitMemoryUsed[inner.hostWroteKey] {
-		rec.HostGitRule = hostGitRule
-	}
-	if r.retryingHostGit {
-		rec.HostGitRule = hostGitRule
-	}
+	r.fillHostMemory(&rec, inner.hostWroteKey)
 	rec.Builtin, rec.BuiltinCostKnown = isBuiltin, builtinCostKnown
 	r.write(rec, use, r.frames[0].task)
+}
+
+// fillHostMemory adds to the record of a step under key what later runs
+// remember of it when its here reason, or a retry with Git metadata, tells what
+// it did on the host.
+func (r *Runner) fillHostMemory(rec *stats.Record, key string) {
+	if rememberedHostReason(rec.Here) || r.retryingHostGit {
+		rec.HostWroteKey = key
+	}
+	if strings.HasPrefix(rec.Here, WhyHostWrote) {
+		rec.HostWroteRule, rec.HostRemembered = hostWroteRule, !r.hostWroteNoted[rec.Here]
+	}
+	if r.retryingHostGit || strings.HasPrefix(rec.Here, WhyHostGit) && !r.hostGitMemoryUsed[key] {
+		rec.HostGitRule = hostGitRule
+	}
+}
+
+// addStep counts a step that ran on host, "" for this machine, in f.
+func (f *frame) addStep(host string, use stats.Usage, code int, reason string) {
+	if f.stepsHostSet && f.stepsHost != host {
+		f.mixedStepHosts = true
+	} else if !f.stepsHostSet {
+		f.stepsHost, f.stepsHostSet = host, true
+	}
+	f.steps++
+	if host != "" {
+		f.pcSteps++
+	}
+	f.use.Add(use)
+	if f.exit == 0 {
+		f.exit = code
+	}
+	if code != 0 && f.reason == "" {
+		f.reason = reason
+	}
 }
 
 func (r *Runner) recordedStepPlacement(inner *frame) (string, *frame) {
@@ -1757,18 +1765,9 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	}
 	f := r.begin(ctx, stats.GateTask)
 	f.gateKey = r.gateKey
-	commit, commitErr := r.gateCommitHead()
-	if commitErr != nil && r.Stats != nil {
-		r.Stats.Warn(fmt.Errorf("checking gate commit: %w", commitErr))
-	}
+	noteCommit := r.watchGateCommit(f)
 	defer func() {
-		after, afterErr := r.gateCommitHead()
-		if afterErr != nil && r.Stats != nil {
-			r.Stats.Warn(fmt.Errorf("checking gate commit after run: %w", afterErr))
-		}
-		if commitErr == nil && afterErr == nil && commit != "" && after == commit {
-			f.commit = commit
-		}
+		noteCommit()
 		r.end(f, err)
 	}()
 	r.recordRushEntry(f, spans)
@@ -1803,6 +1802,30 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 		f.placement = stepPlacement{}
 		defer func() { r.pendingGatePlacement = stats.Placement{} }()
 	}
+	return r.runGateSteps(ctx, f, steps, advisory, onAdvisory)
+}
+
+// watchGateCommit returns what notes in f, once the gate ran, the commit it
+// checked, if that is known and did not change meanwhile.
+func (r *Runner) watchGateCommit(f *frame) func() {
+	commit, commitErr := r.gateCommitHead()
+	if commitErr != nil && r.Stats != nil {
+		r.Stats.Warn(fmt.Errorf("checking gate commit: %w", commitErr))
+	}
+	return func() {
+		after, afterErr := r.gateCommitHead()
+		if afterErr != nil && r.Stats != nil {
+			r.Stats.Warn(fmt.Errorf("checking gate commit after run: %w", afterErr))
+		}
+		if commitErr == nil && afterErr == nil && commit != "" && after == commit {
+			f.commit = commit
+		}
+	}
+}
+
+// runGateSteps runs the planned steps of the gate f in order, the go checks
+// that go together as one group.
+func (r *Runner) runGateSteps(ctx context.Context, f *frame, steps []gateStep, advisory func(string) bool, onAdvisory func(string, error)) error {
 	for i := 0; i < len(steps); {
 		if i > 0 {
 			f.placement = stepPlacement{}
@@ -1845,11 +1868,7 @@ func (r *Runner) enterSplitGateMode(ctx context.Context, steps []gateStep, neste
 		if remainderLeave != nil {
 			errs = errors.Join(errs, remainderLeave())
 		}
-		if r.splitLeave != nil {
-			errs = errors.Join(errs, r.splitLeave())
-			r.splitLeave = nil
-		}
-		return errs
+		return errors.Join(errs, r.leaveSplit())
 	}
 	ready := false
 	defer func() {
@@ -3351,27 +3370,21 @@ func (r *Runner) chooseHeavyPlacement(ctx context.Context, name string, choose f
 }
 
 func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []string) (err error) {
-	var failed []string
-	var refusal error
+	var failed []failedStep
 	ownFallbackAdmission := false
 	var queueLeave func() error
 	defer func() {
 		if queueLeave != nil {
 			err = errors.Join(err, queueLeave())
 		}
-		if ownFallbackAdmission && !r.gateSplit && r.splitLeave != nil {
-			err = errors.Join(err, r.splitLeave())
-			r.splitLeave = nil
+		if ownFallbackAdmission {
+			err = errors.Join(err, r.leaveSplit())
 		}
 	}()
 	for i, original := range t.Run {
-		if overtaken, err := r.installOvertaken(); err != nil {
+		if overtaken, err := r.leaveOvertaken(ctx, name, t, t.Run[i:]); err != nil {
 			return err
 		} else if overtaken {
-			fmt.Fprintf(r.Stderr, "graft: %s: a later commit is installed, not run: %s\n", name, stepSources(t.Run[i:]))
-			if err := r.checkLeftInstalls(ctx, name, t, t.Run[i:]); err != nil {
-				return err
-			}
 			break
 		}
 		f := r.frames[len(r.frames)-1]
@@ -3388,7 +3401,7 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		if original.Task != "" || err != nil {
 			f.goSkips = nil
 		}
-		if r.frames[len(r.frames)-1].queued != nil {
+		if f.queued != nil {
 			// Continue locally from this step, including with keep_going.
 			var admitErr error
 			queueLeave, _, admitErr = r.fallbackBrokenRemote(ctx, name, taskMemoryMax(t))
@@ -3397,36 +3410,24 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 			}
 			err = r.stepHere(ctx, original, t, args, false)
 		}
-		if err == nil {
-			continue
-		}
 		if r.remoteHostWriteRetryAllowed(err) {
-			hw, line := r.takeHostWrote(name)
-			if hw.why != "" {
+			if hw, line := r.takeHostWrote(name); hw.why != "" {
 				fmt.Fprintln(r.Stderr, line)
 				r.remoteBrokenReason = ""
-				var localFrame *frame
-				var wasRemote bool
-				var wasHere string
-				if len(r.frames) > 0 {
-					localFrame = r.frames[len(r.frames)-1]
-					wasRemote, wasHere = localFrame.remote, localFrame.here
-					localFrame.remote, localFrame.here = false, hw.why
+				wasRemote, wasHere := f.remote, f.here
+				f.remote, f.here = false, hw.why
+				own, admitErr := r.enterSplitFallback(ctx, name, taskMemoryMax(t))
+				if admitErr != nil {
+					return admitErr
 				}
-				ownedBefore := r.splitLeave == nil
-				if err := r.enterSplit(ctx, name, taskMemoryMax(t), true); err != nil {
-					return err
-				}
-				ownFallbackAdmission = ownFallbackAdmission || ownedBefore && !r.gateSplit
+				ownFallbackAdmission = ownFallbackAdmission || own
 				fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, s.Source)
 				err = r.stepHere(ctx, original, t, args, false)
-				if localFrame != nil {
-					localFrame.remote, localFrame.here = wasRemote, wasHere
-				}
-				if err == nil {
-					continue
-				}
+				f.remote, f.here = wasRemote, wasHere
 			}
+		}
+		if err == nil {
+			continue
 		}
 		if !t.KeepGoing || errors.Is(err, errHostWrote) {
 			if s.Task != "" {
@@ -3434,21 +3435,48 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 			}
 			return r.stepFailure(name, s, err)
 		}
-		var heavyRefusal *HeavyRefusalError
-		if errors.As(err, &heavyRefusal) && refusal == nil {
-			refusal = r.stepFailure(name, s, err)
-		}
 		fmt.Fprintf(r.Stderr, "graft: %s: %q failed: %v (keep_going)\n", name, s.Source, err)
-		failed = append(failed, s.Source)
+		failed = append(failed, failedStep{s.Source, r.stepFailure(name, s, err)})
 	}
-	if len(failed) > 0 {
-		summary := fmt.Errorf("task %s: %d of %d steps failed: %s", name, len(failed), len(t.Run), strings.Join(failed, "; "))
-		if refusal != nil {
-			return &HeavyRefusalError{Err: errors.Join(summary, refusal)}
+	return keptGoingFailure(name, len(t.Run), failed)
+}
+
+// leaveOvertaken tells whether a later commit is installed already, which
+// leaves the steps left of task name out.
+func (r *Runner) leaveOvertaken(ctx context.Context, name string, t *config.Task, left []config.Step) (bool, error) {
+	overtaken, err := r.installOvertaken()
+	if err != nil || !overtaken {
+		return false, err
+	}
+	fmt.Fprintf(r.Stderr, "graft: %s: a later commit is installed, not run: %s\n", name, stepSources(left))
+	return true, r.checkLeftInstalls(ctx, name, t, left)
+}
+
+// failedStep is a step a keep_going task went on after.
+type failedStep struct {
+	source string
+	err    error
+}
+
+// keptGoingFailure is how a keep_going task of total steps ends after failed: a
+// heavy refusal when one of them, the first of which it quotes, was refused.
+func keptGoingFailure(name string, total int, failed []failedStep) error {
+	if len(failed) == 0 {
+		return nil
+	}
+	var refusal error
+	sources := make([]string, len(failed))
+	for i, step := range failed {
+		sources[i] = step.source
+		if _, refused := errors.AsType[*HeavyRefusalError](step.err); refused && refusal == nil {
+			refusal = step.err
 		}
-		return summary
 	}
-	return nil
+	summary := fmt.Errorf("task %s: %d of %d steps failed: %s", name, len(failed), total, strings.Join(sources, "; "))
+	if refusal != nil {
+		return &HeavyRefusalError{Err: errors.Join(summary, refusal)}
+	}
+	return summary
 }
 
 // taskStep runs step s of task name and returns it as it ran: its {threads}
@@ -3599,6 +3627,24 @@ func (r *Runner) splitStepLightByHistory(name string) bool {
 	}
 	r.reportGateReason(name+"\x00light", fmt.Sprintf("graft: %s: %s; runs without the queue", name, why))
 	return true
+}
+
+// enterSplitFallback admits a step of task name the host left to this machine.
+// own tells that the task gives the admission back at its end: no split gate
+// keeps it for the next steps, and no task around took it.
+func (r *Runner) enterSplitFallback(ctx context.Context, name, memoryMax string) (own bool, err error) {
+	own = !r.gateSplit && r.splitLeave == nil
+	return own, r.enterSplit(ctx, name, memoryMax, true)
+}
+
+// leaveSplit gives back the admission enterSplit took, if it is still held.
+func (r *Runner) leaveSplit() error {
+	if r.splitLeave == nil {
+		return nil
+	}
+	err := r.splitLeave()
+	r.splitLeave = nil
+	return err
 }
 
 // leaveSplitForHost gives back the admission of the split gate's local steps
@@ -4814,16 +4860,7 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 		env = append(env, RefusalMarkerEnv+"="+marker)
 	}
 	if innerGraft {
-		env = append(env, ExecHeavyEnv+"=1")
-		if r.ExecMemoryMax != "" {
-			env = append(env, ExecMemoryMaxEnv+"="+r.ExecMemoryMax)
-		}
-		// BaseEnv dropped it, and an exec that leaves admission to its graft
-		// is not counted heavy for heavyEnv to give it again: without it that
-		// graft cannot raise the ceiling of a scope a parent graft was alone in.
-		if held := os.Getenv(HeldScopeEnv); held != "" && !remote {
-			env = append(env, HeldScopeEnv+"="+held)
-		}
+		env = append(env, r.innerGraftEnv(remote)...)
 	}
 	if r.HeavyRefusalAllowed {
 		env = append(env, HeavyRefusalEnv+"=1")
@@ -4840,6 +4877,21 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Stdin, r.Stdout, r.Stderr
 	return cmd, nil
+}
+
+// innerGraftEnv tells the graft an exec starts to admit its task itself.
+func (r *Runner) innerGraftEnv(remote bool) []string {
+	env := []string{ExecHeavyEnv + "=1"}
+	if r.ExecMemoryMax != "" {
+		env = append(env, ExecMemoryMaxEnv+"="+r.ExecMemoryMax)
+	}
+	// BaseEnv dropped it, and an exec that leaves admission to its graft
+	// is not counted heavy for heavyEnv to give it again: without it that
+	// graft cannot raise the ceiling of a scope a parent graft was alone in.
+	if held := os.Getenv(HeldScopeEnv); held != "" && !remote {
+		env = append(env, HeldScopeEnv+"="+held)
+	}
+	return env
 }
 
 // localStopGrace lets a cancelled local command clean up before its tree is killed.
@@ -4912,17 +4964,18 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	}
 	t := &config.Task{Heavy: heavy, TestDB: usesTestDB}
 	innerGraft := graftCommand(argv)
-	if heavy && !innerGraft {
+	places := heavy && !innerGraft
+	if places {
 		t.Run = []config.Step{{Argv: slices.Clone(argv)}}
 	}
 	f := r.begin(ctx, ExecTask)
 	r.recordRushEntry(f, spans)
 	f.program = filepath.Base(argv[0])
-	if heavy && !innerGraft {
+	if places {
 		f.hostWroteKey = r.hostWroteKey(config.Step{Argv: argv, Source: strings.Join(argv, " ")}, t)
 	}
 	defer func() { r.end(f, err) }()
-	leave, err := r.prepareExec(ctx, f, t, dir, heavy && !innerGraft)
+	leave, err := r.prepareExec(ctx, f, t, dir, places)
 	if !heavy && !innerGraft && r.awaitsOuter() {
 		// The refusal is lifted under a heavy task, so the command may be heavy.
 		leave, err = r.enterHeavy(ctx, ExecTask, r.ExecMemoryMax)
@@ -4933,8 +4986,14 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	if leave != nil {
 		defer func() { err = errors.Join(err, leave()) }()
 	}
+	return r.runExec(ctx, f, t, dir, argv)
+}
+
+// runExec runs argv, the command of the exec f placed and admitted as t, where
+// f is, and here when the host fails it.
+func (r *Runner) runExec(ctx context.Context, f *frame, t *config.Task, dir string, argv []string) error {
 	source := strings.Join(argv, " ")
-	cmd, err := r.execCommand(ctx, dir, argv, t, source, f.remote, heavy && innerGraft)
+	cmd, err := r.execCommand(ctx, dir, argv, t, source, f.remote, t.Heavy && graftCommand(argv))
 	if err != nil {
 		return err
 	}
@@ -4944,23 +5003,21 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 		return err
 	}
 	priorResults := r.snapshotFrameResults()
-	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
+	run := func(attempt *exec.Cmd) error {
 		var remoteStderr bytes.Buffer
 		_, runErr := r.measureExec(ctx, attempt, source, &remoteStderr, f)
 		r.noteBrokenRemote(ctx, attempt, runErr, remoteStderr.String())
 		return runErr
-	})
+	}
+	cmd, err = r.runQueued(ctx, cmd, priorResults, run)
 	err = r.noteHostWrites(cmd, source, t, err)
 	if retried, retryErr := r.retryHostGit(source, err, priorResults, func() error {
-		var retryStderr bytes.Buffer
 		retryCmd, runErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false)
 		if runErr != nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 			return runErr
 		}
-		_, runErr = r.measureExec(ctx, retryCmd, source, &retryStderr, f)
-		r.noteBrokenRemote(ctx, retryCmd, runErr, retryStderr.String())
-		runErr = r.noteHostWrites(retryCmd, source, t, runErr)
+		runErr = r.noteHostWrites(retryCmd, source, t, run(retryCmd))
 		if runErr != nil && retryCmd.Process == nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 		}

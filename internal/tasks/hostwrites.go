@@ -458,22 +458,11 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
 	guardGlint := glintCheckNoOutput(cmd.Args, nil)
 	if wrapWrites {
-		git := "no"
-		if detectGit {
-			git = "yes"
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, yesNo(detectGit), yesNo(gitMetadata))
+		if len(worktreeLinkArgs) == 0 {
+			words = append(words, "0") // the count of links
 		}
-		ignoreGitIndex := "no"
-		if gitMetadata {
-			ignoreGitIndex = "yes"
-		}
-		linkCount := "0"
-		var linkTargets []string
-		if len(worktreeLinkArgs) > 0 {
-			linkCount = worktreeLinkArgs[0]
-			linkTargets = worktreeLinkArgs[1:]
-		}
-		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, ignoreGitIndex, linkCount)
-		words = append(words, linkTargets...)
+		words = append(words, worktreeLinkArgs...)
 	} else if detectGit {
 		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
 	}
@@ -498,13 +487,22 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
-	if wrapWrites || detectGit || guardGlint || len(worktreeLinkArgs) > 0 || files != nil || report != nil || r.goChecks != nil {
+	checksInput := guardGlint || len(worktreeLinkArgs) > 0 || files != nil
+	if wrapWrites || detectGit || checksInput || report != nil || r.goChecks != nil {
 		if r.hostLists == nil {
 			r.hostLists = map[*exec.Cmd]*hostWrites{}
 		}
-		r.hostLists[remote] = &hostWrites{sent: time.Now().Add(-hostSentTick), detectGit: detectGit, detectGlint: guardGlint || len(worktreeLinkArgs) > 0 || files != nil, report: report, checks: r.goChecks}
+		r.hostLists[remote] = &hostWrites{sent: time.Now().Add(-hostSentTick), detectGit: detectGit, detectGlint: checksInput, report: report, checks: r.goChecks}
 	}
 	return remote
+}
+
+// yesNo is a flag as hostWrapScript reads it.
+func yesNo(v bool) string {
+	if v {
+		return "yes"
+	}
+	return "no"
 }
 
 // hostWrites takes the wrapper's lines out of a step's stderr and keeps the
@@ -664,48 +662,53 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	if w == nil || cmd.ProcessState == nil {
 		return err
 	}
-	if w.glintInput != "" {
-		// The wrapper refused before starting the step; do not remember this
-		// as a host write, because what it reads there may change by the next run.
-		r.hostWrote = hostWrote{why: w.glintInput, code: cmd.ProcessState.ExitCode()}
-		return errors.Join(err, errHostWrote)
-	}
-	w.settle(r.Root)
-	if !w.repeats() {
-		return err
-	}
-	if len(w.files) == 0 && w.lost != "" {
-		r.hostWrote = hostWrote{why: WhyHostListCut + w.lost, code: cmd.ProcessState.ExitCode()}
-		return errors.Join(err, errHostWrote)
-	}
-	if len(w.files) == 0 && len(w.changedHere) > 0 {
-		r.hostWrote = hostWrote{why: WhyHostChangedHere + strings.Join(shownFiles(w.changedHere), ", "), code: cmd.ProcessState.ExitCode()}
-		return errors.Join(err, errHostWrote)
-	}
-	// A tree write cannot be transferred back from the host. It takes
-	// precedence even when the same step also called Git.
-	if len(w.files) == 0 && len(w.git) > 0 {
-		why := WhyHostGit + w.git[0]
-		r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil && len(w.checks.steps) > 1}
-		key := ""
-		if len(r.frames) > 0 {
-			key = r.frames[len(r.frames)-1].hostWroteKey
+	why := w.glintInput
+	if why == "" {
+		w.settle(r.Root)
+		if !w.repeats() {
+			return err
 		}
-		if key == "" {
-			key = r.hostWroteMemoryKey(config.Step{Source: source}, r.hostWroteTaskName(task))
-		}
-		r.rememberHostWrote(key, why)
+		why = w.why(r.Root)
+	}
+	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
+	// A refusal of the wrapper before the step started is not remembered as a
+	// host write: what it reads there may change by the next run.
+	if w.glintInput != "" || !rememberedHostReason(why) {
 		return errors.Join(err, errHostWrote)
 	}
-	// The files under the root by their path in the tree; an error line of
-	// the listing as it is.
-	names := make([]string, 0, len(w.files))
-	inTree := filepath.Clean(r.Root) + string(filepath.Separator)
-	for _, f := range w.files {
-		deleted := strings.HasPrefix(f, "deleted: ")
-		if deleted {
-			f = strings.TrimPrefix(f, "deleted: ")
+	r.hostWrote.group = w.checks != nil && len(w.checks.steps) > 1
+	if strings.HasPrefix(why, WhyHostWrote) {
+		if r.hostWroteNoted == nil {
+			r.hostWroteNoted = map[string]bool{}
 		}
+		r.hostWroteNoted[why] = true
+	}
+	r.rememberHostWrote(r.runningHostWroteKey(source, task), why)
+	return errors.Join(err, errHostWrote)
+}
+
+// why is the here reason of a step that repeats, after settle. A tree write
+// cannot be transferred back from the host. It takes precedence even when the
+// same step also called Git.
+func (w *hostWrites) why(root string) string {
+	switch {
+	case len(w.files) > 0:
+		return WhyHostWrote + strings.Join(hostWroteNames(root, w.files), ", ")
+	case w.lost != "":
+		return WhyHostListCut + w.lost
+	case len(w.changedHere) > 0:
+		return WhyHostChangedHere + strings.Join(shownFiles(w.changedHere), ", ")
+	}
+	return WhyHostGit + w.git[0]
+}
+
+// hostWroteNames are the files under root by their path in the tree; an error
+// line of the listing as it is.
+func hostWroteNames(root string, files []string) []string {
+	names := make([]string, 0, len(files))
+	inTree := filepath.Clean(root) + string(filepath.Separator)
+	for _, f := range files {
+		f, deleted := strings.CutPrefix(f, "deleted: ")
 		if rel, ok := strings.CutPrefix(f, inTree); ok {
 			f = filepath.ToSlash(rel)
 		}
@@ -714,22 +717,16 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		}
 		names = append(names, f)
 	}
-	why := WhyHostWrote + strings.Join(names, ", ")
-	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil && len(w.checks.steps) > 1}
-	if r.hostWroteNoted == nil {
-		r.hostWroteNoted = map[string]bool{}
+	return names
+}
+
+// runningHostWroteKey is the memory key of the running step, of source when its
+// frame has none.
+func (r *Runner) runningHostWroteKey(source string, task *config.Task) string {
+	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
+		return r.frames[len(r.frames)-1].hostWroteKey
 	}
-	r.hostWroteNoted[why] = true
-	taskName := r.hostWroteTaskName(task)
-	key := ""
-	if len(r.frames) > 0 {
-		key = r.frames[len(r.frames)-1].hostWroteKey
-	}
-	if key == "" {
-		key = r.hostWroteMemoryKey(config.Step{Source: source}, taskName)
-	}
-	r.rememberHostWrote(key, why)
-	return errors.Join(err, errHostWrote)
+	return r.hostWroteMemoryKey(config.Step{Source: source}, r.hostWroteTaskName(task))
 }
 
 // takeHostWrote is the step that wrote files on the host, cleared (no why
@@ -912,64 +909,69 @@ func (r *Runner) loadHostWroteMemory() {
 	r.hostWroteMemory = map[string]string{}
 	r.hostGitMemory = map[string]string{}
 	r.hostGitGoTest = false
-	path, err := stats.Path()
-	if err == nil {
-		var records []stats.Record
-		records, err = stats.LoadHostMemory(path)
-		// Preserve the bounded journal fallback even if the index is damaged or
-		// unavailable, and still report the index error to the caller.
-		tail, tailErr := stats.LoadHostMemoryTail(path, hostMemoryTailBytes)
-		if err == nil && tailErr == nil {
-			// Lines of a graft that kept no index reach it from the tail.
-			err = stats.MergeHostMemory(path, records, tail)
-		}
-		if err == nil {
-			err = tailErr
-		}
-		records = append(records, tail...)
-		// Only a run here has a here reason; new records carry the key of the
-		// unfilled source, and older records fall back to their recorded text.
-		for i := range records {
-			rec := &records[i]
-			if rec.Kind != stats.KindStep || (!rememberedHostReason(rec.Here) && rec.HostGitRule != hostGitRule) {
-				continue
-			}
-			if strings.HasPrefix(rec.Here, WhyHostWrote) && rec.HostWroteRule != hostWroteRule {
-				continue // the file may have been put back
-			}
-			key := rec.HostWroteKey
-			if key == "" {
-				key = rec.Project + "\x00" + stats.StepText(rec.Step)
-				if rec.Task != "" && rec.Task != ExecTask {
-					key = rec.Project + "\x00" + rec.Task + "\x00" + stats.StepText(rec.Step)
-				}
-			}
-			if strings.HasPrefix(rec.Here, WhyHostWrote) {
-				r.hostWroteMemory[key] = rec.Here
-				if rec.Project == r.project() && strings.HasPrefix(key, rec.Project+"\x00") {
-					r.hostWroteMemory[r.hostWroteMemoryProject()+strings.TrimPrefix(key, rec.Project)] = rec.Here
-				}
-			} else if rec.HostGitRule == hostGitRule {
-				why := rec.Here
-				if !strings.HasPrefix(why, WhyHostGit) {
-					why = WhyHostGit + "retry used Git metadata"
-				}
-				r.hostGitMemory[key] = why
-				project, _, _ := strings.Cut(key, "\x00")
-				// A repeat that did not start on the host says nothing of the
-				// other go tests: they may still go without the metadata.
-				if rec.Host != "" && rec.Task == ExecTask && isDirectGoTestText(rec.Step) &&
-					(project == r.hostWroteMemoryProject() || project == r.project()) {
-					r.hostGitGoTest = true
-				}
-				if rec.Project == r.project() && strings.HasPrefix(key, rec.Project+"\x00") {
-					r.hostGitMemory[r.hostWroteMemoryProject()+strings.TrimPrefix(key, rec.Project)] = why
-				}
-			}
-		}
+	records, err := newestHostMemory()
+	for i := range records {
+		r.recallHostStep(&records[i])
 	}
 	if err != nil && r.Stats != nil {
 		r.Stats.Warn(fmt.Errorf("reading the steps that wrote files on the host: %w", err))
+	}
+}
+
+// newestHostMemory is the index of host memory with the journal's tail after
+// it, what could be read of them also with an error.
+func newestHostMemory() ([]stats.Record, error) {
+	path, err := stats.Path()
+	if err != nil {
+		return nil, err
+	}
+	records, err := stats.LoadHostMemory(path)
+	// Preserve the bounded journal fallback even if the index is damaged or
+	// unavailable, and still report the index error to the caller.
+	tail, tailErr := stats.LoadHostMemoryTail(path, hostMemoryTailBytes)
+	if err == nil && tailErr == nil {
+		// Lines of a graft that kept no index reach it from the tail.
+		err = stats.MergeHostMemory(path, records, tail)
+	}
+	if err == nil {
+		err = tailErr
+	}
+	return append(records, tail...), err
+}
+
+// recallHostStep remembers what rec says of its step. Only a run here has a
+// here reason; new records carry the key of the unfilled source, and older
+// records fall back to their recorded text.
+func (r *Runner) recallHostStep(rec *stats.Record) {
+	wrote := strings.HasPrefix(rec.Here, WhyHostWrote)
+	// Under another rule the file may have been put back.
+	if rec.Kind != stats.KindStep || wrote && rec.HostWroteRule != hostWroteRule || !wrote && rec.HostGitRule != hostGitRule {
+		return
+	}
+	key := rec.HostWroteKey
+	if key == "" {
+		key = rec.Project + "\x00" + stats.StepText(rec.Step)
+		if rec.Task != "" && rec.Task != ExecTask {
+			key = rec.Project + "\x00" + rec.Task + "\x00" + stats.StepText(rec.Step)
+		}
+	}
+	memory, why := r.hostWroteMemory, rec.Here
+	if !wrote {
+		memory = r.hostGitMemory
+		if !strings.HasPrefix(why, WhyHostGit) {
+			why = WhyHostGit + "retry used Git metadata"
+		}
+		project, _, _ := strings.Cut(key, "\x00")
+		// A repeat that did not start on the host says nothing of the
+		// other go tests: they may still go without the metadata.
+		if rec.Host != "" && rec.Task == ExecTask && isDirectGoTestText(rec.Step) &&
+			(project == r.hostWroteMemoryProject() || project == r.project()) {
+			r.hostGitGoTest = true
+		}
+	}
+	memory[key] = why
+	if rec.Project == r.project() && strings.HasPrefix(key, rec.Project+"\x00") {
+		memory[r.hostWroteMemoryProject()+strings.TrimPrefix(key, rec.Project)] = why
 	}
 }
 
@@ -993,11 +995,7 @@ func (r *Runner) rememberHostGitRetry(source string) {
 	if len(r.frames) == 0 || r.remoteHeavy == nil {
 		return
 	}
-	frame := r.frames[len(r.frames)-1]
-	key := frame.hostWroteKey
-	if key == "" {
-		key = r.hostWroteMemoryKey(config.Step{Source: source}, r.hostWroteTaskName(nil))
-	}
+	key := r.runningHostWroteKey(source, nil)
 	if r.hostGitMemory == nil {
 		r.hostGitMemory = map[string]string{}
 	}

@@ -57,59 +57,74 @@ func outsideGoNamesFile(root, path string, src []byte) string {
 		return fmt.Sprintf("files its source does not tell (%v)", err)
 	}
 	found := ""
-	look := func(name string) {
-		name = filepath.Join(filepath.Dir(path), outsideGoVerb.ReplaceAllString(name, "*"))
-		if found != "" || outsideGoContains(root, name) {
-			return
-		}
-		// A pattern of filepath.Glob or a format: what it matches here.
-		if strings.ContainsAny(name, "*?[") {
-			files, err := filepath.Glob(name)
-			if err != nil { //nolint:silent-error-handling // A malformed glob is conservatively treated as naming a file.
-				found = name
-			} else if len(files) > 0 {
-				found = files[0]
-			}
-			return
-		}
-		if _, err := os.Lstat(name); err == nil || !errors.Is(err, fs.ErrNotExist) {
-			found = name
-		}
-	}
 	joined := map[ast.Node]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.ImportSpec:
+		if _, ok := n.(*ast.ImportSpec); ok {
 			return false
-		case *ast.CallExpr:
-			sel, ok := n.Fun.(*ast.SelectorExpr)
-			if !ok {
-				break
-			}
-			if sel.Sel.Name == "Join" {
-				name, fromSource := outsideGoJoined(n.Args, joined)
-				if fromSource || strings.Trim(name, "./") != "" {
-					look(name)
-				}
-				break
-			}
-			// filepath.Abs(".."), os.Chdir("../.."): the parent itself is read.
-			if pkg, ok := sel.X.(*ast.Ident); ok && (pkg.Name == "os" || pkg.Name == "filepath") {
-				for _, arg := range n.Args {
-					if word, ok := outsideGoString(arg); ok {
-						look(word)
-					}
-				}
-			}
-		case *ast.BasicLit:
-			// A bare ".." or "../" elsewhere is compared, not read.
-			if word, ok := outsideGoString(n); ok && !joined[n] && strings.Trim(word, "./") != "" {
-				look(word)
+		}
+		for _, name := range outsideGoNames(n, joined) {
+			if found == "" {
+				found = outsideGoFile(root, filepath.Join(filepath.Dir(path), outsideGoVerb.ReplaceAllString(name, "*")))
 			}
 		}
 		return found == ""
 	})
 	return found
+}
+
+// outsideGoFile is what name, a path or a pattern of filepath.Glob or a format,
+// is on this machine outside root, "" for none.
+func outsideGoFile(root, name string) string {
+	if outsideGoContains(root, name) {
+		return ""
+	}
+	if strings.ContainsAny(name, "*?[") {
+		files, err := filepath.Glob(name)
+		if err != nil { //nolint:silent-error-handling // A malformed glob is conservatively treated as naming a file.
+			return name
+		}
+		if len(files) > 0 {
+			return files[0]
+		}
+		return ""
+	}
+	if _, err := os.Lstat(name); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return name
+	}
+	return ""
+}
+
+// outsideGoNames are the paths node n itself names. joined has the literals a
+// Join above n took.
+func outsideGoNames(n ast.Node, joined map[ast.Node]bool) (names []string) {
+	switch n := n.(type) {
+	case *ast.CallExpr:
+		sel, ok := n.Fun.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		if sel.Sel.Name == "Join" {
+			name, fromSource := outsideGoJoined(n.Args, joined)
+			if fromSource || strings.Trim(name, "./") != "" {
+				names = append(names, name)
+			}
+			break
+		}
+		// filepath.Abs(".."), os.Chdir("../.."): the parent itself is read.
+		if pkg, ok := sel.X.(*ast.Ident); ok && (pkg.Name == "os" || pkg.Name == "filepath") {
+			for _, arg := range n.Args {
+				if word, ok := outsideGoString(arg); ok {
+					names = append(names, word)
+				}
+			}
+		}
+	case *ast.BasicLit:
+		// A bare ".." or "../" elsewhere is compared, not read.
+		if word, ok := outsideGoString(n); ok && !joined[n] && strings.Trim(word, "./") != "" {
+			names = append(names, word)
+		}
+	}
+	return names
 }
 
 // outsideGoJoined is the path of the first literal words of a Join and whether

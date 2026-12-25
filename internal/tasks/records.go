@@ -253,26 +253,35 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 		return err
 	}
 	if len(args) == 0 {
-		const window = 9
-		history, err := taskcache.FullPasses(dir, name, c.Repo, window)
-		if err != nil {
+		if err := r.judgeFull(dir, name, c, tree); err != nil {
 			return err
-		}
-		c.recoverCached(history)
-		if len(c.missingReplay) > 0 && !c.filtered && len(history) == window {
-			older, err := taskcache.FullPasses(dir, name, c.Repo, 0)
-			if err != nil {
-				return err
-			}
-			c.recoverCached(older)
-		}
-		c.Full = len(c.missingReplay) == 0 && r.fullRun(name, c, tree, history)
-		// Full Go passes also supply names for a later package cache hit.
-		if c.Full && r.Config.Tasks[name].Tests != config.TestsGo {
-			c.Passed = nil
 		}
 	}
 	e := taskcache.Entry{Record: &c.Record, Task: name, Project: r.project(), Time: time.Now(), Parts: parts,
 		WallS: use.Wall.Seconds(), UserS: use.User.Seconds(), SysS: use.Sys.Seconds()}
 	return taskcache.Store(dir, key, e)
+}
+
+// judgeFull tells by the full passes of task name in dir whether the check c
+// of tree ran everything, and takes from them the names a cached package hid.
+func (r *Runner) judgeFull(dir, name string, c *checkRun, tree *gitx.Content) error {
+	const window = 9
+	history, err := taskcache.FullPasses(dir, name, c.Repo, window)
+	if err != nil {
+		return err
+	}
+	c.recoverCached(history)
+	if len(c.missingReplay) > 0 && !c.filtered && len(history) == window {
+		older, err := taskcache.FullPasses(dir, name, c.Repo, 0)
+		if err != nil {
+			return err
+		}
+		c.recoverCached(older)
+	}
+	c.Full = len(c.missingReplay) == 0 && r.fullRun(name, c, tree, history)
+	// Full Go passes also supply names for a later package cache hit.
+	if c.Full && r.Config.Tasks[name].Tests != config.TestsGo {
+		c.Passed = nil
+	}
+	return nil
 }

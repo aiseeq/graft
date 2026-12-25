@@ -291,27 +291,14 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if local {
 			q.cancel()
 			top.queued = q
-			if r.gateSplit && (reason == "queue_timeout" || reason == "control" || reason == "cancelled" && c != nil && c.cancelledByLocal.Load() && c.writeErr == nil) {
+			if r.gateSplit && c.busy(reason) {
 				r.remoteBusyReason = reason
 			} else {
 				r.remoteBrokenReason = reason
 			}
 			return cmd, fmt.Errorf("worker queue: %s", reason)
 		}
-		// The queue and the worker can share stderr. Drain the worker
-		// live and serialize the queue diagnostics after this attempt.
-		q.log.hold()
-		delete(r.hostLists, cmd)
-		delete(r.remoteStatuses, cmd)
-		cmd = repeat()
-		c = r.remoteControls[cmd]
-		if c != nil {
-			c.queue = q
-		}
-		err = run(cmd)
-		if logErr := q.log.flush(); logErr != nil {
-			fmt.Fprintf(r.Stderr, "graft: queue diagnostics: %v\n", logErr)
-		}
+		cmd, c, err = r.repeatBesideQueue(q, cmd, repeat, run)
 		result := r.remoteStatuses[cmd]
 		r.remoteBrokenReason = ""
 		// Only a failure before Start succeeded is safe to retry without
@@ -320,16 +307,16 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 			if ctx.Err() != nil {
 				return cmd, ctx.Err()
 			}
+			reason = "run could not start: " + err.Error()
 			// There is no process step record when Start fails.
-			if logErr := r.journalRemoteBroken(top.task, "run could not start: "+err.Error()); logErr != nil {
+			if logErr := r.journalRemoteBroken(top.task, reason); logErr != nil {
 				fmt.Fprintf(q.log, "graft: recording failed retry: %v\n", logErr)
 			}
 			fmt.Fprintf(q.log, "graft: %s: %s retry could not start: %v, keeping local queue position\n", top.task, r.remoteHeavy.Host, err)
-			reason = "run could not start: " + err.Error()
 			continue
 		}
 		if c == nil || !result.valid || result.status.Started {
-			remoteWon = c != nil && result.valid && result.status.Started && c.goSent.Load()
+			remoteWon = c != nil && result.valid && c.goSent.Load()
 			return cmd, errors.Join(err, ctx.Err())
 		}
 		restoreFrameResults(prior)
@@ -345,6 +332,32 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		}
 		retry = c.retryable(result)
 	}
+}
+
+// busy tells a refusal of the worker's queue, or of the attempt c a local
+// admission cancelled, from a broken path to the host.
+func (c *workerControl) busy(reason string) bool {
+	return reason == "queue_timeout" || reason == "control" || reason == "cancelled" && c != nil && c.cancelledByLocal.Load() && c.writeErr == nil
+}
+
+// repeatBesideQueue runs the next attempt on the host after last while q waits,
+// and returns it with its control, which run takes out of the runner.
+// The queue and the worker can share stderr. Drain the worker live and
+// serialize the queue diagnostics after this attempt.
+func (r *Runner) repeatBesideQueue(q *localQueue, last *exec.Cmd, repeat func() *exec.Cmd, run func(*exec.Cmd) error) (*exec.Cmd, *workerControl, error) {
+	q.log.hold()
+	delete(r.hostLists, last)
+	delete(r.remoteStatuses, last)
+	cmd := repeat()
+	c := r.remoteControls[cmd]
+	if c != nil {
+		c.queue = q
+	}
+	err := run(cmd)
+	if logErr := q.log.flush(); logErr != nil {
+		fmt.Fprintf(r.Stderr, "graft: queue diagnostics: %v\n", logErr)
+	}
+	return cmd, c, err
 }
 
 func (r *Runner) journalFallback(f *frame, reason string) error {
