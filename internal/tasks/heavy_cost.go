@@ -60,7 +60,7 @@ func (f *frame) spent() (own, cpu time.Duration) {
 // another machine began and this one repeated does: without its cost a task
 // that always comes back would stay unknown to the queue.
 func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error {
-	if f.forecast == nil || f.releaseAdmission == nil {
+	if f.forecast == nil || !f.admitted {
 		return nil
 	}
 	rec.ForecastCoreS, rec.ForecastBy = f.forecast.CoreS, f.forecast.By
