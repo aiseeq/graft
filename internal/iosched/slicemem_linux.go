@@ -14,13 +14,15 @@ import (
 	"strings"
 )
 
-// SliceMemory is the memory of the slice that holds the heavy work of this
-// process's user together.
+// SliceMemory is the memory of a slice that holds heavy work together.
 type SliceMemory struct {
-	Name         string
-	Current, Max int64
+	Name string
+	// Own says that Configure puts the work of this process there.
+	Own bool
+	// Pinned is the part that cannot be evicted: heavy work has no swap.
+	Current, Max, Pinned int64
 	// Refaults is how many pages the kernel evicted and then had to read
-	// again, of files and of swap, since the slice began.
+	// again since the slice began.
 	Refaults uint64
 	dir      string
 }
@@ -32,75 +34,117 @@ type SliceHolder struct {
 	Current int64
 }
 
-// heavySlice is the cgroup that Configure would put work of cgroup cg under,
-// "" when it would not move it.
-func heavySlice(cg string, uid int) string {
-	for dir := path.Clean("/" + cg); dir != "/"; dir = path.Dir(dir) {
-		if strings.HasSuffix(dir, "-graft.slice") {
-			return dir
-		}
+const graftSlice = "-graft.slice"
+
+// ownSlice is the cgroup of the slice that Configure puts the work of process
+// pid in cgroup cg under, "" when the work stays out of any.
+func ownSlice(procRoot, cg string, pid, uid int) (string, error) {
+	base := cgroupBase(procRoot, cg)
+	limits, err := readLimits(base)
+	if err != nil {
+		return "", err
 	}
 	if _, ok := sessionScope(cg, uid); ok {
-		return fmt.Sprintf("/user.slice/user-%d.slice/user@%[1]d.service/app.slice/app-graft.slice", uid)
+		if move, ok := decideSession(cg, limits, pid, 0, uid); ok {
+			return path.Join(userManager(uid), "app.slice", move.slice), nil
+		}
+		return "", nil
 	}
-	if _, parent, ok := userScope(cg); ok {
-		return path.Join(path.Dir(path.Clean("/"+cg)), strings.TrimSuffix(parent, ".slice")+"-graft.slice")
+	if strings.HasSuffix(path.Dir(cg), graftSlice) {
+		return path.Dir(cg), nil
 	}
-	return ""
+	procs, err := os.ReadFile(filepath.Join(base, "cgroup.procs"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read the processes of the scope: %w", err)
+	}
+	if move, ok := decide(cg, limits, soleProcess(string(procs), pid), pid, 0); ok {
+		return path.Join(path.Dir(cg), move.slice), nil
+	}
+	return "", nil
 }
 
-// ReadSliceMemory reads the heavy slice of this process; not ok means that
-// there is none, or none with a ceiling.
-func ReadSliceMemory(procRoot string) (s SliceMemory, ok bool, err error) {
+func userManager(uid int) string {
+	return fmt.Sprintf("/user.slice/user-%d.slice/user@%[1]d.service", uid)
+}
+
+// HeavySlices reads the heavy slices of this process's user that have a
+// ceiling.
+func HeavySlices(procRoot string) ([]SliceMemory, error) {
 	self := "/proc/self/cgroup"
 	if procRoot != "" {
 		self = filepath.Join(procRoot, "self", "cgroup")
 	}
 	data, err := os.ReadFile(self)
 	if errors.Is(err, os.ErrNotExist) {
-		return SliceMemory{}, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return SliceMemory{}, false, fmt.Errorf("read current cgroup: %w", err)
+		return nil, fmt.Errorf("read current cgroup: %w", err)
 	}
-	slice := heavySlice(unifiedCgroup(string(data)), os.Getuid())
-	if slice == "" {
-		return SliceMemory{}, false, nil
+	cg, uid := path.Clean("/"+unifiedCgroup(string(data))), os.Getuid()
+	dirs, err := filepath.Glob(filepath.Join(cgroupBase(procRoot, userManager(uid)), "*.slice", "*"+graftSlice))
+	if err != nil {
+		return nil, fmt.Errorf("the heavy slices: %w", err)
 	}
-	s = SliceMemory{Name: path.Base(slice), dir: cgroupBase(procRoot, slice)}
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	own, err := ownSlice(procRoot, cg, os.Getpid(), uid)
+	if err != nil {
+		return nil, err
+	}
+	found := make([]SliceMemory, 0, len(dirs))
+	for _, dir := range dirs {
+		s := SliceMemory{Name: filepath.Base(dir), Own: own != "" && dir == cgroupBase(procRoot, own), dir: dir}
+		limited, err := s.read()
+		// systemd removes a slice with its last scope.
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the memory of %s: %w", s.Name, err)
+		}
+		if limited {
+			found = append(found, s)
+		}
+	}
+	return found, nil
+}
+
+func (s *SliceMemory) read() (limited bool, err error) {
 	limit, err := os.ReadFile(filepath.Join(s.dir, "memory.max"))
-	if errors.Is(err, os.ErrNotExist) || err == nil && firstField(string(limit)) == "max" {
-		return SliceMemory{}, false, nil
-	}
-	if err == nil {
-		s.Max, err = strconv.ParseInt(strings.TrimSpace(string(limit)), 10, 64)
-	}
-	if err == nil {
-		s.Current, err = memoryCurrent(s.dir)
-	}
-	var stat []byte
-	if err == nil {
-		stat, err = os.ReadFile(filepath.Join(s.dir, "memory.stat"))
-	}
-	// systemd removes a slice with its last scope.
-	if errors.Is(err, os.ErrNotExist) {
-		return SliceMemory{}, false, nil
-	}
 	if err != nil {
-		return SliceMemory{}, false, fmt.Errorf("read the memory of %s: %w", s.Name, err)
+		return false, fmt.Errorf("read memory.max: %w", err)
+	}
+	if firstField(string(limit)) == "max" {
+		return false, nil
+	}
+	if s.Max, err = strconv.ParseInt(strings.TrimSpace(string(limit)), 10, 64); err != nil {
+		return false, fmt.Errorf("memory.max: %w", err)
+	}
+	if s.Current, err = memoryCurrent(s.dir); err != nil {
+		return false, err
+	}
+	stat, err := os.ReadFile(filepath.Join(s.dir, "memory.stat"))
+	if err != nil {
+		return false, fmt.Errorf("read memory.stat: %w", err)
 	}
 	for line := range strings.SplitSeq(string(stat), "\n") {
 		key, value, _ := strings.Cut(line, " ")
-		if key != "workingset_refault_file" && key != "workingset_refault_anon" {
-			continue
+		switch key {
+		case "anon", "shmem":
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return false, fmt.Errorf("memory.stat: %q: %w", line, err)
+			}
+			s.Pinned += n
+		case "workingset_refault_file":
+			if s.Refaults, err = strconv.ParseUint(value, 10, 64); err != nil {
+				return false, fmt.Errorf("memory.stat: %q: %w", line, err)
+			}
 		}
-		n, err := strconv.ParseUint(value, 10, 64)
-		if err != nil {
-			return SliceMemory{}, false, fmt.Errorf("memory.stat of %s: %q: %w", s.Name, line, err)
-		}
-		s.Refaults += n
 	}
-	return s, true, nil
+	return true, nil
 }
 
 func memoryCurrent(dir string) (int64, error) {
