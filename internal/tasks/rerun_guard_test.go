@@ -98,10 +98,16 @@ func TestRerunWideStep(t *testing.T) {
 	for _, tc := range []struct{ name, step, args string }{
 		{"bool", "[go, test, -json, -v, -count=1, -test.v, ./..., '{args}']", "'{package}', -run, '{test_re}'"},
 		{"double", "[go, test, -json, -v, -count=1, '{args}', '--run=.']", "-run, '{test_re}', '{package}'"},
+		{"shellvar", `{sh: 'go test -json -v -count=1 {args} --run="$FILTER"'}`, "-run, '{test_re}', '{package}'"},
+		{"dotenv", `[go, test, -json, -v, -count=1, '{args}', '--run=${GRAFT_TEST_FILTER}']`, "-run, '{test_re}', '{package}'"},
 		{"steps", "[go, test, -json, -count=1, -run, Neighbor], [go, test, -json, -count=1, '{args}']", "-run, '{test_re}', '{package}'"},
+		{"loose", "[go, test, -json, -count=1, '{args}', ./...]", "-run, '{test_re}'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
+			if tc.name == "shellvar" {
+				t.Setenv("FILTER", ".")
+			}
 			p := newRecordProject(t, fmt.Sprintf(`verify: {full: [e2e]}
 tasks:
   e2e:
@@ -111,6 +117,9 @@ tasks:
     rerun: {task: e2e, args: [%s]}
     run: [%s]
 `, tc.args, tc.step))
+			if tc.name == "dotenv" {
+				p.write(".env", "GRAFT_TEST_FILTER=.\n")
+			}
 			p.write("go.mod", "module projectA\n\ngo 1.24\n")
 			const source = "package projectA\nimport \"testing\"\nfunc TestX(t *testing.T) {}\n"
 			p.write("x_test.go", source+"func TestXNeighbor(t *testing.T) {}\n")
