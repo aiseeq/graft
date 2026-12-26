@@ -135,6 +135,60 @@ func TestExecForm(t *testing.T) {
 	}
 }
 
+func TestExecFormOfShellPrograms(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, class, form string
+	}{
+		{"heredoc", "cat <<'EOF'\ngo build ./...\nEOF", "cat", "cat"},
+		{"command substitution", "x=$(go test ./... 2>&1); echo $x", "go test", "go test ./..."},
+		{"subshell", "(cd a && go test ./...)", "go test", "go test ./..."},
+		{"brace group", "{ go test ./...; }", "go test", "go test ./..."},
+		{"flock", "flock /tmp/l go test ./...", "go test", "go test ./..."},
+		{"positional", "go test $1", "go test", "go test ./api"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			argv := []string{"sh", "-c", tc.script}
+			if tc.name == "positional" {
+				argv = []string{"bash", "-o", "pipefail", "-c", tc.script, "_", "./api"}
+			}
+			class, form := execForm(argv)
+			if class != tc.class || form != tc.form {
+				t.Errorf("execForm(%q) = %q, %q; want %q, %q", argv, class, form, tc.class, tc.form)
+			}
+		})
+	}
+}
+
+func TestExecFormRunners(t *testing.T) {
+	for _, tc := range []struct {
+		argv        []string
+		class, form string
+	}{
+		{[]string{"pnpm", "dlx", "jest", "unit"}, "jest", "jest unit"},
+		{[]string{"npx", "jest", "unit"}, "jest", "jest unit"},
+		{[]string{"ssh", "pc", "go test ./..."}, "ssh pc", "ssh pc go test ./..."},
+		{[]string{"bash", "-c", `shift; "$@"`, "_", "skip", "go", "test", "./api"}, "go test", "go test ./api"},
+		{[]string{"timeout", "9", "bwrap", "--ro-bind", "/", "/", "--", "sh", "-c", `rm -f "$0"; exec "$@"`, "f", "go", "vet", "./..."}, "go vet", "go vet ./..."},
+		{[]string{"bwrap", "--ro-bind", "/", "/", "toolA"}, "bwrap", "bwrap / / toolA"},
+		{[]string{"sh", "-c", `make prep; "$@"; tidy log`, "_", "toolA", "check"}, "toolA check", "toolA check"},
+		{[]string{"sh", "-c", `echo "$@"; toolA check`, "_", "x"}, "toolA check", "toolA check"},
+		{[]string{"sh", "-c", `d=$(mktemp -d); trap 'rm -r "$d"' EXIT; toolA "$d/out"`}, "toolA", "toolA $d/out"},
+		{[]string{"sh", "-c", `echo "unclosed`}, "sh", "sh"},
+	} {
+		class, form := execForm(tc.argv)
+		if class != tc.class || form != tc.form {
+			t.Errorf("execForm(%q) = %q, %q; want %q, %q", tc.argv, class, form, tc.class, tc.form)
+		}
+	}
+}
+
+func TestExecLightSubstitutionIsNotRefused(t *testing.T) {
+	class, form := execForm([]string{"sh", "-c", `d=$(mktemp -d); ls "$d"; rmdir "$d"; echo ok`})
+	if class == "-d)" || class == "" {
+		t.Fatalf("shell class = %q, form %q", class, form)
+	}
+}
+
 func TestExecFormPrefersHeavyHistoricalClassInsideWrapper(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	path, err := stats.Path()

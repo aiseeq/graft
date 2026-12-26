@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
@@ -26,7 +29,7 @@ import (
 // segment of the script that does work, or from the command in its arguments
 // when the script runs "$@".
 func execForm(argv []string) (class, form string) {
-	return execFormPick(execWordCandidates(argv, 0), nil)
+	return execFormPick(execCalls(argv), nil)
 }
 
 // execFormWithHistory selects a command hidden in a shell wrapper when its
@@ -38,7 +41,7 @@ func execFormWithHistory(argv []string) (class, form string) {
 		limit = user.Limits.Light.Seconds()
 	}
 	if path, err := stats.Path(); err == nil {
-		for _, candidate := range execWordCandidates(argv, 0) {
+		for _, candidate := range execCalls(argv) {
 			candidateClass, _ := formFromWords(candidate)
 			if candidateClass == "" || rowsByClass[candidateClass] {
 				continue
@@ -50,7 +53,115 @@ func execFormWithHistory(argv []string) (class, form string) {
 			}
 		}
 	}
-	return execFormPick(execWordCandidates(argv, 0), rowsByClass)
+	return execFormPick(execCalls(argv), rowsByClass)
+}
+
+// execCalls are the commands argv runs that do work, in order, with what
+// only starts them (env, nice, flock, sh -c, npx) taken off. Those ssh runs
+// are another machine's: the work is ssh itself. A trap's only clean up. A script whose work is its
+// arguments has them first. A script the parser refuses is the class sh, not
+// a piece of its text.
+func execCalls(argv []string) [][]string {
+	text := envs.QuoteArgs(argv)
+	var passed [][]string
+	words := stripCommandPrefixes(argv)
+	at, isScript := shellScriptAt(words)
+	if isScript {
+		var rest []string
+		text, rest = expandPositionals(words[at], words[min(at+2, len(words)):])
+		if len(rest) > 0 {
+			passed = execCalls(rest)
+		}
+	}
+	calls, err := shellcmd.Calls(text)
+	if err != nil && !isScript { //nolint:silent-error-handling // the words name the program without the parser
+		return [][]string{stripExecLaunchers(words)}
+	}
+	work := workOf(calls)
+	if len(passed) > 0 && slices.ContainsFunc(work, func(w []string) bool { return slices.Equal(w, passed[0]) }) {
+		return append(passed, work...)
+	}
+	if len(work) == 0 && isScript {
+		return [][]string{{"sh"}}
+	}
+	return work
+}
+
+// workOf are the words of the calls that do work of their own.
+func workOf(calls []shellcmd.Call) (work [][]string) {
+	for i := 0; i < len(calls); i++ {
+		call := &calls[i]
+		words := []string{call.Name}
+		for i, arg := range call.Args {
+			if !call.ArgStatic(i) {
+				arg = strings.ReplaceAll(arg, `"`, "") // kept as in the source
+			}
+			words = append(words, arg)
+		}
+		at, isShell := shellScriptAt(words)
+		switch {
+		case isShell && at+2 < len(words): // a script with arguments
+			work = append(work, execCalls(words)...)
+		case call.Name == "ssh":
+			work = append(work, words)
+		case call.Name == "trap":
+		case execNoop[call.Name] || startsNext(calls[i:]):
+			continue
+		default:
+			if words = stripExecLaunchers(words); len(words) > 0 {
+				work = append(work, words)
+			}
+		}
+		// What it starts is already seen to.
+		for i+1 < len(calls) && len(calls[i+1].Via) > len(call.Via) {
+			i++
+		}
+	}
+	return work
+}
+
+// startsNext tells whether the first call only starts the next one.
+func startsNext(calls []shellcmd.Call) bool {
+	if len(calls) < 2 || calls[1].Name == "" {
+		return false
+	}
+	depth := len(calls[0].Via)
+	return len(calls[1].Via) > depth && calls[1].Via[depth] == calls[0].Name
+}
+
+// execNoop are the commands that prepare the shell or do no work of their
+// own; "" is a name the script computes.
+var execNoop = flagSet("", "cd", "set", "unset", "export", "shift", "wait", "exec", "env", "command", "mktemp",
+	"echo", "printf", "date", "true", "false", ":", "exit", "test", "[", "which", "type", "read")
+
+// positionalRE are, in a script, a shift with its count, the arguments as a
+// whole and one of them.
+var positionalRE = regexp.MustCompile(`(?m)(?:^|[;&])[ \t]*shift\b(?:[ \t]+([0-9]+))?|"\$@"|\$@|"\$\{?([1-9])\}?"|\$\{?([1-9])\}?`)
+
+// expandPositionals puts the arguments of a script in the place of $1 and
+// "$@", as many shifts before them taken off, and returns those "$@" stood
+// for last.
+func expandPositionals(script string, args []string) (text string, all []string) {
+	text = positionalRE.ReplaceAllStringFunc(script, func(ref string) string {
+		m := positionalRE.FindStringSubmatch(ref)
+		switch {
+		case strings.Contains(ref, "$@"):
+			all = args
+			return envs.QuoteArgs(args)
+		case m[2]+m[3] == "": // shift
+			n, err := strconv.Atoi(cmp.Or(m[1], "1"))
+			if err == nil {
+				args = args[min(n, len(args)):]
+			}
+			return ref
+		}
+		n := int((m[2] + m[3])[0] - '1')
+		if n >= len(args) {
+			return ref
+		}
+		return envs.Quote(args[n])
+	})
+	return text, all
 }
 
 func execFormPick(candidates [][]string, heavyHistory map[string]bool) (class, form string) {
@@ -159,122 +270,6 @@ func flagSet(names ...string) map[string]bool {
 // test, run or test:unit, not a flag, a path, a redirection or a value.
 var subcommandWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]*$`)
 
-// shellScriptDepth bounds sh -c nested in sh -c.
-const shellScriptDepth = 4
-
-// execWordCandidates returns executable commands in shell order, with
-// prefixes and no-op setup commands removed. Class selection prefers a
-// known runner or a class with heavy history from this list.
-func execWordCandidates(argv []string, depth int) [][]string {
-	if commandV(argv) {
-		return nil
-	}
-	words := stripCommandPrefixes(argv)
-	if isExecNoop(words) {
-		return nil
-	}
-	script, ok := shellScript(words)
-	if !ok || depth >= shellScriptDepth {
-		return [][]string{stripExecLaunchers(words)}
-	}
-	args := shellPositionals(words)
-	script = expandShellPositionals(script, args)
-	var candidates [][]string
-	for _, segment := range shellSegments(script) {
-		segment = dropRedirections(segment)
-		if len(segment) > 0 && segment[0] == "for" {
-			continue
-		}
-		for len(segment) > 0 && shellControl[segment[0]] {
-			segment = segment[1:]
-		}
-		if len(segment) > 0 && segment[0] == "shift" {
-			args = args[min(shiftCount(segment), len(args)):]
-			continue
-		}
-		if isExecNoop(segment) || shellSetup[segment[0]] {
-			continue
-		}
-		// A script that runs its arguments is a wrapper: the work is theirs.
-		if command := stripCommandPrefixes(segment); len(args) > 0 && len(command) > 0 && command[0] == "$@" {
-			return execWordCandidates(slices.Concat(args, command[1:]), depth+1)
-		}
-		for _, command := range execWordCandidates(segment, depth+1) {
-			if len(command) > 0 {
-				candidates = append(candidates, command)
-			}
-		}
-	}
-	if len(candidates) > 0 {
-		return candidates
-	}
-	return [][]string{{"sh"}}
-}
-
-// shiftCount is how many arguments the words of a shift take off.
-func shiftCount(words []string) int {
-	if len(words) > 1 {
-		if n, err := strconv.Atoi(words[1]); err == nil && n >= 0 {
-			return n
-		}
-	}
-	return 1
-}
-
-func shellPositionals(words []string) []string {
-	_, ok := shellScript(words)
-	if !ok {
-		return nil
-	}
-	i := 1
-	for ; i < len(words); i++ {
-		w := words[i]
-		if w == "--" || w == "-" || !strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "+") {
-			break
-		}
-		if strings.ContainsRune(w[1:], 'c') {
-			break
-		}
-	}
-	i++ // script
-	if i >= len(words) {
-		return nil
-	}
-	i++ // shell's $0
-	if i < len(words) {
-		i++
-	}
-	return words[i:]
-}
-
-var shellPositionalRE = regexp.MustCompile(`\$([1-9][0-9]*)`)
-
-func expandShellPositionals(script string, args []string) string {
-	return shellPositionalRE.ReplaceAllStringFunc(script, func(ref string) string {
-		n, ok := shellPositionalIndex(ref)
-		if !ok {
-			return ref
-		}
-		if n > 0 && n <= len(args) {
-			return args[n-1]
-		}
-		return ref
-	})
-}
-
-func shellPositionalIndex(ref string) (int, bool) {
-	const maxInt = int(^uint(0) >> 1)
-	n := 0
-	for _, digit := range ref[1:] {
-		d := int(digit - '0')
-		if d < 0 || d > 9 || n > (maxInt-d)/10 {
-			return 0, false
-		}
-		n = n*10 + d
-	}
-	return n, true
-}
-
 func knownRunner(words []string) bool {
 	if len(words) == 0 {
 		return false
@@ -288,53 +283,24 @@ func noSubcommandClass(program string) bool {
 	return program == "jest"
 }
 
-func commandV(words []string) bool {
-	return len(words) >= 2 && filepath.Base(words[0]) == "command" && words[1] == "-v"
-}
-
-func isExecNoop(words []string) bool {
-	if len(words) == 0 {
-		return true
-	}
-	switch filepath.Base(words[0]) {
-	case "echo", "printf", "date", "true", "false", ":", "exit", "command", "test", "[", "which", "type", "read":
-		return true
-	}
-	return false
-}
-
-var shellControl = map[string]bool{"if": true, "then": true, "elif": true, "else": true, "fi": true, "while": true, "until": true, "for": true, "do": true, "done": true, "!": true}
-
-// redirection is a shell redirection word: its operator, with the target
-// attached (>out, 2>&1) or in the next word (> out).
-var redirection = regexp.MustCompile(`^[0-9]*(&>>?|>>?&?|<<?&?|<>)`)
-
-// dropRedirections takes the redirections out of a segment's words, so that
-// 2>&1 or > log does not split one command into two forms.
-func dropRedirections(words []string) []string {
-	kept := make([]string, 0, len(words))
-	for i := 0; i < len(words); i++ {
-		operator := redirection.FindString(words[i])
-		if operator == "" {
-			kept = append(kept, words[i])
-			continue
-		}
-		if operator == words[i] {
-			i++
-		}
-	}
-	return kept
-}
-
-// shellSetup are the commands of a script segment that prepare the shell and
-// do no work of their own.
-var shellSetup = map[string]bool{"cd": true, "set": true, "unset": true, "export": true}
-
 // shellScript returns the script of sh -c or bash -c, with the shell's own
 // options before it (-e, -l, -o pipefail, --login) taken off.
 func shellScript(words []string) (string, bool) {
-	if shell := filepath.Base(words[0]); shell != "sh" && shell != "bash" {
+	i, ok := shellScriptAt(words)
+	if !ok {
 		return "", false
+	}
+	return words[i], true
+}
+
+// shellScriptAt is where shellScript's script is in words; the shell's $0
+// and the script's arguments follow it.
+func shellScriptAt(words []string) (int, bool) {
+	if len(words) == 0 {
+		return 0, false
+	}
+	if shell := filepath.Base(words[0]); shell != "sh" && shell != "bash" {
+		return 0, false
 	}
 	hasC := false
 	i := 1
@@ -358,107 +324,9 @@ func shellScript(words []string) (string, bool) {
 		}
 	}
 	if !hasC || i >= len(words) || words[i] == "--" {
-		return "", false
+		return 0, false
 	}
-	return words[i], true
-}
-
-// shellSegments splits a script into the words of its simple commands, at
-// ;, &&, ||, | and newlines, with quotes and backslashes resolved. A
-// redirection such as 2>&1 stays a word; a comment is dropped.
-func shellSegments(script string) [][]string {
-	l := shellLexer{rs: []rune(script)}
-	for ; l.i < len(l.rs); l.i++ {
-		l.step()
-	}
-	l.endSegment()
-	return l.segments
-}
-
-// shellLexer is the state of shellSegments: the script, the position, and
-// the word and segment being built.
-type shellLexer struct {
-	rs       []rune
-	i        int
-	segments [][]string
-	words    []string
-	word     strings.Builder
-	inWord   bool
-}
-
-// step reads the rune at l.i, and the runes of a quote or escape it starts.
-func (l *shellLexer) step() {
-	c := l.rs[l.i]
-	switch {
-	case c == '\\' && l.i+1 < len(l.rs):
-		l.i++
-		if l.rs[l.i] != '\n' {
-			l.add(l.rs[l.i])
-		}
-	case c == '\'':
-		l.inWord = true
-		for l.i++; l.i < len(l.rs) && l.rs[l.i] != '\''; l.i++ {
-			l.word.WriteRune(l.rs[l.i])
-		}
-	case c == '"':
-		l.doubleQuoted()
-	case c == ' ' || c == '\t':
-		l.endWord()
-	case c == '\n' || c == ';' || c == '|':
-		l.endSegment()
-	case c == '&':
-		l.ampersand()
-	case c == '#' && !l.inWord:
-		for l.i+1 < len(l.rs) && l.rs[l.i+1] != '\n' {
-			l.i++
-		}
-	default:
-		l.add(c)
-	}
-}
-
-func (l *shellLexer) add(c rune) {
-	l.word.WriteRune(c)
-	l.inWord = true
-}
-
-// doubleQuoted reads a "…" string, where a backslash escapes only ", \, $
-// and a backquote.
-func (l *shellLexer) doubleQuoted() {
-	l.inWord = true
-	for l.i++; l.i < len(l.rs) && l.rs[l.i] != '"'; l.i++ {
-		if l.rs[l.i] == '\\' && l.i+1 < len(l.rs) && strings.ContainsRune("\"\\$`", l.rs[l.i+1]) {
-			l.i++
-		}
-		l.word.WriteRune(l.rs[l.i])
-	}
-}
-
-// ampersand ends the segment at && and &, but keeps the & of a redirection
-// such as 2>&1 or &>file in its word.
-func (l *shellLexer) ampersand() {
-	current := l.word.String()
-	if strings.HasSuffix(current, ">") || strings.HasSuffix(current, "<") || l.i+1 < len(l.rs) && l.rs[l.i+1] == '>' {
-		l.add('&')
-		return
-	}
-	l.endSegment()
-}
-
-func (l *shellLexer) endWord() {
-	if l.inWord {
-		l.words = append(l.words, l.word.String())
-		l.word.Reset()
-		l.inWord = false
-	}
-}
-
-func (l *shellLexer) endSegment() {
-	l.endWord()
-	if len(l.words) > 0 {
-		l.segments = append(l.segments, l.words)
-	}
-	l.words = nil
+	return i, true
 }
 
 // stripCommandPrefixes takes off what only starts the command: variable
