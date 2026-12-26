@@ -425,7 +425,8 @@ type gatePassState struct {
 	root                 string // the checkout the keys name, see gatePassKeyForRoot
 	key, dir, head, tree string
 	config               []byte
-	install              bool // the pass is for an install from this tree
+	parts                map[string]string // of the key
+	install              bool              // the pass is for an install from this tree
 	// commitKey is the part commitPart of the key; ofCommit says that a pass of
 	// the commit will do, commitOnly that the checkout goes after this run.
 	commitKey            string
@@ -573,7 +574,7 @@ func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("reading HEAD tree: %w", err)
 	}
-	return gatePassState{root: root, key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes, commitKey: parts[commitPart]}, nil
+	return gatePassState{root: root, key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes, parts: parts, commitKey: parts[commitPart]}, nil
 }
 
 func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) error {
@@ -724,6 +725,7 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		return
 	}
 	if key != state.key {
+		a.passNotKept(fmt.Errorf("%s changed while it ran", changedGateParts(state.parts, parts)))
 		return
 	}
 	now, err := hasIgnoredSources(repo, cfg)
@@ -752,6 +754,24 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 
 func (a *App) passNotUsed(err error) {
 	fmt.Fprintf(a.Stderr, "graft: gate: pass not used: %v\n", err)
+}
+
+// changedGateParts names what differs between the keys of a gate at its start
+// and at its end.
+func changedGateParts(before, after map[string]string) string {
+	names := map[string]string{"tools": "the version of a tool", "env": "the environment of Go", "inputs": "an input of a task"}
+	var changed []string
+	for _, part := range slices.Sorted(maps.Keys(after)) {
+		if part == commitPart || before[part] == after[part] {
+			continue
+		}
+		name := names[part]
+		if name == "" {
+			name = "the " + part
+		}
+		changed = append(changed, name)
+	}
+	return strings.Join(changed, ", ")
 }
 
 func (a *App) passNotKept(err error) {

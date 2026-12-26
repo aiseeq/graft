@@ -1201,3 +1201,25 @@ func TestInstallAtAVersionTagKeepsTheReleasedModules(t *testing.T) {
 		t.Errorf("install past the tag made no raise over %s\n%s", next, a.stderr.String())
 	}
 }
+
+// A gate whose tools or inputs changed while it ran keeps no pass, and says
+// what changed: the next gate of the commit runs in full.
+func TestGatePassNotKeptNamesWhatChanged(t *testing.T) {
+	a, repo, _ := mergeApp(t, "true")
+	var stderr strings.Builder
+	a.Stderr = &stderr
+	version := "1.0"
+	gatePassKeyHook = func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error) {
+		return "key-" + version, map[string]string{"tree": "same", "tools": version, commitPart: version}, nil
+	}
+	t.Cleanup(func() { gatePassKeyHook = nil })
+	cfg := &config.Config{}
+	base, _ := gateBase(repo, cfg, "")
+	run := func() error { version = "1.1"; return nil }
+	if err := a.cachedGate(t.Context(), repo, cfg, &tasks.Runner{GraftVersion: "synthetic"}, base, gateOnDemand, run); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr.String(), "the pass is not kept: the version of a tool changed while it ran\n") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
