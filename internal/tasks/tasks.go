@@ -251,9 +251,11 @@ type Runner struct {
 	// goEnvFlags is GOFLAGS of the go env file, once read: goEnvRead.
 	goEnvFlags string
 	goEnvRead  bool
-	version    *string
-	testDB     *TestDB
-	confirmed  bool
+	// memoryProject is what Git said of memoryRoot for hostWroteMemoryProject.
+	memoryRoot, memoryProject string
+	version                   *string
+	testDB                    *TestDB
+	confirmed                 bool
 	// ConfirmTask is replaceable by tests; nil uses sudo.
 	ConfirmTask func(context.Context, string, io.Writer) error
 	// ConfirmDeploy and RefuseSudo allow the same checks to be tested without sudo.

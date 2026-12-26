@@ -807,10 +807,13 @@ func (r *Runner) hostWroteMemoryProject() string {
 	if r.NoTree {
 		return r.project() // asking Git on remote_heavy's host counts as the step using it
 	}
-	if repo, err := gitx.Open(r.Root); err == nil && repo.CommonDir != "" {
-		return repo.CommonDir
+	if r.memoryProject == "" || r.memoryRoot != r.Root {
+		r.memoryRoot, r.memoryProject = r.Root, r.project()
+		if repo, err := gitx.Open(r.Root); err == nil && repo.CommonDir != "" {
+			r.memoryProject = repo.CommonDir
+		}
 	}
-	return r.project()
+	return r.memoryProject
 }
 
 // pathStepTextHostWroteMemoryKey builds the path-based key used by existing
