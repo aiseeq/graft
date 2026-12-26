@@ -115,6 +115,16 @@ func TestMergeOwnerMarkerFormat(t *testing.T) {
 	}
 }
 
+func TestMergeOwnerCutMarkerIsUnreadable(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, mergeOwnerFile), fmt.Appendf(nil, "%d\n%s\n12", os.Getpid(), root), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, err := readMergeOwner(root); err == nil {
+		t.Fatalf("a marker cut in its start time was read as %+v", owner)
+	}
+}
+
 func writeTestMergeOwner(root, commonDir string, pid int, start uint64) error {
 	return os.WriteFile(filepath.Join(root, mergeOwnerFile), fmt.Appendf(nil, "%d\n%s\n%d\n", pid, commonDir, start), 0o600)
 }
