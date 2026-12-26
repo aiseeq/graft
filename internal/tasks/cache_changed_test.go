@@ -21,7 +21,7 @@ func TestChangedInputsAreNamed(t *testing.T) {
 		{"ignored", "echo x > .git/other", ""},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
-			p := newCheckProject(t, "cache_exclude: [notes.md]\ntasks:\n  unit:\n    cache: {commands: [[cat, .git/input]]}\n    run: [{sh: '"+tc.step+"'}]\n")
+			p := newRecordProject(t, "cache_exclude: [notes.md]\ntasks:\n  unit:\n    cache: {commands: [[cat, .git/input]]}\n    run: [{sh: '"+tc.step+"'}]\n")
 			p.write("kept.go", "package projectA\n")
 			p.write(".git/input", "1\n")
 			var out bytes.Buffer
@@ -40,7 +40,7 @@ func TestChangedInputsAreNamed(t *testing.T) {
 // The record of a check covers the whole tree: a file only another check
 // claims is named too.
 func TestChangedInputsOfARecordAreNamed(t *testing.T) {
-	p := newCheckProject(t, "verify: {full: [unit, docs]}\ntasks:\n  docs:\n    cache: {paths: [run-output], skip: false}\n    run: [[true]]\n  unit:\n    cache: {paths: ['*.go'], commands: [[cat, .git/input]], skip: false}\n    run: [{sh: 'echo x > run-output; echo x >> .git/input'}]\n")
+	p := newRecordProject(t, "verify: {full: [unit, docs]}\ntasks:\n  docs:\n    cache: {paths: [run-output], skip: false}\n    run: [[true]]\n  unit:\n    cache: {paths: ['*.go'], commands: [[cat, .git/input]], skip: false}\n    run: [{sh: 'echo x > run-output; echo x >> .git/input'}]\n")
 	p.write(".git/input", "1\n")
 	var out bytes.Buffer
 	r := NewRunner(p.root, p.cfg, &out, &out)
@@ -57,7 +57,7 @@ func TestChangedInputsOfARecordAreNamed(t *testing.T) {
 // a dependency changes are told apart; the value of the variable is not said.
 func TestInputsChangedByADependencyAreNamed(t *testing.T) {
 	long := strings.Repeat("x", 80)
-	p := newCheckProject(t, `verify: {full: [unit]}
+	p := newRecordProject(t, `verify: {full: [unit]}
 tasks:
   dep:
     cache: {paths: ['*.go'], skip: false}

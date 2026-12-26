@@ -762,7 +762,7 @@ func changedGateParts(before, after map[string]string) string {
 	names := map[string]string{"tools": "the version of a tool", "env": "the environment of Go", "inputs": "an input of a task"}
 	var changed []string
 	for _, part := range slices.Sorted(maps.Keys(after)) {
-		if part == commitPart || before[part] == after[part] {
+		if old, had := before[part]; part == commitPart || had && old == after[part] {
 			continue
 		}
 		name := names[part]

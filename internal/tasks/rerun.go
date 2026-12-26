@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -120,6 +121,7 @@ func rerunArgs(spec *config.Rerun, test taskcache.Test) []string {
 type workLine struct {
 	runner           *Runner
 	dir, head, whole string
+	ancestors        map[[2]string]bool // the answers of isAncestor so far
 }
 
 func (l workLine) includes(e taskcache.Entry) bool {
@@ -132,11 +134,26 @@ func (l workLine) includes(e taskcache.Entry) bool {
 	if e.Head == "" || l.head == "" {
 		return false
 	}
-	ok, err := l.runner.Repo.IsAncestor(e.Head, l.head)
-	return err == nil && ok
+	return l.isAncestor(e.Head, l.head)
 }
 
+func (l workLine) isAncestor(older, newer string) bool {
+	pair := [2]string{older, newer}
+	is, known := l.ancestors[pair]
+	if !known {
+		ok, err := l.runner.Repo.IsAncestor(older, newer)
+		is = err == nil && ok
+		l.ancestors[pair] = is
+	}
+	return is
+}
+
+// lastFailure is the run of task name that failed last on this line of work
+// and is not settled by a full pass; of a task of verify.subsets, subsetFailure.
 func (l workLine) lastFailure(name string) (taskcache.Entry, error) {
+	if l.runner.onlySubset(name) {
+		return l.subsetFailure(name)
+	}
 	var failure taskcache.Entry
 	var passes []taskcache.Entry
 	err := taskcache.VisitRuns(l.dir, name, l.runner.recordRepo(), func(e taskcache.Entry) bool {
@@ -167,6 +184,130 @@ func (l workLine) lastFailure(name string) (taskcache.Entry, error) {
 	return failure, err
 }
 
+// onlySubset says that verify asks for no run of task name: it is in
+// verify.subsets, and no task of verify.full depends on it.
+func (r *Runner) onlySubset(name string) bool {
+	v := r.Config.Verify
+	return v != nil && slices.Contains(v.Subsets, name) && !slices.Contains(r.verifyTasks(), name)
+}
+
+// subsetFailure is the last failed run of task name of verify.subsets, with
+// all the tests of the task that failed on this line of work and did not pass
+// since. A full run may never come, so the pass of a test itself settles it,
+// alone or among others, also when the tree has changed since.
+func (l workLine) subsetFailure(name string) (taskcache.Entry, error) {
+	settled := &subsetPasses{line: l, at: map[testPlace]time.Time{}, again: map[taskcache.Test]time.Time{}}
+	if spec := l.runner.Config.Tasks[name].RerunTemplate(name); spec != nil && spec.Task != name {
+		err := taskcache.VisitRuns(l.dir, spec.Task, l.runner.recordRepo(), func(e taskcache.Entry) bool {
+			settled.note(e)
+			if e.RerunOf == name && l.includes(e) {
+				settled.failedAgain(e)
+			}
+			return true
+		})
+		if err != nil {
+			return taskcache.Entry{}, err
+		}
+	}
+	var failure taskcache.Entry
+	var open []taskcache.Test
+	var skips [][]taskcache.Test // of the full passes
+	err := taskcache.VisitRuns(l.dir, name, l.runner.recordRepo(), func(e taskcache.Entry) bool {
+		settled.note(e)
+		if !l.includes(e) {
+			return true
+		}
+		if e.Full && e.Result == stats.ResultPass {
+			skips = append(skips, e.Skipped)
+			return len(e.Skipped) > 0
+		}
+		// A broken selector is not a new failure of the requested test.
+		if e.Result != stats.ResultFail || len(e.RerunMissed) != 0 {
+			return true
+		}
+		for _, test := range e.Failed {
+			if slices.Contains(open, test) || settled.since(test, e) ||
+				slices.ContainsFunc(skips, func(skipped []taskcache.Test) bool { return !slices.Contains(skipped, test) }) {
+				continue
+			}
+			open = append(open, test)
+			if failure.Record == nil {
+				failure = e
+			}
+		}
+		return true
+	})
+	if failure.Record != nil {
+		record := *failure.Record
+		record.Failed = open
+		failure.Record = &record
+	}
+	return failure, err
+}
+
+// testPlace is a test and the commit under the dirty worktree it passed in, ""
+// for a pass on the line of work.
+type testPlace struct {
+	test taskcache.Test
+	head string
+}
+
+// subsetPasses keeps when each test passed last, and when a rerun by another
+// task failed last.
+type subsetPasses struct {
+	line  workLine
+	heads []string // of the dirty worktrees with a pass
+	at    map[testPlace]time.Time
+	again map[taskcache.Test]time.Time
+}
+
+// note keeps the passes of e. Those of another dirty worktree of this line of
+// work count too: the fix is tested before it is committed.
+func (p *subsetPasses) note(e taskcache.Entry) {
+	head := ""
+	if !p.line.includes(e) {
+		if !e.Dirty || e.Head == "" || !p.line.isAncestor(e.Head, p.line.head) {
+			return
+		}
+		head = e.Head
+		if !slices.Contains(p.heads, head) {
+			p.heads = append(p.heads, head)
+		}
+	}
+	red := map[taskcache.Test]bool{}
+	for _, id := range slices.Concat(e.Failed, e.Flaky) {
+		for _, test := range append(goParents(id), id) {
+			red[test] = true
+		}
+	}
+	for _, id := range e.Passed {
+		for _, test := range append(goParents(id), id) {
+			if place := (testPlace{test, head}); !red[test] && p.at[place].Before(e.Time) {
+				p.at[place] = e.Time
+			}
+		}
+	}
+}
+
+func (p *subsetPasses) failedAgain(e taskcache.Entry) {
+	for _, test := range e.Failed {
+		if p.again[test].Before(e.Time) {
+			p.again[test] = e.Time
+		}
+	}
+}
+
+// since says that test passed after it failed in the run e.
+func (p *subsetPasses) since(test taskcache.Test, e taskcache.Entry) bool {
+	failed := e.Time
+	if again := p.again[test]; again.After(failed) {
+		failed = again
+	}
+	return p.at[testPlace{test, ""}].After(failed) || slices.ContainsFunc(p.heads, func(head string) bool {
+		return p.at[testPlace{test, head}].After(failed) && p.line.isAncestor(e.Head, head)
+	})
+}
+
 func (r *Runner) currentLine() (workLine, error) {
 	dir, err := taskcache.Dir()
 	if err != nil {
@@ -181,7 +322,7 @@ func (r *Runner) currentLine() (workLine, error) {
 
 func (r *Runner) lineOn(dir string, tree *gitx.Content) (workLine, error) {
 	whole, err := r.wholeTree(tree)
-	return workLine{runner: r, dir: dir, head: tree.Head, whole: whole}, err
+	return workLine{runner: r, dir: dir, head: tree.Head, whole: whole, ancestors: map[[2]string]bool{}}, err
 }
 
 // Only Rerun constructs this request. Ordinary task arguments never grant

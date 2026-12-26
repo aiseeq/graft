@@ -15,7 +15,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
 
-func (p *checkProject) record(name string, ago time.Duration, result string, args []string, tests ...taskcache.Test) {
+func (p *recordProject) record(name string, ago time.Duration, result string, args []string, tests ...taskcache.Test) {
 	p.t.Helper()
 	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
 	defer r.Close()
@@ -60,7 +60,7 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 		{"--grep", "{test_re}", `(?:^| )e2e/login\.spec\.ts Login Recovery v2\.0 accepts a code(?: @\S+)*$`},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
-			p := newCheckProject(t, webRerun)
+			p := newRecordProject(t, webRerun)
 			p.write("run.sh", "cp report \"$GRAFT_TEST_REPORT\"\nexit 1\n")
 			p.write("report", `{"suites":[{"file":"e2e/login.spec.ts","suites":[
 				{"title":"Login","suites":[{"title":"Recovery v2.0","specs":[
@@ -89,7 +89,7 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 }
 
 func TestRerunVerifyOrder(t *testing.T) {
-	p := newCheckProject(t, webRerun)
+	p := newRecordProject(t, webRerun)
 	x := taskcache.Test{"playwright", "e2e/login.spec.ts", "[browser] wrong code keeps status"}
 	args := []string{`e2e/login\.spec\.ts`, "--grep", `(?:^| )e2e/login\.spec\.ts wrong code keeps status(?: @\S+)*$`}
 	p.record("e2e", 12*time.Minute, stats.ResultFail, nil, x)
@@ -127,7 +127,7 @@ func TestRerunVerifyOrder(t *testing.T) {
 // TestRerunOlderFailureSkippedByThePass: a whole pass settles the failure it
 // ran and not an older one of a test it skipped.
 func TestRerunOlderFailureSkippedByThePass(t *testing.T) {
-	p := newCheckProject(t, webRerun)
+	p := newRecordProject(t, webRerun)
 	older := taskcache.Test{"playwright", "e2e/login.spec.ts", "[browser] older failure"}
 	newer := taskcache.Test{"playwright", "e2e/login.spec.ts", "[browser] newer failure"}
 	p.record("e2e", 3*time.Minute, stats.ResultFail, nil, older)
@@ -159,7 +159,7 @@ tasks:
 `
 
 func TestRerunDefaultAndLimit(t *testing.T) {
-	p := newCheckProject(t, goRerun)
+	p := newRecordProject(t, goRerun)
 	var failed []taskcache.Test
 	for _, name := range []string{"X/a", "X/b", "B", "C", "D", "E", "F", "G"} {
 		failed = append(failed, taskcache.Test{"go", "projectA", name})
@@ -210,7 +210,7 @@ tasks:
 }
 
 func TestRerunPassedAloneExactTests(t *testing.T) {
-	p := newCheckProject(t, goRerun)
+	p := newRecordProject(t, goRerun)
 	x := taskcache.Test{"go", "projectA", "TestX"}
 	args := []string{"-run", "^TestX$", "projectA"}
 	p.record("e2e", 3*time.Minute, stats.ResultFail, nil, x)
@@ -247,7 +247,7 @@ tasks:
 }
 
 func TestRerunSeparateTask(t *testing.T) {
-	p := newCheckProject(t, `verify: {full: [e2e]}
+	p := newRecordProject(t, `verify: {full: [e2e]}
 tasks:
   e2e:
     tests: jest
@@ -285,7 +285,7 @@ tasks:
 }
 
 func TestRerunUndeclared(t *testing.T) {
-	p := newCheckProject(t, `verify: {full: [e2e]}
+	p := newRecordProject(t, `verify: {full: [e2e]}
 tasks:
   e2e: {tests: go, run: [[go, test, -json], [sh, run.sh, '{args}']]}
 `)
@@ -310,13 +310,13 @@ func TestRerunWorkLine(t *testing.T) {
 		want bool
 	}{{"ancestor", true}, {"unrelated", false}, {"other dirty worktree", false}, {"same dirty worktree", true}, {"same content", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := newCheckProject(t, goRerun)
+			p := newRecordProject(t, goRerun)
 			commit := func(root string) {
 				gittest.Run(t, root, "add", "-A")
 				gittest.Run(t, root, "commit", "-qm", "PROJ-123")
 			}
 			commit(p.root)
-			other := &checkProject{t, filepath.Join(t.TempDir(), "other"), p.cfg}
+			other := &recordProject{t, filepath.Join(t.TempDir(), "other"), p.cfg}
 			gittest.Run(t, p.root, "worktree", "add", "-q", "--detach", other.root, "HEAD")
 			if tc.name != "ancestor" {
 				other.write("fix", "X")

@@ -303,14 +303,7 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 		}
 		whole := r.verifyCommand(ctx, name, full)
 		if needed {
-			rev := shortRevision(failure.Head)
-			if rev == "" {
-				rev = "unborn"
-			}
-			if failure.Dirty {
-				rev += " dirty"
-			}
-			fmt.Fprintf(out, "%s failed on %s (%s ago) and has not passed on this tree:\n", name, rev, ago(failure.Time))
+			fmt.Fprintf(out, "%s and has not passed on this tree:\n", failedOn(failure))
 			tasks = append(tasks, nextRun{task: name, command: whole})
 		}
 		commands, err := l.retryCommands(ctx, failure, whole, full, needed, out)
@@ -321,6 +314,13 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 			singles = append(singles, nextRun{task: name, command: command})
 		}
 	}
+	if !full {
+		subsets, err := l.showSubsets(ctx, out)
+		if err != nil {
+			return nil, err
+		}
+		singles = append(singles, subsets...)
+	}
 	next := slices.Concat(singles, tasks, others)
 	for i, n := range next {
 		if len(tasks) > 0 {
@@ -330,6 +330,59 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 		}
 	}
 	return next, nil
+}
+
+// showSubsets tells of the failed tests of the tasks of verify.subsets that
+// verify asks no run of, and returns their reruns.
+func (l workLine) showSubsets(ctx context.Context, out io.Writer) ([]nextRun, error) {
+	r := l.runner
+	var next []nextRun
+	for _, name := range r.Config.Verify.Subsets {
+		if !r.onlySubset(name) {
+			continue
+		}
+		failure, err := l.subsetFailure(name)
+		if err != nil {
+			return nil, err
+		}
+		if failure.Record == nil {
+			continue
+		}
+		fmt.Fprintf(out, "%s; not passed since:\n", failedOn(failure))
+		spec := r.Config.Tasks[name].RerunTemplate(name)
+		if spec == nil {
+			for _, test := range failure.Failed {
+				fmt.Fprintf(out, "  failed: %s\n", strings.Join(test[:], " "))
+			}
+			fmt.Fprintf(out, "%s: rerun is not declared\n", name)
+			continue
+		}
+		runs, more := singleRuns(spec, failure.Failed)
+		for _, run := range runs {
+			for _, test := range run.tests {
+				fmt.Fprintf(out, "  failed: %s\n", strings.Join(test[:], " "))
+			}
+		}
+		if more > 0 {
+			fmt.Fprintf(out, "%s: %d more failed tests\n", name, more)
+		}
+		command := r.verifyInvocation(ctx, name, spec.Task, false)
+		for _, run := range runs {
+			next = append(next, nextRun{task: name, command: command + " --rerun " + envs.Quote(run.selector)})
+		}
+	}
+	return next, nil
+}
+
+func failedOn(failure taskcache.Entry) string {
+	rev := shortRevision(failure.Head)
+	if rev == "" {
+		rev = "unborn"
+	}
+	if failure.Dirty {
+		rev += " dirty"
+	}
+	return fmt.Sprintf("%s failed on %s (%s ago)", failure.Task, rev, ago(failure.Time))
 }
 
 func ago(at time.Time) string {

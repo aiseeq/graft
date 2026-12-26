@@ -97,7 +97,7 @@ func TestJestArgumentsLeftAlone(t *testing.T) {
 // The step gets the arguments of jest, in its argv and in its shell line.
 func TestJestStepSelectsInsideTheTree(t *testing.T) {
 	for _, run := range []string{"[sh, run.sh, '{args}']", "'sh run.sh {args}'"} {
-		p := newCheckProject(t, "tasks:\n  unit: {tests: jest, run: ["+run+"]}\n")
+		p := newRecordProject(t, "tasks:\n  unit: {tests: jest, run: ["+run+"]}\n")
 		p.write("run.sh", `printf '%s\n' "$@" > args
 printf '{"testResults":[{"name":"%s","status":"passed","assertionResults":[{"fullName":"x","status":"passed"}]}]}' "$PWD/a.test.js" > "$GRAFT_TEST_REPORT"
 `)

@@ -26,7 +26,7 @@ import (
 // Keep the synthetic deploy ahead of each arrival until we have seen the
 // ticket order. No assertion depends on how soon a goroutine runs.
 func TestRerunQueue(t *testing.T) {
-	p := newCheckProject(t, `verify: {full: [e2e]}
+	p := newRecordProject(t, `verify: {full: [e2e]}
 tasks:
   e2e:
     heavy: true
@@ -152,7 +152,7 @@ tasks:
 }
 
 func TestRerunRemoteAlways(t *testing.T) {
-	p := newCheckProject(t, `verify: {full: [e2e]}
+	p := newRecordProject(t, `verify: {full: [e2e]}
 remote_heavy: {host: pc, when: always, up: [true], run: [sh, .git/pc]}
 tasks:
   e2e:
@@ -278,7 +278,7 @@ func TestRerunMismatch(t *testing.T) {
 		{"empty", "", "selected 0 tests"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := newCheckProject(t, `verify: {full: [unit, e2e]}
+			p := newRecordProject(t, `verify: {full: [unit, e2e]}
 remote_heavy: {host: pc, when: always, up: [true], run: [sh, .git/pc]}
 tasks:
   unit: {run: [[true]]}

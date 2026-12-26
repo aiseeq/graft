@@ -23,7 +23,7 @@ import (
 
 // Observe admissions directly so an unwanted wait in a dependency fails
 // the test without relying on how fast the machine drains a queue.
-func (p *checkProject) attemptRerun(want ...string) string {
+func (p *recordProject) attemptRerun(want ...string) string {
 	p.t.Helper()
 	log, err := p.tryRerun(want...)
 	if err != nil {
@@ -32,7 +32,7 @@ func (p *checkProject) attemptRerun(want ...string) string {
 	return log
 }
 
-func (p *checkProject) tryRerun(want ...string) (string, error) { // graft:leak-ok a test type of this package
+func (p *recordProject) tryRerun(want ...string) (string, error) { // graft:leak-ok a test type of this package
 	t := p.t
 	t.Helper()
 	var log bytes.Buffer
@@ -102,7 +102,7 @@ func TestRerunWideStep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
-			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [e2e]}
+			p := newRecordProject(t, fmt.Sprintf(`verify: {full: [e2e]}
 tasks:
   e2e:
     tests: go
@@ -137,7 +137,7 @@ func TestRerunUnknownStepDisablesPriority(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
-			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [e2e]}
+			p := newRecordProject(t, fmt.Sprintf(`verify: {full: [e2e]}
 tasks:
   e2e:
     heavy: true
@@ -173,7 +173,7 @@ func TestRerunRecordFailure(t *testing.T) {
 			// Keep the deliberately corrupt record out of other tests' history.
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			guardMachine(t)
-			p := newCheckProject(t, `verify: {full: [e2e]}
+			p := newRecordProject(t, `verify: {full: [e2e]}
 tasks:
   e2e:
     heavy: true
@@ -268,7 +268,7 @@ func TestRerunDependencies(t *testing.T) {
 				deps, steps = "", "{task: unit}, "
 				order = []string{"e2e priority", "unit"}
 			}
-			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [unit,e2e]}
+			p := newRecordProject(t, fmt.Sprintf(`verify: {full: [unit,e2e]}
 tasks:
   unit:
     heavy: true
@@ -307,7 +307,7 @@ tasks:
 
 func TestRerunUnknownDependencyDisablesPriority(t *testing.T) {
 	guardMachine(t)
-	p := newCheckProject(t, `verify: {full: [unit, e2e]}
+	p := newRecordProject(t, `verify: {full: [unit, e2e]}
 tasks:
   unit:
     heavy: true
@@ -351,7 +351,7 @@ func TestRerunStepReports(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
-			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [unit, e2e]}
+			p := newRecordProject(t, fmt.Sprintf(`verify: {full: [unit, e2e]}
 tasks:
   unit:
     heavy: true
@@ -421,7 +421,7 @@ func TestRerunOfATableTest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
-			p := newCheckProject(t, "verify: {full: [e2e]}\ntasks:\n  e2e: {heavy: true, remote: false, tests: go, run: ["+tc.step+"]}\n")
+			p := newRecordProject(t, "verify: {full: [e2e]}\ntasks:\n  e2e: {heavy: true, remote: false, tests: go, run: ["+tc.step+"]}\n")
 			p.write("go.mod", "module projectA\n\ngo 1.24\n")
 			p.write("x_test.go", `package projectA
 import ("flag"; "strings"; "testing")
@@ -466,7 +466,7 @@ func TestNeighbor(t *testing.T) {}
 func TestRerunOfATestThatFailedItself(t *testing.T) {
 	guardMachine(t)
 	repair := filepath.Join(t.TempDir(), "repaired")
-	p := newCheckProject(t, "verify: {full: [e2e]}\ntasks:\n  e2e: {heavy: true, remote: false, tests: go, run: [[go, test, -json, -count=1, '{args}']]}\n")
+	p := newRecordProject(t, "verify: {full: [e2e]}\ntasks:\n  e2e: {heavy: true, remote: false, tests: go, run: [[go, test, -json, -count=1, '{args}']]}\n")
 	p.write("go.mod", "module projectA\n\ngo 1.24\n")
 	p.write("x_test.go", `package projectA
 import ("os"; "testing")
@@ -508,7 +508,7 @@ func TestRerunNestedWatch(t *testing.T) {
 	guardMachine(t)
 	parent := t.TempDir()
 	t.Setenv(rerunWatchEnv, parent)
-	p := newCheckProject(t, `verify: {full: [e2e]}
+	p := newRecordProject(t, `verify: {full: [e2e]}
 tasks:
   unit:
     remote: false
@@ -539,7 +539,7 @@ func TestRerunIncompleteReportFile(t *testing.T) {
 	} {
 		t.Run(tc.runner, func(t *testing.T) {
 			guardMachine(t)
-			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [e2e]}
+			p := newRecordProject(t, fmt.Sprintf(`verify: {full: [e2e]}
 tasks:
   e2e:
     heavy: true
@@ -584,7 +584,7 @@ func TestRerunDuplicateResults(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
-			p := newCheckProject(t, `verify: {full: [e2e]}
+			p := newRecordProject(t, `verify: {full: [e2e]}
 tasks:
   e2e:
     heavy: true

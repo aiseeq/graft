@@ -59,7 +59,7 @@ tasks:
 }
 
 func TestRerunPlaywrightFullTitle(t *testing.T) {
-	p := newCheckProject(t, webRerun)
+	p := newRecordProject(t, webRerun)
 	x := taskcache.Test{"playwright", "login.spec.js", "[browser] Login › Recovery v2.0 › accepts a code"}
 	runs, _ := singleRuns(p.cfg.Tasks["e2e"].Rerun, []taskcache.Test{x})
 	pattern := runs[0].args[2]
@@ -76,7 +76,7 @@ func TestRerunPlaywrightFullTitle(t *testing.T) {
 }
 
 func TestRerunDuplicateSkip(t *testing.T) {
-	p := newCheckProject(t, webRerun)
+	p := newRecordProject(t, webRerun)
 	x := taskcache.Test{"playwright", "login.spec.js", "X"}
 	p.record("e2e", time.Minute, stats.ResultFail, nil, x, x)
 	p.write("run.sh", `echo '{"suites":[{"file":"login.spec.js","specs":[{"title":"X","tests":[{"status":"expected"},{"status":"skipped"}]}]}]}' > "$GRAFT_TEST_REPORT"`)
@@ -109,7 +109,7 @@ tasks:
 }
 
 func TestRerunSameName(t *testing.T) {
-	p := newCheckProject(t, goRerun)
+	p := newRecordProject(t, goRerun)
 	p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"go", "projectA", "X"}, taskcache.Test{"go", "projectA/sub", "X"})
 	failed := p.records("e2e")[0].Failed
 	noPackage := &config.Rerun{Task: "e2e", Args: []string{"-run", "{test_re}"}}
@@ -133,7 +133,7 @@ func TestRerunSameName(t *testing.T) {
 
 func TestRerunRefusal(t *testing.T) {
 	outsideHeavyWork(t)
-	p := newCheckProject(t, webRerun)
+	p := newRecordProject(t, webRerun)
 	p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"playwright", "login.spec.js", "Login › accepts a code"})
 	r := NewRunner(p.root, p.cfg, &strings.Builder{}, &strings.Builder{})
 	defer r.Close()

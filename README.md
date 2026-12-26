@@ -1417,6 +1417,12 @@ prints it, only that test. For equal names in several packages use the printed
 for the whole task, because only the task proves its check. A failed test that
 is now skipped still counts, as `was failing, now skipped`.
 
+No full run is asked of a task of `verify.subsets`, so `graft verify` lists a
+failed test of it until that test passes, in a rerun or in any other run of the
+task, also in a dirty worktree on the same commit or a later one. `--rerun` of
+such a task runs the listed tests. `verify --full` and `verify: full` do not
+look at them.
+
 `rerun.args` holds the arguments that the runner gets at `{args}`: `{package}`
 is the Go package or the Jest or Playwright file, `{test_re}` the escaped name
 of the test. Write the selector flag before `{test_re}`: `-run` or `-test.run`

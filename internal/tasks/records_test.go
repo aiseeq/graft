@@ -18,13 +18,13 @@ import (
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
 
-type checkProject struct {
+type recordProject struct {
 	t    *testing.T
 	root string
 	cfg  *config.Config
 }
 
-func newCheckProject(t *testing.T, body string) *checkProject {
+func newRecordProject(t *testing.T, body string) *recordProject {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "projectA")
 	gittest.Init(t, root)
@@ -32,13 +32,13 @@ func newCheckProject(t *testing.T, body string) *checkProject {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &checkProject{t, root, cfg}
+	p := &recordProject{t, root, cfg}
 	p.write("VERSION", "1.0.0\n")
 	p.write("common/id", root)
 	return p
 }
 
-func (p *checkProject) write(name, data string) {
+func (p *recordProject) write(name, data string) {
 	p.t.Helper()
 	path := filepath.Join(p.root, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -49,7 +49,7 @@ func (p *checkProject) write(name, data string) {
 	}
 }
 
-func (p *checkProject) run(name string, hit bool, configure func(*Runner)) string {
+func (p *recordProject) run(name string, hit bool, configure func(*Runner)) string {
 	p.t.Helper()
 	var out bytes.Buffer
 	r := NewRunner(p.root, p.cfg, &out, &out)
@@ -69,7 +69,7 @@ func (p *checkProject) run(name string, hit bool, configure func(*Runner)) strin
 	return out.String()
 }
 
-func (p *checkProject) records(name string) []taskcache.Entry {
+func (p *recordProject) records(name string) []taskcache.Entry {
 	p.t.Helper()
 	dir, err := taskcache.Dir()
 	if err != nil {
@@ -82,7 +82,7 @@ func (p *checkProject) records(name string) []taskcache.Entry {
 	return slices.DeleteFunc(runs, func(e taskcache.Entry) bool { return e.Project != p.root })
 }
 
-func (p *checkProject) verify(full bool) string {
+func (p *recordProject) verify(full bool) string {
 	p.t.Helper()
 	var out bytes.Buffer
 	r := NewRunner(p.root, p.cfg, &out, &out)
@@ -113,7 +113,7 @@ tasks:
 
 func TestRecordVersionAndGate(t *testing.T) {
 	// A run record is of the content alone, whatever of the gate the task names.
-	p := newCheckProject(t, strings.Replace(unitConfig, "run: [[true]]", `run: [{sh: 'true "$GRAFT_GATE_BASE" "$GRAFT_COMMIT_MESSAGE_FILE"'}]`, 1))
+	p := newRecordProject(t, strings.Replace(unitConfig, "run: [[true]]", `run: [{sh: 'true "$GRAFT_GATE_BASE" "$GRAFT_COMMIT_MESSAGE_FILE"'}]`, 1))
 	p.run("unit", false, nil)
 	newer := func(r *Runner) { r.GraftVersion = "2.0.0" }
 	p.run("unit", true, newer)
@@ -130,7 +130,7 @@ func TestRecordVersionAndGate(t *testing.T) {
 }
 
 func TestRecordPaths(t *testing.T) {
-	p := newCheckProject(t, unitConfig)
+	p := newRecordProject(t, unitConfig)
 	for _, change := range []struct {
 		path      string
 		unit, web bool
@@ -158,7 +158,7 @@ func TestRecordPaths(t *testing.T) {
 }
 
 func TestRecordSkipFalse(t *testing.T) {
-	p := newCheckProject(t, strings.Replace(unitConfig, "paths: ['api/**']", "paths: ['api/**'], skip: false", 1))
+	p := newRecordProject(t, strings.Replace(unitConfig, "paths: ['api/**']", "paths: ['api/**'], skip: false", 1))
 	p.run("unit", false, nil)
 	p.run("unit", false, nil)
 	rows := p.records("unit")
@@ -183,7 +183,7 @@ func TestRecordStackChecks(t *testing.T) {
 		{"stable", "Y", "true", "", false},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
-			p := newCheckProject(t, fmt.Sprintf(`verify:
+			p := newRecordProject(t, fmt.Sprintf(`verify:
   full: [e2e]
   stack:
     tasks: [e2e]
@@ -253,7 +253,7 @@ func TestRecordOfATestWithSkippedSubtests(t *testing.T) {
 }
 
 func TestRecordFullCoverage(t *testing.T) {
-	p := newCheckProject(t, `verify: {full: [unit]}
+	p := newRecordProject(t, `verify: {full: [unit]}
 tasks:
   unit: {tests: go, run: [[true]]}
 `)
@@ -289,7 +289,7 @@ tasks:
 }
 
 func TestRecordCachedTestsWithoutVerify(t *testing.T) {
-	p := newCheckProject(t, `tasks:
+	p := newRecordProject(t, `tasks:
   unit:
     tests: go
     cache: tree
@@ -319,7 +319,7 @@ func (l stackQueueLog) Write(b []byte) (int, error) {
 }
 
 func TestRecordStackQueue(t *testing.T) {
-	p := newCheckProject(t, `verify:
+	p := newRecordProject(t, `verify:
   full: [early, late]
   stack:
     check: [true]
@@ -394,7 +394,7 @@ tasks:
 }
 
 func TestRecordVerifyCommandsRespectAdmission(t *testing.T) {
-	p := newCheckProject(t, `verify: {full: [unit, suite]}
+	p := newRecordProject(t, `verify: {full: [unit, suite]}
 tasks:
   unit: {run: [[true]]}
   suite: {deps: [build], run: [[true]]}
@@ -422,9 +422,9 @@ tasks:
 	}
 }
 
-func goReportProject(t *testing.T) *checkProject {
+func goReportProject(t *testing.T) *recordProject {
 	t.Helper()
-	return newCheckProject(t, `verify: {full: [unit]}
+	return newRecordProject(t, `verify: {full: [unit]}
 tasks:
   unit:
     tests: go
@@ -445,9 +445,9 @@ func TestReviewFirstRunNoTests(t *testing.T) {
 	}
 }
 
-func goTestProject(t *testing.T, flags string) *checkProject {
+func goTestProject(t *testing.T, flags string) *recordProject {
 	t.Helper()
-	p := newCheckProject(t, fmt.Sprintf(`verify: {full: [unit]}
+	p := newRecordProject(t, fmt.Sprintf(`verify: {full: [unit]}
 tasks:
   unit:
     tests: go
@@ -580,7 +580,7 @@ func TestReviewGoCacheNoCache(t *testing.T) {
 
 func TestNoCacheFailureReplacesPassForTaskWithoutTests(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "fail")
-	p := newCheckProject(t, fmt.Sprintf(`tasks: {ordinary: {cache: tree, run: [[sh, -c, %q]]}}`, "test ! -e "+marker))
+	p := newRecordProject(t, fmt.Sprintf(`tasks: {ordinary: {cache: tree, run: [[sh, -c, %q]]}}`, "test ! -e "+marker))
 	p.run("ordinary", false, nil)
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -682,7 +682,7 @@ func TestFirstRunWebSelection(t *testing.T) {
 					t.Setenv(tc.env, flag)
 					flag = "--json"
 				}
-				p := newCheckProject(t, fmt.Sprintf(`verify: {full: [web]}
+				p := newRecordProject(t, fmt.Sprintf(`verify: {full: [web]}
 tasks:
   web:
     tests: %s
@@ -709,7 +709,7 @@ func TestVerifyFailedCheckDependency(t *testing.T) {
 		{"cached tests", "unit", "cache: tree"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [%s]}
+			p := newRecordProject(t, fmt.Sprintf(`verify: {full: [%s]}
 tasks:
   dep:
     %s
