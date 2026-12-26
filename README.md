@@ -1650,7 +1650,12 @@ skipped`. The inputs are
   skips the task.
 
 `GRAFT_VERSION` is not one of them. Anything else the result depends on goes
-into a map:
+into a map. A quick test task can set `covered_by: [full]` in that map to skip
+when `full` passed on the same tree; the full run must include every quick test.
+The quick task's `env`, `files`, `commands` and `paths` must also be included
+by the full task. If the quick task failed on this tree after the full pass, it
+runs again. A `-short`-only test or a file with `//go:build !race` is not covered
+by `go test -race ./...`.
 
 ```yaml
 lint:
@@ -1659,6 +1664,7 @@ lint:
     env: [GOFLAGS]                       # values of these variables; GOFLAGS less its -p
     files: ['~/.config/linter.yaml']     # content of files outside the tree or ignored
     commands: [[go, version], [docker, image, inspect, -f, '{{.Id}}', 'postgres:18']]   # their stdout
+    covered_by: [full]                   # a passing full task can cover this quick task
     skip: true                           # default; false: keep records, always run
   run: [golangci-lint run]
 ```
@@ -1672,7 +1678,7 @@ Passes are kept for 30 days in `<user cache dir>/graft/passed` for all worktrees
 and clones of the machine. A pass is not kept when the inputs changed during the
 run. When a command of `commands` fails, or cannot start in a sandbox, the task
 runs. `--no-cache` on `graft <task>`, `graft gate` and `graft deploy`, or
-`GRAFT_NO_CACHE=1`, runs everything.
+`GRAFT_NO_CACHE=1`, runs everything, in a graft started by a step too.
 
 graft does not store or check outputs: a skipped task leaves none, also in
 another worktree. Do not cache a task whose files later steps need.

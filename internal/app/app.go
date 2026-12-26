@@ -215,7 +215,7 @@ func (a *App) LastTaskRecord(task string) (stats.Record, bool) {
 func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	r := a.newRunner(repo.Root, cfg)
 	r.GraftVersion = a.ToolVersion
-	r.NoCache = a.NoCache || a.NoCacheEnv
+	r.NoCache, r.NoCacheInSteps = a.NoCache || a.NoCacheEnv, a.NoCache
 	r.ForceHeavyTask = a.ForceHeavyTask
 	if path, err := stats.Path(); err == nil {
 		r.HeavyHistoryPath = path

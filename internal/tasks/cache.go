@@ -43,7 +43,7 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key ta
 	if err != nil {
 		return taskKey{}, false, err
 	}
-	e, ok, err := r.lookupPass(ctx, dir, name, key.id)
+	e, ok, coveredBy, err := r.lookupTaskPass(ctx, dir, name, args, key)
 	if err != nil {
 		return key, false, err
 	}
@@ -60,7 +60,11 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key ta
 		}
 		return key, false, nil
 	}
-	fmt.Fprintf(r.Stderr, "graft: %s: passed on this tree %s, skipped (cache; --no-cache runs it)\n", name, e.Time.Local().Format("2006-01-02 15:04"))
+	if coveredBy != "" {
+		fmt.Fprintf(r.Stderr, "graft: %s: covered by %s, passed on this tree %s, skipped (cache; --no-cache runs it)\n", name, coveredBy, e.Time.Local().Format("2006-01-02 15:04"))
+	} else {
+		fmt.Fprintf(r.Stderr, "graft: %s: passed on this tree %s, skipped (cache; --no-cache runs it)\n", name, e.Time.Local().Format("2006-01-02 15:04"))
+	}
 	outermost := name
 	if len(r.frames) > 0 {
 		outermost = r.frames[0].task
@@ -95,8 +99,33 @@ func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *
 	if err != nil {
 		return false, err
 	}
-	_, hit, err := r.lookupPass(ctx, dir, name, key.id)
+	_, hit, _, err := r.lookupTaskPass(ctx, dir, name, args, key)
 	return hit, err
+}
+
+func (r *Runner) lookupTaskPass(ctx context.Context, dir, name string, args []string, key taskKey) (taskcache.Entry, bool, string, error) {
+	e, hit, err := r.lookupPass(ctx, dir, name, key.id)
+	if err != nil || hit || len(args) != 0 {
+		return e, hit, "", err
+	}
+	t := r.Config.Tasks[name]
+	if t == nil || t.Cache == nil {
+		return e, false, "", nil
+	}
+	for _, covered := range t.Cache.CoveredBy {
+		coveredKey, err := r.cacheKey(ctx, covered, nil)
+		if err != nil {
+			return taskcache.Entry{}, false, "", err
+		}
+		coveredEntry, hit, err := r.lookupPass(ctx, dir, covered, coveredKey.id)
+		if err != nil {
+			return taskcache.Entry{}, false, "", err
+		}
+		if hit && (e.Record == nil || e.Result != stats.ResultFail || !e.Time.After(coveredEntry.Time)) {
+			return coveredEntry, true, covered, nil
+		}
+	}
+	return e, false, "", nil
 }
 
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }

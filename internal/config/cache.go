@@ -27,6 +27,8 @@ type TaskCache struct {
 	// Files are files outside the tree, or ignored by git, whose content the
 	// result depends on.
 	Files []string `yaml:"files"`
+	// CoveredBy names full tasks whose pass can cover this task on the same tree.
+	CoveredBy []string `yaml:"covered_by" json:",omitempty"`
 	// Commands print what else the result depends on (a toolchain version,
 	// an image id); a command that fails runs the task.
 	Commands []Command `yaml:"commands"`
@@ -42,7 +44,7 @@ const CacheTree = "tree"
 func (c *TaskCache) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind == yaml.ScalarNode {
 		if node.Value != CacheTree {
-			return fmt.Errorf("cache: want %q or a map of paths, skip, env, files and commands, got %q", CacheTree, node.Value)
+			return fmt.Errorf("cache: want %q or a map of paths, skip, env, files, commands and covered_by, got %q", CacheTree, node.Value)
 		}
 		*c = TaskCache{}
 		return nil
@@ -121,7 +123,80 @@ func (c *Config) validateCache() error {
 			}
 		}
 	}
+	if err := c.validateCacheCoveredBy(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (c *Config) validateCacheCoveredBy() error {
+	for _, name := range slices.Sorted(maps.Keys(c.Tasks)) {
+		t := c.Tasks[name]
+		if t.Cache == nil {
+			continue
+		}
+		for _, covered := range t.Cache.CoveredBy {
+			full := c.Tasks[covered]
+			if full == nil {
+				return fmt.Errorf("tasks.%s.cache.covered_by: unknown task %q", name, covered)
+			}
+			if full.Cache == nil || !full.Cache.CanSkip() {
+				return fmt.Errorf("tasks.%s.cache.covered_by: task %s must have cache with skipping enabled", name, covered)
+			}
+			if err := validateCoveredInputs(name, covered, t.Cache, full.Cache); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Tasks)) {
+		t := c.Tasks[name]
+		if t.Cache == nil {
+			continue
+		}
+		for _, covered := range t.Cache.CoveredBy {
+			if full := c.Tasks[covered]; full.Cache != nil && len(full.Cache.CoveredBy) > 0 {
+				return fmt.Errorf("tasks.%s.cache.covered_by: task %s also has covered_by; covered tasks cannot have coverage", name, covered)
+			}
+		}
+	}
+	return nil
+}
+
+// validateCoveredInputs refuses an input of the quick task the full one does not
+// have: a pass of the full task would outlive a change of it.
+func validateCoveredInputs(name, covered string, quick, full *TaskCache) error {
+	if len(quick.Paths) == 0 && len(full.Paths) > 0 {
+		return fmt.Errorf("tasks.%s.cache.covered_by: %s depends on the whole tree, the cache.paths of task %s do not cover it", name, name, covered)
+	}
+	fields := []struct {
+		name        string
+		quick, full []string
+	}{
+		{"env", quick.Env, full.Env},
+		{"commands", commandStrings(quick.Commands), commandStrings(full.Commands)},
+		{"files", quick.Files, full.Files},
+		{"paths", quick.Paths, full.Paths},
+	}
+	for _, field := range fields {
+		if field.name == "paths" && len(full.Paths) == 0 {
+			continue
+		}
+		for _, input := range field.quick {
+			if slices.Contains(field.full, input) {
+				continue
+			}
+			return fmt.Errorf("tasks.%s.cache.covered_by: task %s cache.%s does not include %q", name, covered, field.name, input)
+		}
+	}
+	return nil
+}
+
+func commandStrings(commands []Command) []string {
+	out := make([]string, len(commands))
+	for i, command := range commands {
+		out[i] = fmt.Sprintf("%#v", command)
+	}
+	return out
 }
 
 func (c *Config) graphHasInstall(name string, seen map[string]bool) bool {

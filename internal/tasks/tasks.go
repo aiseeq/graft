@@ -217,6 +217,8 @@ type Runner struct {
 	GraftVersion string
 	// NoCache bypasses hits. Real checks still record their results.
 	NoCache bool
+	// NoCacheInSteps gives the graft a step starts NoCache as well.
+	NoCacheInSteps bool
 	// LocalOnly keeps heavy tasks on this machine, including their deps.
 	LocalOnly bool
 	// NoTree says Root is no git work tree, only the directory graft runs
@@ -6044,6 +6046,9 @@ func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string,
 	// step populated the base environment.
 	if root := os.Getenv(loadgate.RootEnv); root != "" {
 		env = append(env, loadgate.RootEnv+"="+root)
+	}
+	if r.NoCacheInSteps {
+		env = append(env, NoCacheEnv+"=1")
 	}
 	keys, err := KeyValues(r.lookup, t.Keys)
 	if err != nil {

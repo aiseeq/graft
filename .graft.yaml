@@ -171,7 +171,7 @@ tasks:
     # The same tree passes once for the branch, its merge and the install.
     # The tests that run the real glint and tk are among the scenarios: a new
     # build of either would otherwise start all of these over.
-    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]]}
+    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]], covered_by: [test-race-full]}
     run:
       - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   smoke:
@@ -206,4 +206,4 @@ tasks:
     env: {GRAFT_MODULES_HOLD: '1'}
     # graft by its name, not go run: a heavy task starts it before this machine
     # admits the task, and waits with any other command.
-    run: [{task: build-gate}, [bin/gate/graft, gate], {task: test-race}]
+    run: [{task: build-gate}, {task: glint}, {task: test-race}, [bin/gate/graft, gate]]
