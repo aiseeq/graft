@@ -21,6 +21,10 @@ import (
 // its writes (write_bytes of /proc/<pid>/io), unread where graft may not
 // read them (sudo). A process gone meanwhile is left out.
 func readTree(pid int, withIO bool) (treeNow, error) {
+	return readTreeWithClients(pid, withIO, false)
+}
+
+func readTreeWithClients(pid int, withIO, clients bool) (treeNow, error) {
 	now := treeNow{}
 	if withIO {
 		now.procs = map[int]treeProc{}
@@ -31,7 +35,7 @@ func readTree(pid int, withIO bool) (treeNow, error) {
 		q := queue[0]
 		p := q.pid
 		queue = queue[1:]
-		mem, err := processMemory(p)
+		mem, command, err := processMemory(p, clients)
 		if proc.Gone(err) {
 			continue
 		}
@@ -44,11 +48,11 @@ func readTree(pid int, withIO bool) (treeNow, error) {
 			switch {
 			case proc.Gone(err):
 			case errors.Is(err, fs.ErrPermission):
-				now.procs[p] = treeProc{parent: q.parent}
+				now.procs[p] = treeProc{parent: q.parent, command: command}
 			case err != nil:
 				now.ioErr = err
 			default:
-				now.procs[p] = treeProc{parent: q.parent, writes: w, readable: true}
+				now.procs[p] = treeProc{parent: q.parent, command: command, writes: w, readable: true}
 			}
 		}
 		kids, err := proc.Children(p)
@@ -84,23 +88,27 @@ func processWrites(pid int) (int64, error) {
 	return 0, fmt.Errorf("/proc/%d/io: no write_bytes", pid)
 }
 
-func processMemory(pid int) (int64, error) {
+func processMemory(pid int, clients bool) (int64, string, error) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
-		return 0, fmt.Errorf("process %d memory: %w", pid, err)
+		return 0, "", fmt.Errorf("process %d memory: %w", pid, err)
 	}
 	var kb int64
+	var command string
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
 		name, value, ok := strings.Cut(sc.Text(), ":")
+		if clients && name == "Name" {
+			command = strings.TrimSpace(value)
+		}
 		if !ok || (name != "RssAnon" && name != "RssShmem") {
 			continue
 		}
 		n, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(value), " kB"), 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("/proc/%d/status: %s: %w", pid, name, err)
+			return 0, "", fmt.Errorf("/proc/%d/status: %s: %w", pid, name, err)
 		}
 		kb += n
 	}
-	return kb * 1024, nil
+	return kb * 1024, command, nil
 }

@@ -1981,9 +1981,13 @@ Time and waits:
 - `core_s`, `forecast_core_s`, `forecast_by`: under `load.order: cost`, what
   the task took and what the queue expected, in core seconds, and the history
   the forecast came from: `step`, `form`, `class`, `exec`, `profile` or `none`.
-  `core_s` is the CPU time since the admission, but at least 0.3 of the wall
-  time without waits: what ran before it, such as the gate of an install, is
-  not in it.
+  `core_s` is the CPU time since the admission, including measured container CPU,
+  but at least 0.3 of the wall time without waits: what ran before it, such as
+  the gate of an install, is not in it.
+- `container_cpu_s`: the CPU time of the docker and podman containers the step
+  started, matched by `--name` or the Compose project. `container_unknown`: the
+  step started one graft could not match or read, such as a `docker run` without
+  `--name`; the cost of that run is not kept.
 
 Where it ran:
 

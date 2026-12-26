@@ -111,9 +111,12 @@ type Record struct {
 	// CoreS is what a run admitted by load.order: cost took, in core
 	// seconds, beside the forecast its place in the queue came from:
 	// ForecastBy is step, form, class, exec, profile or none.
-	CoreS         float64 `json:"core_s,omitempty"`
-	ForecastCoreS float64 `json:"forecast_core_s,omitempty"`
-	ForecastBy    string  `json:"forecast_by,omitempty"`
+	CoreS            float64  `json:"core_s,omitempty"`
+	ForecastCoreS    float64  `json:"forecast_core_s,omitempty"`
+	ForecastBy       string   `json:"forecast_by,omitempty"`
+	ContainerCPUS    *float64 `json:"container_cpu_s,omitempty"`
+	ContainerUnknown bool     `json:"container_unknown,omitempty"`
+
 	// WaitedBehind names the command and task holding the queue or lock.
 	WaitedBehind string `json:"waited_behind,omitempty"`
 	// PastLoad records the user's explicit authorization to pass CPU load limits.
@@ -273,7 +276,9 @@ func Nested() bool { return parent != "" }
 
 // Usage is what one process or a group of them cost.
 type Usage struct {
-	Wall, User, Sys time.Duration
+	Wall, User, Sys                 time.Duration
+	ContainerCPU                    time.Duration
+	ContainerSeen, ContainerUnknown bool
 	// Wait is the part of Wall a task spent waiting for the load and its
 	// locks; WaitWhy splits it by what was waited for.
 	Wait    time.Duration
@@ -309,6 +314,10 @@ type Usage struct {
 // Watched adds what a Watch saw; errors other than an unsupported measure
 // are returned for the caller to report.
 func (s *Usage) Watched(w Sample) error {
+	s.ContainerCPU += w.ContainerCPU
+	s.ContainerSeen = s.ContainerSeen || w.ContainerSeen
+	s.ContainerUnknown = s.ContainerUnknown || w.ContainerUnknown
+
 	var errs []error
 	if w.TreeErr == nil {
 		s.TreeMem, s.TreeKnown = w.TreeMem, true
@@ -370,6 +379,10 @@ func SequentialUsage(parts []Usage) Usage {
 func (s *Usage) Add(u Usage) {
 	s.User += u.User
 	s.Sys += u.Sys
+	s.ContainerCPU += u.ContainerCPU
+	s.ContainerSeen = s.ContainerSeen || u.ContainerSeen
+	s.ContainerUnknown = s.ContainerUnknown || u.ContainerUnknown
+
 	s.Wait += u.Wait
 	s.WaitSpans = append(s.WaitSpans, u.WaitSpans...)
 	s.HostSpans = append(s.HostSpans, u.HostSpans...)
@@ -412,6 +425,11 @@ func (s Usage) Fill(rec *Record) {
 	rec.WallS = seconds(s.Wall)
 	rec.UserS = seconds(s.User)
 	rec.SysS = seconds(s.Sys)
+	if s.ContainerSeen {
+		cpu := seconds(s.ContainerCPU)
+		rec.ContainerCPUS = &cpu
+	}
+	rec.ContainerUnknown = s.ContainerUnknown
 	rec.WaitS = seconds(s.Wait)
 	rec.WaitWhy = nil
 	for why, d := range s.WaitWhy {

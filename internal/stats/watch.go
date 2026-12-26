@@ -43,6 +43,8 @@ const clientInterval = 5 * time.Second
 
 // Sample is what a Watch saw while a step ran.
 type Sample struct {
+	ContainerCPU                    time.Duration
+	ContainerSeen, ContainerUnknown bool
 	// TreeMem is the peak of the summed memory of the process and its
 	// descendants, which a single process's ru_maxrss does not show when
 	// several run side by side; TreeErr tells why it is unknown.
@@ -71,11 +73,34 @@ type Watch struct {
 }
 
 // WatchProcess starts sampling the process pid and the machine.
-func WatchProcess(pid int) *Watch { return watch(pid, watchInterval, loadInterval) }
+func WatchProcess(pid int) *Watch { return watchProcess(pid) }
 
 // WatchClient samples the client pid of a step that runs on another machine:
 // rarely, and without this machine's load, which says nothing of the step.
 func WatchClient(pid int) *Watch { return watch(pid, clientInterval, 0) }
+
+func watchProcess(pid int) *Watch {
+	containers := watchContainers(pid)
+	w := &Watch{stop: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(w.done)
+		defer func() {
+			p := recover()
+			c := containers.finish()
+			w.sample.ContainerCPU, w.sample.ContainerSeen, w.sample.ContainerUnknown = c.ContainerCPU, c.ContainerSeen, c.ContainerUnknown
+			if p != nil {
+				w.sample.TreeErr = fmt.Errorf("sampling the step panicked: %v", p)
+			}
+		}()
+		tree := func(pid int, io bool) (treeNow, error) {
+			now, err := readTreeWithClients(pid, io, containers != nil)
+			containers.observe(now)
+			return now, err
+		}
+		w.sample = sampler{watchInterval, loadInterval, tree, loadavg.Read}.run(pid, w.stop)
+	}()
+	return w
+}
 
 func watch(pid int, treeEvery, loadEvery time.Duration) *Watch {
 	w := &Watch{stop: make(chan struct{}), done: make(chan struct{})}
@@ -164,6 +189,7 @@ type treeNow struct {
 // its io (not one under sudo), what it has caused to be written so far,
 // the writes of the children it reaped included.
 type treeProc struct {
+	command  string
 	parent   int
 	writes   int64
 	readable bool

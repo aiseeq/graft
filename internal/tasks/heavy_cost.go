@@ -2,10 +2,27 @@ package tasks
 
 import (
 	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
+
+// runFolderDigits are the parts of a run folder's name that differ from run to
+// run: a date, a process number.
+var runFolderDigits = regexp.MustCompile(`[0-9]+`)
+
+// withoutRunFolder is text with root, the folder of one run, replaced by the same
+// word for every run: a run keeps its folder in its arguments.
+func withoutRunFolder(text, root string) string {
+	if root == string(filepath.Separator) {
+		return text
+	}
+	folder := regexp.MustCompile(regexp.QuoteMeta(root) + `([^\w.-]|$)`)
+	return folder.ReplaceAllString(text, "<run>$1")
+}
 
 // costKey names the running task for its cost: a step sent here by the key
 // it came with, an exec by its command and the kinds of it, a task by its
@@ -23,9 +40,18 @@ func (r *Runner) costKey(f *frame) stats.CostKey {
 // commandCostKey names argv, a command of f, here and to the host it is sent
 // to: only the command of an exec has the kinds its history goes by.
 func (r *Runner) commandCostKey(f *frame, argv []string) stats.CostKey {
-	key := stats.NewCostKey(r.profile(f), argv)
-	if f.task == ExecTask && r.ExecForm != "" {
-		key = key.OfExec(r.repoName, r.ExecClass, r.ExecForm)
+	profile := r.profile(f)
+	form := r.ExecForm
+	if r.outsideRepo {
+		argv = slices.Clone(argv)
+		for i := range argv {
+			argv[i] = withoutRunFolder(argv[i], r.Root)
+		}
+		form = withoutRunFolder(form, r.Root)
+	}
+	key := stats.NewCostKey(profile, argv)
+	if f.task == ExecTask && form != "" {
+		key = key.OfExec(r.repoName, r.ExecClass, form)
 	}
 	return key
 }
@@ -50,7 +76,7 @@ func (f *frame) spent() (own, cpu time.Duration) {
 	use := f.use
 	use.UnionWaits()
 	use.Wall = time.Since(f.start)
-	return use.Own(), use.User + use.Sys
+	return use.Own(), use.User + use.Sys + use.ContainerCPU
 }
 
 // recordCost keeps what the ended task took since its first admission beside its
@@ -64,11 +90,11 @@ func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error 
 		return nil
 	}
 	rec.ForecastCoreS, rec.ForecastBy = f.forecast.CoreS, f.forecast.By
-	if rec.Interrupted {
+	if rec.Interrupted || use.ContainerUnknown {
 		return nil
 	}
 	// The time of its steps on another machine loads that one.
-	own, cpu := use.Own()-f.ownBefore, use.User+use.Sys-f.cpuBefore
+	own, cpu := use.Own()-f.ownBefore, use.User+use.Sys+use.ContainerCPU-f.cpuBefore
 	rec.CoreS = stats.CoreS(max(0, own).Seconds(), max(0, cpu).Seconds())
 	path, err := stats.Path()
 	if err != nil {

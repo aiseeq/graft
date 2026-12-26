@@ -175,11 +175,12 @@ type Runner struct {
 	Repo *gitx.Repo
 	// repoName names the repository in the profiles of its runs, set once;
 	// noRepoName: it cannot be, said once.
-	repoName   string
-	noRepoName bool
-	Config     *config.Config
-	Stdout     io.Writer
-	Stderr     io.Writer
+	repoName    string
+	noRepoName  bool
+	outsideRepo bool
+	Config      *config.Config
+	Stdout      io.Writer
+	Stderr      io.Writer
 	// notices is the Stderr the runner was made with: a line about a step
 	// that runs on goes there while Stderr is captured or probed.
 	notices io.Writer
@@ -1660,7 +1661,8 @@ func (r *Runner) profile(f *frame) string {
 			r.repoName = filepath.Base(filepath.Dir(repo.CommonDir))
 		case errors.Is(err, gitx.ErrNotRepo):
 			// A graft exec outside a repository: its folder.
-			r.repoName = filepath.Base(r.Root)
+			r.outsideRepo = true
+			r.repoName = runFolderDigits.ReplaceAllString(filepath.Base(r.Root), "N")
 		default:
 			r.noRepoName = true
 			if r.Stats != nil {
