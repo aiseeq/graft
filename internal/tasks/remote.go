@@ -47,6 +47,11 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if len(argv) > 0 && r.listedProgram(argv[0]) {
 		return true
 	}
+	// Nor can the program of a go run be read, and a run without Git would be
+	// one more run of the whole step.
+	if r.runsRemoteProgram(strings.Join(argv, " ")) {
+		return true
+	}
 	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
 	legacyStep := step
 	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
@@ -66,6 +71,17 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	}
 	legacy := r.stepTextHostWroteMemoryKey(legacyStep, r.hostWroteTaskName(t))
 	return r.hostGitMemory[key] != "" || r.hostGitMemory[legacy] != ""
+}
+
+// runsRemoteProgram reports whether text has a go run of go_run.remote.
+func (r *Runner) runsRemoteProgram(text string) bool {
+	words := strings.FieldsFunc(text, shellDelimiter)
+	for i := 2; i < len(words); i++ {
+		if words[i-1] == "run" && filepath.Base(words[i-2]) == "go" && r.Config != nil && slices.Contains(r.Config.GoRun.Remote, words[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // HeavyEnv set to "local" keeps this graft's heavy work here unless its

@@ -219,7 +219,7 @@ func (r *Runner) boundTool(name string, argv []string) (why string, known bool) 
 	base := filepath.Base(argv[0])
 	switch {
 	case base == "go":
-		return boundGo(name, argv), true
+		return r.boundGo(name, argv), true
 	case base == "gofmt" || base == "goimports":
 		if slices.Contains(argv[1:], "-w") {
 			return name + " rewrites files where it runs", true
@@ -238,7 +238,7 @@ func (r *Runner) boundTool(name string, argv []string) (why string, known bool) 
 }
 
 // boundGo is why a go command writes files this machine needs.
-func boundGo(name string, argv []string) string {
+func (r *Runner) boundGo(name string, argv []string) string {
 	subAt, _ := proc.GoSubcommand(argv)
 	if subAt < 0 {
 		return ""
@@ -246,8 +246,10 @@ func boundGo(name string, argv []string) string {
 	sub, args := argv[subAt], argv[subAt+1:]
 	toNull := buildsToNull(args)
 	switch {
+	case sub == "run" && len(args) > 0 && r.Config != nil && slices.Contains(r.Config.GoRun.Remote, args[0]):
+		return ""
 	case sub == "run":
-		return name + " runs go run, whose program may need this machine"
+		return name + " runs go run, whose program may need this machine; go_run.remote names those that do not"
 	case sub == "test" && toNull && slices.Contains(args, "-c"), sub == "build" && (toNull || discardsBuild(argv[1:])), sub == "fix" && printsFixDiff(args):
 		return ""
 	case (sub == "test" || sub == "vet") && !goCheckNoOutput(append([]string{"go"}, argv[1:]...), nil):

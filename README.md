@@ -589,7 +589,9 @@ text and the scripts it starts, and keeps it here when it:
   the tree (`mv x ../`), or starts a script outside the tree;
 - redirects output to a file, or uses `tee` with one. A target in a variable
   (`> "$log"`), or in a directory only the run knows, does not count;
-- writes files: `go build`, `go run`, `go install`, `go generate`, `go mod`,
+- runs a program with `go run`, which may need this machine. Exception: a
+  package of `go_run.remote` in `.graft.yaml`;
+- writes files: `go build`, `go install`, `go generate`, `go mod`,
   `go get`, `go fix` without `-diff`, `gofmt -w`, `goimports -w`, or `go test`
   and `go vet` with an output flag (`-o`, `-c`, `-coverprofile` and other
   profiles, `-trace`, `-outputdir`, `-fuzz`, `-mod=mod`). `go build` and
@@ -655,7 +657,7 @@ step here.
 `remote_heavy` graft looks for steps that need it:
 
 - `run_git` is a second command that carries Git metadata. Steps that mention
-  `git` or `.git`, and what `programs` names, use it; a step that turns out to need Git is repeated once
+  `git` or `.git`, and what `programs` and `go_run.remote` name, use it; a step that turns out to need Git is repeated once
   with it and remembered for the repository for 15 days. After one `go test`
   under `graft exec` needed Git, all of them in that repository use `run_git`.
   In a tree without a Git repository the step runs here.
@@ -1177,6 +1179,10 @@ go_fmt:                         # gofmt -l
   # reason: ...                 # why, with enabled: false
 go_fix:                         # go fix -diff ./...; a new Go release brings new rewrites
   enabled: false                # default false
+go_run:
+  remote: [./cmd/check]         # default none; `go run ./cmd/check` may go to the remote_heavy host: the
+                                # program reads only its arguments, the work tree and Git, and starts nothing
+                                # of this machine. The step carries Git metadata. Named as the command names it
 staticcheck:                    # SA* checks on changed lines; needs staticcheck in PATH
   enabled: false                # default false
 
