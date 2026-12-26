@@ -976,7 +976,9 @@ func readMergeOwner(root string) (mergeOwner, bool, error) {
 		return mergeOwner{}, false, fmt.Errorf("reading owner marker: %w", err)
 	}
 	parts := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(parts) != 2 && len(parts) != 3 {
+	// Without its last newline the marker is cut off, and so may be the start
+	// time: a live owner would look like another process.
+	if len(parts) != 2 && len(parts) != 3 || !bytes.HasSuffix(data, []byte("\n")) {
 		return mergeOwner{}, false, errors.New("malformed owner marker")
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(parts[0]))
