@@ -329,7 +329,7 @@ func TestStepMemoryOfTheProcessTree(t *testing.T) {
 	t.Parallel()
 	skipWaitInShort(t)
 
-	hold := helperBin + " hold 64 1500"
+	hold := helperBin + " hold 64 1500 " + t.TempDir() + " 4"
 	f, statsFile := statsRepo(t, "tasks:\n  four:\n    run:\n      - sh: '"+hold+" & "+hold+" & "+hold+" & "+hold+" & wait'\n      - "+helperStep("ok")+"\n")
 	f.mustGraft("four")
 	lines := resourceStats(readStats(t, statsFile))
@@ -339,7 +339,7 @@ func TestStepMemoryOfTheProcessTree(t *testing.T) {
 	step, ok, task := lines[0], lines[1], lines[2]
 	t.Logf("tree_mem_mb %v, max_rss_mb %v; small step %v", *step.TreeMB, *step.MaxRSSMB, *ok.TreeMB)
 	if step.TreeMB == nil || *step.TreeMB < 240 || *step.TreeMB > 400 {
-		t.Errorf("four processes of 64 MB: tree_mem_mb %v", step.TreeMB)
+		t.Errorf("four processes of 64 MB: tree_mem_mb %v", *step.TreeMB)
 	}
 	if step.MaxRSSMB == nil || *step.MaxRSSMB > 128 {
 		t.Errorf("max_rss_mb is one process's peak: %v", step.MaxRSSMB)

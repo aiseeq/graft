@@ -139,7 +139,8 @@ func run(args []string) error {
 		}
 		return nil
 	case "hold":
-		// hold MB MS: keep MB of touched memory for MS milliseconds.
+		// hold MB MS DIR N: keep MB of touched memory for MS milliseconds
+		// from when N processes with the same DIR hold theirs.
 		mb, err := strconv.Atoi(args[1])
 		if err != nil {
 			return fmt.Errorf("hold: size %q: %w", args[1], err)
@@ -148,9 +149,16 @@ func run(args []string) error {
 		if err != nil {
 			return fmt.Errorf("hold: delay %q: %w", args[2], err)
 		}
+		n, err := strconv.Atoi(args[4])
+		if err != nil {
+			return fmt.Errorf("hold: count %q: %w", args[4], err)
+		}
 		buf := make([]byte, mb<<20)
 		for i := 0; i < len(buf); i += 4096 {
 			buf[i] = 1
+		}
+		if err := awaitPeers(args[3], n); err != nil {
+			return fmt.Errorf("hold: %w", err)
 		}
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		fmt.Println("held", mb, "MB, last byte", buf[len(buf)-1])
@@ -208,4 +216,27 @@ func appendLine(path, line string) error {
 	}
 	_, err = fmt.Fprintln(f, line)
 	return errors.Join(err, f.Close())
+}
+
+// awaitPeers marks this process in dir and waits until n are marked there.
+func awaitPeers(dir string, n int) error {
+	mark, err := os.CreateTemp(dir, "peer")
+	if err != nil {
+		return err
+	}
+	if err := mark.Close(); err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		peers, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		if len(peers) >= n {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%d of %d processes in %s after a minute", len(peers), n, dir)
+		}
+	}
 }
