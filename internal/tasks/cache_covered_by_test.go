@@ -29,7 +29,30 @@ func TestCacheCoveredByPassSkipsQuickTask(t *testing.T) {
 	if !strings.Contains(out, "quick: covered by full, passed on this tree ") {
 		t.Fatalf("missing covering task in cache hit: %s", out)
 	}
+}
 
+// TestCacheCoveredByChoice: a choice by arguments keeps the pass of its plain
+// task under its own name, the one covered_by has to give.
+func TestCacheCoveredByChoice(t *testing.T) {
+	for covering, want := range map[string]bool{"race": true, "race-full": false} {
+		p := newRecordProject(t, `tasks:
+  quick:
+    tests: go
+    cache: {covered_by: [`+covering+`]}
+    run: [[true]]
+  race:
+    run: [['{task}', race-full, race-selected, '{args}']]
+  race-full:
+    cache: {}
+    run: [[true]]
+  race-selected:
+    run: [[true, '{args}']]
+`)
+		p.run("race", false, nil)
+		if hit := coveredByHit(t, p, "quick"); hit != want {
+			t.Errorf("covered_by %s after race: covered %t, want %t", covering, hit, want)
+		}
+	}
 }
 
 func TestCacheCoveredByArgsRunQuickTask(t *testing.T) {
@@ -79,7 +102,7 @@ func TestCacheCoveredByFailedFullRunsQuickTask(t *testing.T) {
     cache: {}
     run: [[true]]
 `)
-	coveredByStoreRun(t, p, "full", "fail", time.Now())
+	coveredByStoreRun(t, p, "full", "fail", true, time.Now())
 	var out strings.Builder
 	r := NewRunner(p.root, p.cfg, &out, &out)
 	r.GraftVersion = "1.0.0"
@@ -95,21 +118,30 @@ func TestCacheCoveredByFailedFullRunsQuickTask(t *testing.T) {
 	}
 }
 
-func TestCacheCoveredByNewerQuickFailureRuns(t *testing.T) {
-	p := coveredByRecordProject(t)
-	coveredByStoreRun(t, p, "full", "pass", time.Now().Add(-time.Minute))
-	coveredByStoreRun(t, p, "quick", "fail", time.Now())
-	if coveredByHit(t, p, "quick") {
-		t.Fatal("a newer quick failure was covered by an older full pass")
+// TestCacheCoveredByQuickFailureRuns: a failed quick task runs again whatever
+// passed after it. Its failure stands in graft verify until it passes itself.
+func TestCacheCoveredByQuickFailureRuns(t *testing.T) {
+	for name, age := range map[string]time.Duration{"newer": 0, "older": 2 * time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			p := coveredByRecordProject(t)
+			coveredByStoreRun(t, p, "full", "pass", true, time.Now().Add(-time.Minute))
+			coveredByStoreRun(t, p, "quick", "fail", true, time.Now().Add(-age))
+			if coveredByHit(t, p, "quick") {
+				t.Fatal("a failed quick task was skipped as covered")
+			}
+		})
 	}
 }
 
-func TestCacheCoveredByOlderQuickFailureSkips(t *testing.T) {
-	p := coveredByRecordProject(t)
-	coveredByStoreRun(t, p, "quick", "fail", time.Now().Add(-time.Minute))
-	coveredByStoreRun(t, p, "full", "pass", time.Now())
-	if !coveredByHit(t, p, "quick") {
-		t.Fatal("an older quick failure prevented a newer full pass from covering it")
+// TestCacheCoveredByPartialFullRuns: a run of a part of the full task covers
+// nothing.
+func TestCacheCoveredByPartialFullRuns(t *testing.T) {
+	for _, whole := range []bool{true, false} {
+		p := coveredByRecordProject(t)
+		coveredByStoreRun(t, p, "full", "pass", whole, time.Now())
+		if hit := coveredByHit(t, p, "quick"); hit != whole {
+			t.Errorf("full run %t: covered %t", whole, hit)
+		}
 	}
 }
 
@@ -127,7 +159,7 @@ func coveredByRecordProject(t *testing.T) *recordProject {
 `)
 }
 
-func coveredByStoreRun(t *testing.T, p *recordProject, name, result string, at time.Time) {
+func coveredByStoreRun(t *testing.T, p *recordProject, name, result string, whole bool, at time.Time) {
 	t.Helper()
 	r := NewRunner(p.root, p.cfg, &strings.Builder{}, &strings.Builder{})
 	defer r.Close()
@@ -136,7 +168,7 @@ func coveredByStoreRun(t *testing.T, p *recordProject, name, result string, at t
 		t.Fatal(err)
 	}
 	check.Result = result
-	check.Full = true
+	check.Full = whole
 	dir, err := taskcache.Dir()
 	if err != nil {
 		t.Fatal(err)
@@ -151,8 +183,7 @@ func coveredByHit(t *testing.T, p *recordProject, name string) bool {
 	var out strings.Builder
 	r := NewRunner(p.root, p.cfg, &out, &out)
 	r.GraftVersion = "1.0.0"
-	key, hit := r.taskCache(t.Context(), name, nil, p.cfg.Tasks[name])
-	_ = key
+	_, hit := r.taskCache(t.Context(), name, nil, p.cfg.Tasks[name])
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}

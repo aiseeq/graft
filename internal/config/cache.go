@@ -135,6 +135,9 @@ func (c *Config) validateCacheCoveredBy() error {
 		if t.Cache == nil {
 			continue
 		}
+		if len(t.Cache.CoveredBy) > 0 && (c.CheckingTask(name) || c.StackTask(name) || c.StackBuild(name)) {
+			return fmt.Errorf("tasks.%s.cache.covered_by: verify needs a run of %s itself, remove covered_by or take the task out of verify", name, name)
+		}
 		for _, covered := range t.Cache.CoveredBy {
 			full := c.Tasks[covered]
 			if full == nil {

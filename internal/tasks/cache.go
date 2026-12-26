@@ -103,13 +103,16 @@ func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *
 	return hit, err
 }
 
+// lookupTaskPass finds the pass that lets a task be skipped: its own or, for a
+// run without arguments, that of a task of its covered_by, which it names. A
+// task whose last run on this tree failed runs: graft verify waits for its pass.
 func (r *Runner) lookupTaskPass(ctx context.Context, dir, name string, args []string, key taskKey) (taskcache.Entry, bool, string, error) {
 	e, hit, err := r.lookupPass(ctx, dir, name, key.id)
 	if err != nil || hit || len(args) != 0 {
 		return e, hit, "", err
 	}
 	t := r.Config.Tasks[name]
-	if t == nil || t.Cache == nil {
+	if t == nil || t.Cache == nil || e.Record != nil && e.Result == stats.ResultFail {
 		return e, false, "", nil
 	}
 	for _, covered := range t.Cache.CoveredBy {
@@ -121,7 +124,7 @@ func (r *Runner) lookupTaskPass(ctx context.Context, dir, name string, args []st
 		if err != nil {
 			return taskcache.Entry{}, false, "", err
 		}
-		if hit && (e.Record == nil || e.Result != stats.ResultFail || !e.Time.After(coveredEntry.Time)) {
+		if hit && (coveredEntry.Record == nil || coveredEntry.Full) {
 			return coveredEntry, true, covered, nil
 		}
 	}

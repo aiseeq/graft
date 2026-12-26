@@ -171,7 +171,8 @@ tasks:
     # The same tree passes once for the branch, its merge and the install.
     # The tests that run the real glint and tk are among the scenarios: a new
     # build of either would otherwise start all of these over.
-    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]], covered_by: [test-race-full]}
+    # test-race, not test-race-full: a pass is kept under the name of the choice.
+    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]], covered_by: [test-race]}
     run:
       - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   smoke:

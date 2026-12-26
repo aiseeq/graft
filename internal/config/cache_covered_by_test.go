@@ -71,6 +71,24 @@ func TestCacheCoveredByChecksInputs(t *testing.T) {
 	}
 }
 
+// TestCacheCoveredByRejectsVerifiedTask: verify judges the runs of the task
+// itself, and a covered task would never have one.
+func TestCacheCoveredByRejectsVerifiedTask(t *testing.T) {
+	data := `schema: 1
+version: {mode: none}
+verify: {full: [quick]}
+tasks:
+  quick: {tests: go, cache: {covered_by: [full]}, run: [[true]]}
+  full: {tests: go, cache: {}, run: [[true]]}
+`
+	if _, err := Parse([]byte(data)); err == nil || !strings.Contains(err.Error(), "verify needs a run of quick itself") {
+		t.Fatalf("error = %v", err)
+	}
+	if _, err := Parse([]byte(strings.Replace(data, "[quick]", "[full]", 1))); err != nil {
+		t.Fatalf("the covering task in verify.full: %v", err)
+	}
+}
+
 func TestCacheCoveredByAllowsCoveredInputs(t *testing.T) {
 	_, err := Parse([]byte(coveredByConfig("{env: [A], commands: [[go, version]], files: [tool.conf], paths: [api/**]}", "{env: [A], commands: [[go, version]], files: [tool.conf], paths: [api/**, web/**]}", "[full]")))
 	if err != nil {

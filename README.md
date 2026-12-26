@@ -1653,9 +1653,11 @@ skipped`. The inputs are
 into a map. A quick test task can set `covered_by: [full]` in that map to skip
 when `full` passed on the same tree; the full run must include every quick test.
 The quick task's `env`, `files`, `commands` and `paths` must also be included
-by the full task. If the quick task failed on this tree after the full pass, it
-runs again. A `-short`-only test or a file with `//go:build !race` is not covered
-by `go test -race ./...`.
+by the full task. If the quick task failed on this tree, it runs until it
+passes itself. Where `full` runs through a choice by arguments, name the choice:
+the pass is kept under its name. A task of `verify` cannot have `covered_by`. A
+`-short`-only test or a file with `//go:build !race` is not covered by
+`go test -race ./...`.
 
 ```yaml
 lint:
