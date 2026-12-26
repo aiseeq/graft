@@ -46,7 +46,7 @@ tasks:
 		t.Fatalf("rerun command %q, %v", command, err)
 	}
 
-	path, err := loadLock()
+	path, err := LoadLock()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -140,6 +140,49 @@ func QueueDetails(ctx context.Context, path string) ([]QueueItem, error) {
 	return items, nil
 }
 
+// QueueTicket is a ticket as its file tells it, a dead process's one too.
+type QueueTicket struct {
+	// PID is of the process that wrote the ticket, 0 when the text names none.
+	PID    int
+	Holder string
+	// Alive tells whether a process still holds the ticket.
+	Alive bool
+}
+
+// QueueTickets returns every ticket queued for the lock at path, head first.
+// Unlike QueueDetails it removes nothing: a ticket nobody holds is returned as
+// not alive.
+func QueueTickets(ctx context.Context, path string) (tickets []QueueTicket, retErr error) {
+	if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	guard, err := queueGuard(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { retErr = errors.Join(retErr, guard.Close()) }()
+	names, err := ticketNames(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		data, err := os.ReadFile(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading a queue ticket: %w", err)
+		}
+		dead, err := probe(name, nil)
+		if err != nil {
+			return nil, fmt.Errorf("a queue ticket: %w", err)
+		}
+		holder := strings.TrimSpace(string(data))
+		tickets = append(tickets, QueueTicket{PID: ticketPID(holder), Holder: holder, Alive: !dead})
+	}
+	return tickets, nil
+}
+
 // JoinFIFO puts a ticket for the lock at path into its queue: ahead of the
 // ordinary tickets when priority is set, in FIFO order within each kind.
 func JoinFIFO(ctx context.Context, path, holder string, priority bool) (*Ticket, error) {

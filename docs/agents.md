@@ -101,6 +101,8 @@ A task with `cache: tree` can reuse a pass on the same inputs. Use
 `graft stats --tests` reports slow, skipped and flaky tests.
 `graft stats --failures` shows recent failures and their captured reasons.
 Filter reports with options shown by `graft stats -h`.
+A program reads `graft queue --json`, `graft stats --journal <stats|admissions>` and
+`run_variables` of `graft help --json`, not graft's own files.
 Heavy memory ceilings depend on platform and available system support;
 read the task output when graft reports that it cannot set one.
 
@@ -138,7 +140,8 @@ exceptions: use them only on the user's word.
 `graft worktree add <branch>` creates a worktree with configured setup.
 `graft worktree sync` rebases its work onto the fresh trunk and preserves
 uncommitted changes; conflicts can require manual resolution.
-`graft worktree check <path>` reports whether removing a worktree loses data.
+`graft worktree check <path>` reports whether removing a worktree loses data;
+`--json --merged` adds whether its commits are in the trunk.
 `graft worktree clean` reports candidates; `--apply` removes eligible trees
 and branches, including eligible remote branches. Review before applying.
 `graft worktree stale [--uncommitted 3h] [--unmerged 24h] [--trunk <ref>]` reports old

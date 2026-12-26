@@ -154,6 +154,13 @@ func releaseLive(fl *flock.Flock, name string) error {
 // gone removes the live file at name when no process holds it and reports
 // whether it did, or found it removed already.
 func gone(name string) (bool, error) {
+	return probe(name, func() error { return removeDead(name) })
+}
+
+// probe reports whether no process holds the live file at name, or whether it
+// is removed already. dead, when not nil, is called for a file nobody holds
+// while the probe's lock keeps an owner off it.
+func probe(name string, dead func() error) (bool, error) {
 	fl := flock.New(name, flock.SetFlag(os.O_RDONLY))
 	ok, err := fl.TryLock()
 	if errors.Is(err, os.ErrNotExist) {
@@ -165,8 +172,11 @@ func gone(name string) (bool, error) {
 	if !ok {
 		return false, fl.Close()
 	}
-	// The lock still held, an owner that locks the file next finds no file.
-	return true, errors.Join(removeDead(name), fl.Unlock())
+	if dead != nil {
+		// The lock still held, an owner that locks the file next finds no file.
+		err = dead()
+	}
+	return true, errors.Join(err, fl.Unlock())
 }
 
 // removeDead removes a live file no process holds.

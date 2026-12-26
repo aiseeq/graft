@@ -103,7 +103,7 @@ func unpublishedObjects(repo *gitx.Repo, targetURL string, pushed pushRefs) ([]s
 }
 
 func checkedLeakCommit(repo *gitx.Repo) (string, []string, bool, error) {
-	token := os.Getenv("GRAFT_LEAKS_CHECKED_COMMIT")
+	token := os.Getenv(leaksCheckedEnv)
 	if len(token) != 32 {
 		return "", nil, false, nil
 	}

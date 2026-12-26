@@ -25,7 +25,7 @@ func TestEmptyAfterGOThenReady(t *testing.T) {
 		ctx, stop := context.WithTimeout(t.Context(), 8*time.Second)
 		defer stop()
 		r.admitTask = nil
-		path, e := loadLock()
+		path, e := LoadLock()
 		if e != nil {
 			t.Fatal(e)
 		}

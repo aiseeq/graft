@@ -685,7 +685,7 @@ func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig [
 	}
 	var pushEnv []string
 	if a.checkedLeakToken != "" {
-		pushEnv = []string{"GRAFT_LEAKS_CHECKED_COMMIT=" + a.checkedLeakToken}
+		pushEnv = []string{leaksCheckedEnv + "=" + a.checkedLeakToken}
 	}
 	pushErrors := a.gitPushAll(repo, remotes, pushEnv, func(remote string) []string {
 		push := pushArgs(remote, lease, noFollowTags)

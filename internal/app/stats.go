@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"errors"
@@ -49,7 +50,12 @@ type StatsOptions struct {
 	// Admissions reports the shared machine queue across all projects.
 	Admissions   bool
 	PCAdmissions string
+	// Journal prints the lines of a journal, one of StatsJournals, as they are.
+	Journal string
 }
+
+// StatsJournals are the journals graft stats --journal prints.
+var StatsJournals = []string{"stats", "admissions"}
 
 // overLimitsShown is how many tasks over their limits a report names, the
 // farthest over first: every worktree of a project is a project of its own.
@@ -58,12 +64,37 @@ const overLimitsShown = 10
 // testsLimit is how many tests and packages the tests report ranks.
 const testsLimit = 20
 
+// statsJournal prints the lines of a journal as they were written, for
+// programs: a field this graft does not know is there too.
+func (a *App) statsJournal(path string, o StatsOptions) error {
+	if o.Journal == "admissions" {
+		path = stats.AdmissionsPath(path)
+	}
+	out := bufio.NewWriterSize(a.Stdout, 64*1024)
+	untimed, err := stats.JournalLines(path, o.Since, o.Until, func(line []byte) error {
+		if _, err := out.Write(line); err != nil {
+			return fmt.Errorf("printing %s: %w", path, err)
+		}
+		return out.WriteByte('\n')
+	})
+	if err := errors.Join(err, out.Flush()); err != nil {
+		return err
+	}
+	if untimed > 0 {
+		fmt.Fprintf(a.Stderr, "graft: %s: %d line(s) without a readable time left out\n", path, untimed)
+	}
+	return nil
+}
+
 // Stats prints the recorded resource use of tasks, the heaviest in memory
 // first.
 func (a *App) Stats(o StatsOptions) error {
 	path, err := stats.Path()
 	if err != nil {
 		return err
+	}
+	if o.Journal != "" {
+		return a.statsJournal(path, o)
 	}
 	if o.Admissions {
 		return a.statsAdmissions(path, o.PCAdmissions, o.Since, o.Until)

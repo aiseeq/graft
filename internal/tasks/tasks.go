@@ -6700,7 +6700,7 @@ func (r *Runner) prepareOwnAdmission(name string, log io.Writer, extra ...loadga
 	if err != nil {
 		return nil, err
 	}
-	lockPath, err := loadLock()
+	lockPath, err := LoadLock()
 	if err != nil {
 		return nil, err
 	}
@@ -6734,8 +6734,8 @@ func (r *Runner) kind(name string) string {
 	return r.profile(&frame{task: name})
 }
 
-// loadLock is the lock of this machine's heavy queue.
-func loadLock() (string, error) {
+// LoadLock is the lock of this machine's heavy queue.
+func LoadLock() (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("locating the cache for the load queue: %w", err)

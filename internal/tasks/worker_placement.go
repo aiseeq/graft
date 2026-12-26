@@ -23,7 +23,7 @@ const (
 	costEnv = "GRAFT_COST_KEY"
 )
 
-const hostEnvScript = `host_tmpdir=${TMPDIR:-}; export GRAFT_HOST_TMPDIR="$host_tmpdir"; exec "$@"`
+const hostEnvScript = `host_tmpdir=${TMPDIR:-}; export ` + hostTmpdirEnv + `="$host_tmpdir"; exec "$@"`
 
 // Allocate before constructing the worker command, including every repeat.
 func (r *Runner) workerKey() string {

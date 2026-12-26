@@ -623,7 +623,7 @@ func (m *machine) queueDetail() string {
 	if err != nil {
 		return said + waitUnknown(err)
 	}
-	return said + queueWaitEstimate(m.forecast, filepath.Join(filepath.Dir(statsPath), "admissions.jsonl"), time.Now())
+	return said + queueWaitEstimate(m.forecast, stats.AdmissionsPath(statsPath), time.Now())
 }
 
 func waitUnknown(err error) string {

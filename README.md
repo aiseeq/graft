@@ -852,11 +852,13 @@ needs `--heavy`.
 | `graft logs <service> [--lines N] [-f]` | the end of a service's journal; `-f` follows it |
 | `graft status` | services, the test database, held locks |
 | `graft locks` / `graft queue` | who holds graft's locks, and what the head of the heavy queue waits for |
+| `graft queue --json` | who waits for this machine, for programs, see below |
 | `graft cancel [<pid>...]` | list the graft commands you started that wait or run, or stop the named ones ([Stopping a step](#stopping-a-step)). A release past its gate still finishes its tag and push, so the answer `ended` does not say whether the work was done |
 | `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>]] -- <command> [args]` | run a command that is no task ([One-off commands](#one-off-commands)) |
 | `graft reap -- <command> [args]` | run a command and stop the processes it leaves behind ([Processes left behind](#processes-left-behind)) |
 | `graft stats [--failures\|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failures ([Resource stats](#resource-stats)) |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) of all projects on this machine |
+| `graft stats --journal <stats\|admissions> [--since 7d] [--until <time>]` | the journal's lines of the period as written, oldest first, rotated copies included |
 | `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] <target> [-- args]` | run the project's deploy script between graft's checks |
 | `graft deploy check <target>` | say what `graft deploy <target>` would refuse now, with exit code 1 when it would; changes nothing |
 | `graft deploy versions` | the version, commit and remote branches of each target |
@@ -873,7 +875,7 @@ needs `--heavy`.
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | make a worktree under the user's cache |
 | `graft worktree sync [--trunk <ref>] [--push]` | move this worktree's work onto the fresh trunk; `--push` updates its upstream |
 | `graft worktree clean [--apply] [--trunk <ref>] [--min-age 1h] [--in <directory>]...` | list the worktrees and branches, or with `--apply` remove those whose work is in the trunk |
-| `graft worktree check [--trunk <ref>] [--json] <path>` | say what data would be lost with this worktree; removes nothing |
+| `graft worktree check [--trunk <ref>] [--json [--merged]] <path>` | say what data would be lost with this worktree; removes nothing |
 | `graft worktree stale [--here] [--uncommitted 3h] [--unmerged 24h] [--trunk <ref>] [--in <directory>]...` | report old uncommitted and unmerged work; changes nothing |
 | `graft worktree archive [--trunk <ref>] [--name <slug>] [--reason <text>] <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with the reason and remove it, or list the archived ones |
 | `graft tools [install]` | check the pinned tools, or install those that fail |
@@ -884,8 +886,19 @@ needs `--heavy`.
 `graft help --json` prints one object: `tool`, `version`, `global_flags`,
 `global_value_flags`, `commands` (each with `path`, `flags`, `value_flags`,
 `desc`, `rest`), `tasks`, `heavy_tasks`, `test_db_tasks` (task to the variable
-that gets its database address), `test_db_var` and `tasks_error`. When
-`tasks_error` is set, the lists of tasks are empty.
+that gets its database address), `test_db_var`, `run_variables` and
+`tasks_error`. When `tasks_error` is set, the lists of tasks are empty.
+
+`run_variables` is for a program that starts a graft of its own from a step.
+`unset` names the variables of the run around it: remove them for a graft that
+is nobody's child. `shared` (`name`, `note`) are those graft sets that may also
+be set without it, so do not remove them unconditionally.
+
+`graft queue --json` prints `waits`, the tickets of the heavy queue head first,
+then the processes quiet mode holds during a rush: `kind` (`ticket` or `rush`),
+`pid` (0 when the ticket names none), `alive` (false for what a dead process
+left), `holder` of a ticket, `project` and `ticket` of a rush. It removes
+nothing.
 
 `heavy_tasks` holds the tasks marked `heavy: true`, also those that graft lets
 past the queue as light by their history. A light task whose deps or inner
@@ -3363,7 +3376,7 @@ the temporary directory goes once the tree is gone and nothing but links is left
 
 ### graft worktree check
 
-`graft worktree check [--trunk <ref>] [--json] <path>` tells a tool that is
+`graft worktree check [--trunk <ref>] [--json [--merged]] <path>` tells a tool that is
 about to remove a linked worktree whether something would be lost. It removes
 nothing, reaches no remote and uses the trunk as last fetched.
 
@@ -3390,6 +3403,16 @@ fields only describe the tree:
 | `roots` | ignored data: `name`, `directory`, `files`, `bytes`, `partial` |
 | `more_roots`, `files`, `bytes`, `limited` | totals; lower bounds when `limited`, after 1000 files |
 | `newest` | the time of the newest ignored file; absent when there is none or the walk stopped |
+
+`--merged` adds whether the commits of HEAD are in the trunk by content, as
+`clean` judges them. It does not change `clear`, and what is not committed does
+not change it:
+
+| Field | Content |
+|---|---|
+| `merged` | the verdict |
+| `trunk` | the ref they were looked for in |
+| `unmerged_reason` | what it lacks; empty when merged |
 
 ### graft worktree archive
 

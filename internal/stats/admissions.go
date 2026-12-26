@@ -340,7 +340,7 @@ func LoadAdmissionsWithPC(path, pcPath string, since, until time.Time) (Admissio
 	var decisions []admission
 	ts := make(traces)
 	dir := filepath.Dir(path)
-	err := scanJournal(filepath.Join(dir, "admissions.jsonl"), since, func(line []byte) {
+	err := scanJournal(AdmissionsPath(path), since, func(line []byte) {
 		var a admission
 		if json.Unmarshal(line, &a) != nil || a.Time.IsZero() {
 			report.Malformed++
@@ -405,11 +405,7 @@ func LoadAdmissionsWithPC(path, pcPath string, since, until time.Time) (Admissio
 }
 
 func scanJournal(path string, since time.Time, visit func([]byte)) error {
-	paths, err := Files(path, since)
-	if err != nil {
-		return err
-	}
-	files, err := openGateFiles(paths)
+	files, err := openJournal(path, since)
 	if err != nil {
 		return err
 	}

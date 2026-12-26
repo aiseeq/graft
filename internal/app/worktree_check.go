@@ -27,6 +27,8 @@ type WorktreeCheckOptions struct {
 	Trunk string
 	// JSON prints the answer as one JSON object.
 	JSON bool
+	// Merged adds to it whether HEAD's commits are in the trunk.
+	Merged bool
 }
 
 // worktreeCheckRoot is one ignored path holding data.
@@ -68,6 +70,19 @@ type worktreeCheckResult struct {
 	// and the age of what it did not reach is unknown: Newest is left out.
 	Limited bool       `json:"limited"`
 	Newest  *time.Time `json:"newest,omitempty"`
+	// worktreeCheckMerged is there only when asked for: a caller may take a
+	// field it does not know for data to keep.
+	*worktreeCheckMerged
+}
+
+// worktreeCheckMerged is the verdict of graft worktree clean on the commits of
+// HEAD; what is not committed has no say in it.
+type worktreeCheckMerged struct {
+	Merged bool `json:"merged"`
+	// Trunk is the ref they were looked for in.
+	Trunk string `json:"trunk"`
+	// UnmergedReason says what that ref lacks, empty when merged.
+	UnmergedReason string `json:"unmerged_reason"`
 }
 
 // worktreeHolds is what removing a tree would lose.
@@ -130,6 +145,11 @@ func (a *App) WorktreeCheck(o WorktreeCheckOptions) error {
 		return err
 	}
 	result := newWorktreeCheckResult(repo.Root, holds)
+	if o.Merged {
+		if result.worktreeCheckMerged, err = c.headMerged(repo); err != nil {
+			return err
+		}
+	}
 	if err := a.printWorktreeCheck(result, holds, o.JSON); err != nil {
 		return err
 	}
@@ -187,6 +207,28 @@ func mainWorktreeConfig(repo *gitx.Repo) (*config.Config, error) {
 		return &config.Config{}, nil
 	}
 	return cfg, err
+}
+
+// headMerged is the verdict clean gives the HEAD of a tree without uncommitted
+// changes, whatever changes this one has. A HEAD at no commit has nothing the
+// trunk could lack.
+func (c *cleaner) headMerged(repo *gitx.Repo) (*worktreeCheckMerged, error) {
+	head, err := headTip(repo)
+	if err != nil {
+		return nil, fmt.Errorf("the HEAD of %s not read: %w", repo.Root, err)
+	}
+	if head == "" {
+		return &worktreeCheckMerged{Merged: true, Trunk: c.trunk}, nil
+	}
+	// clean masks the version in the version files, while the check leaves the
+	// files out whole.
+	byClean := &cleaner{ctx: c.ctx, app: c.app, repo: c.repo, cfg: c.cfg, opts: c.opts, remotes: c.remotes, trunk: c.trunk, now: c.now, counts: map[string]int{}}
+	byClean.setVersionTargets()
+	v, err := byClean.verdict(head)
+	if err != nil {
+		return nil, fmt.Errorf("the commits of %s not compared with %s: %w", repo.Root, c.trunk, err)
+	}
+	return &worktreeCheckMerged{Merged: v.merged, Trunk: c.trunk, UnmergedReason: v.why}, nil
 }
 
 func (c *cleaner) worktreeHolds(repo *gitx.Repo) (worktreeHolds, error) {

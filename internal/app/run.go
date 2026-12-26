@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/services"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/tools"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -204,11 +204,10 @@ func (a *App) Locks(ctx context.Context) error {
 		return err
 	}
 	paths := []string{repoLock(repo)}
-	cache, err := os.UserCacheDir()
+	loadLockPath, err := tasks.LoadLock()
 	if err != nil {
-		return fmt.Errorf("locating the cache for the load queue: %w", err)
+		return err
 	}
-	loadLockPath := filepath.Join(cache, "graft", "load.lock")
 	paths = append(paths, loadLockPath)
 	// A worktree's own commit lock (lock: {scope: worktree}); in the main
 	// worktree it is the repository lock itself.

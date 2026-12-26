@@ -176,7 +176,7 @@ func prepareGateAdmission(t *testing.T, r *Runner, name string) {
 		}
 		r.keep(ctx, key, task, nil, stats.Usage{})
 	case "refused":
-		path, err := loadLock()
+		path, err := LoadLock()
 		if err != nil {
 			t.Fatal(err)
 		}

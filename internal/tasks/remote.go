@@ -303,7 +303,7 @@ func (r *Runner) wouldWait(ctx context.Context, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	lockPath, err := loadLock()
+	lockPath, err := LoadLock()
 	if err != nil {
 		return false, err
 	}
@@ -1112,7 +1112,7 @@ func passedEnv() []string {
 // runOwnEnv are the names a value by name could not reach the step under:
 // the host's own TMPDIR and HOME, GOFLAGS remoteCmd sends itself, and those
 // graft or its host wrapper set in run's environment.
-var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, costEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
+var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, costEnv, pcTreesEnv, "host_tmpdir", hostTmpdirEnv}
 
 // envByFlag are the caller's variables of PassEnvEnv that run takes by the
 // name in its {env} words: the caller chose them, and a value may be a
@@ -1144,7 +1144,7 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv && k != costEnv {
 			words = append(words, k+"="+v)
 			if k == "TMPDIR" && wrapped {
-				words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
+				words = append(words, tmpdirPassedEnv+"=yes", remoteHostEnv+"="+host)
 			}
 		}
 	}

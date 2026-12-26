@@ -133,10 +133,10 @@ func main() {
 const quietCommandLimit = time.Second
 
 // quietCommand tells whether the arguments are of a command that programs
-// call all day and whose quick successes nobody reads: help and the pre-push
-// hook.
+// call all day and whose quick successes nobody reads: help, the pre-push hook
+// and queue --json, which a program polls.
 func quietCommand(args []string) bool {
-	return len(args) > 0 && args[0] == "help" || len(args) > 1 && args[0] == "hook" && args[1] == "pre-push"
+	return len(args) > 0 && args[0] == "help" || len(args) > 1 && (args[0] == "hook" && args[1] == "pre-push" || args[0] == "queue" && args[1] == "--json")
 }
 
 // writeCommandRecord records the command that ends, but for the quick
@@ -751,6 +751,9 @@ func projectCmd(ctx context.Context, a *app.App, cmd string, rest []string) erro
 	case "status":
 		return noArgs(a, cmd, rest, func() error { return a.Status(ctx) })
 	case "locks", "queue":
+		if cmd == "queue" && len(rest) == 1 && rest[0] == "--json" {
+			return a.QueueJSON(ctx)
+		}
 		return noArgs(a, cmd, rest, func() error { return a.Locks(ctx) })
 	case "logs":
 		return logsCmd(ctx, a, rest)
@@ -873,6 +876,7 @@ func statsCmd(a *app.App, args []string) error {
 	pcAdmissions := fs.String("pc-admissions", "", "copy of the PC admissions journal for --admissions")
 	admissions := fs.Bool("admissions", false, "report this machine's heavy queue and caller waits across all projects")
 	refused := fs.Bool("refused", false, "show the raw git commits the hook refused: when, where, which session")
+	journal := fs.String("journal", "", "print the lines of a journal, stats or admissions, as written: one JSON object each; only --since and --until apply")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -884,16 +888,17 @@ func statsCmd(a *app.App, args []string) error {
 	if err != nil {
 		return err
 	}
+	if visitedStatsFlags(fs).journal {
+		if !slices.Contains(app.StatsJournals, *journal) {
+			return fmt.Errorf("%w: --journal: want %s", errUsage, strings.Join(app.StatsJournals, " or "))
+		}
+		if conflict := flagBeside(fs, "journal", "since", "until"); conflict != "" {
+			return fmt.Errorf("%w: --journal cannot be combined with --%s", errUsage, conflict)
+		}
+		return a.Stats(app.StatsOptions{Since: start, Until: end, Journal: *journal})
+	}
 	if *admissions {
-		var conflict string
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "admissions", "pc-admissions", "since", "until", "all":
-			default:
-				conflict = f.Name
-			}
-		})
-		if conflict != "" {
+		if conflict := flagBeside(fs, "admissions", "pc-admissions", "since", "until", "all"); conflict != "" {
 			return fmt.Errorf("%w: --admissions cannot be combined with --%s", errUsage, conflict)
 		}
 		return a.Stats(app.StatsOptions{Since: start, Until: end, Admissions: true, PCAdmissions: *pcAdmissions})
@@ -902,6 +907,16 @@ func statsCmd(a *app.App, args []string) error {
 		return err
 	}
 	return a.Stats(app.StatsOptions{Since: start, Until: end, By: *by, Project: *project, All: *all, Task: *task, In: *in, Tests: *tests, MaxLoad: *maxLoad, NestedCPU: *nestedCPU, Value: *value, MinRuns: *minRuns, Failures: *failures, Refused: *refused})
+}
+
+// flagBeside names a flag given besides those allowed, "" when there is none.
+func flagBeside(fs *flag.FlagSet, allowed ...string) (name string) {
+	fs.Visit(func(f *flag.Flag) {
+		if !slices.Contains(allowed, f.Name) {
+			name = f.Name
+		}
+	})
+	return name
 }
 
 func parseStatsWindow(since, until string, untilSet bool) (time.Time, time.Time, error) {
@@ -947,7 +962,7 @@ func validateStatsFlags(fs *flag.FlagSet, by, project string, all bool, task, in
 }
 
 type statsFlagPresence struct {
-	value, minRuns, in, by, maxLoad, until bool
+	value, minRuns, in, by, maxLoad, until, journal bool
 }
 
 func visitedStatsFlags(fs *flag.FlagSet) (set statsFlagPresence) {
@@ -965,6 +980,8 @@ func visitedStatsFlags(fs *flag.FlagSet) (set statsFlagPresence) {
 			set.maxLoad = true
 		case "until":
 			set.until = true
+		case "journal":
+			set.journal = true
 		}
 	})
 	return set
@@ -1289,9 +1306,13 @@ func worktreeCheckCmd(a *app.App, args []string, usage error) error {
 	o := app.WorktreeCheckOptions{}
 	fs.StringVar(&o.Trunk, "trunk", "", "the ref whose rules apply (default: the HEAD branch of the deploy remote or of the only remote)")
 	fs.BoolVar(&o.JSON, "json", false, "print the answer as one JSON object")
+	fs.BoolVar(&o.Merged, "merged", false, "with --json, say too whether the commits of HEAD are in the trunk")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
+	}
+	if o.Merged && !o.JSON {
+		return fmt.Errorf("%w: worktree check: --merged needs --json", errUsage)
 	}
 	if len(pos) != 1 || pos[0] == "" {
 		return usage

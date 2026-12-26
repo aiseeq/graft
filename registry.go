@@ -37,6 +37,8 @@ type registryDocument struct {
 	// exec --test-db gives it to a command with no task marked test_db too.
 	TestDBVar  string `json:"test_db_var"`
 	TasksError string `json:"tasks_error,omitempty"`
+	// RunVariables is for a caller that starts a graft of its own from a step.
+	RunVariables app.RunVariables `json:"run_variables"`
 }
 
 // flagRecorder stops a handler immediately before parsing, after it has
@@ -149,7 +151,7 @@ var registrySpecs = []registrySpec{
 	{path: "reap", rest: "after-dashdash"},
 	{path: "cancel", rest: "args"},
 	{path: "stats", rest: "none", source: "stats"},
-	{path: "status", rest: "none"}, {path: "locks", rest: "none"}, {path: "queue", rest: "none"},
+	{path: "status", rest: "none"}, {path: "locks", rest: "none"}, {path: "queue", rest: "none", manual: "--json"},
 	{path: "testdb", rest: "none"}, {path: "testdb up", rest: "none"},
 	{path: "testdb down", rest: "none"}, {path: "testdb status", rest: "none"},
 	{path: "testdb recreate", rest: "none"}, {path: "testdb server", rest: "none"},
@@ -211,7 +213,7 @@ func helpJSON(a *app.App) error {
 	if err != nil {
 		return err
 	}
-	doc := registryDocument{Tool: "graft", Version: toolVersion(), GlobalFlags: []string{"-C", "--help", "-h", "--version", "-v"}, GlobalValueFlags: []string{"-C"}, Commands: entries, Tasks: []string{}, HeavyTasks: []string{}, TestDBTasks: map[string]string{}}
+	doc := registryDocument{Tool: "graft", Version: toolVersion(), GlobalFlags: []string{"-C", "--help", "-h", "--version", "-v"}, GlobalValueFlags: []string{"-C"}, Commands: entries, Tasks: []string{}, HeavyTasks: []string{}, TestDBTasks: map[string]string{}, RunVariables: app.ListRunVariables()}
 	cfg, found, configErr := a.ProjectConfig()
 	switch {
 	case configErr != nil:

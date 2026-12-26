@@ -196,7 +196,7 @@ func (r *Runner) enterEarly(ctx context.Context, f *frame, name, memMax string) 
 	if err != nil {
 		return nil, err
 	}
-	queue, err := loadLock()
+	queue, err := LoadLock()
 	if err != nil {
 		return nil, err
 	}

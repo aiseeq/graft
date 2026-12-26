@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -89,7 +88,7 @@ func writeAdmission(rec admissionRecord) error {
 	if err != nil {
 		return err
 	}
-	return stats.Append(filepath.Join(filepath.Dir(path), "admissions.jsonl"), rec, stats.MaxSize)
+	return stats.Append(stats.AdmissionsPath(path), rec, stats.MaxSize)
 }
 
 // warnings is where the admission says what went wrong beside it: with the

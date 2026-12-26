@@ -767,7 +767,8 @@ func scanGateFiles(files []gateFile, visit func([]byte)) error {
 	for _, f := range files {
 		counted := &countingReader{r: io.NewSectionReader(f.file, 0, f.size)}
 		sc := bufio.NewScanner(counted)
-		sc.Buffer(make([]byte, 64*1024), 1<<20)
+		// No line is longer than its file, so none is too long to read.
+		sc.Buffer(make([]byte, 64*1024), int(f.size)+1)
 		for sc.Scan() {
 			visit(sc.Bytes())
 		}

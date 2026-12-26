@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -196,16 +197,26 @@ func ensureRushHeld(rush pressure.Rush) error {
 	return nil
 }
 
-func openRushHeld() (*os.File, error) {
+// rushHeldPrefix and the pid of the process that waits name its marker.
+const rushHeldPrefix = "rush-held."
+
+func rushHeldDir() (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return nil, fmt.Errorf("locating the rush wait cache: %w", err)
+		return "", fmt.Errorf("locating the rush wait cache: %w", err)
 	}
-	dir := filepath.Join(cache, "graft")
+	return filepath.Join(cache, "graft"), nil
+}
+
+func openRushHeld() (*os.File, error) {
+	dir, err := rushHeldDir()
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating the rush wait directory: %w", err)
 	}
-	path := filepath.Join(dir, "rush-held."+strconv.Itoa(os.Getpid()))
+	path := filepath.Join(dir, rushHeldPrefix+strconv.Itoa(os.Getpid()))
 	for range 10 {
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
 		if err != nil {
@@ -244,12 +255,72 @@ func currentRushHeld(file *os.File) (bool, error) {
 	return os.SameFile(held, named), nil
 }
 
+// RushHold is a process that waits for rush, as its marker tells it.
+type RushHold struct {
+	PID     int    `json:"pid"`
+	Project string `json:"project"`
+	Ticket  string `json:"ticket"`
+	// Alive tells whether the process still holds the marker.
+	Alive bool `json:"-"`
+}
+
+// RushHolds returns the markers of the processes that wait for rush, those a
+// dead process left too, and removes none.
+func RushHolds() ([]RushHold, error) {
+	dir, err := rushHeldDir()
+	if err != nil {
+		return nil, err
+	}
+	names, err := filepath.Glob(filepath.Join(dir, rushHeldPrefix+"*"))
+	if err != nil {
+		return nil, fmt.Errorf("listing the rush waits: %w", err)
+	}
+	var holds []RushHold
+	for _, name := range names {
+		pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(name), rushHeldPrefix))
+		if err != nil || pid <= 0 {
+			continue // not a marker
+		}
+		hold, err := readRushHeld(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		hold.PID = pid
+		holds = append(holds, hold)
+	}
+	return holds, nil
+}
+
+func readRushHeld(name string) (hold RushHold, retErr error) {
+	file, err := os.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return hold, fmt.Errorf("opening a rush wait marker: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, file.Close()) }()
+	// Shared, so that two readers do not take each other for the owner.
+	err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+	if err != nil && !errors.Is(err, unix.EWOULDBLOCK) {
+		return hold, fmt.Errorf("probing %s: %w", filepath.Base(name), err)
+	}
+	alive := err != nil
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return hold, fmt.Errorf("reading %s: %w", filepath.Base(name), err)
+	}
+	// Its owner may be writing it right now: the pid in the name and the lock
+	// are true all the same.
+	if json.Unmarshal(data, &hold) != nil {
+		hold = RushHold{}
+	}
+	hold.Alive = alive
+	return hold, nil
+}
+
 func writeRushHeld(file *os.File, rush pressure.Rush) error {
-	row := struct {
-		PID     int    `json:"pid"`
-		Project string `json:"project"`
-		Ticket  string `json:"ticket"`
-	}{os.Getpid(), filepath.Base(rush.Root), rush.Ticket}
+	row := RushHold{PID: os.Getpid(), Project: filepath.Base(rush.Root), Ticket: rush.Ticket}
 	data, err := json.Marshal(row)
 	if err != nil {
 		return fmt.Errorf("encoding the rush wait marker: %w", err)

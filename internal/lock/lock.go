@@ -525,6 +525,21 @@ func ticketText(holder string) []byte {
 	return fmt.Appendf(nil, "%s, pid %d, queued since %s", holder, os.Getpid(), time.Now().Format(time.RFC3339))
 }
 
+// ticketPID is the pid in the text of a ticket, 0 when it has none. The holder
+// comes first and may name a pid of its own, so the last one counts.
+func ticketPID(text string) int {
+	const mark = ", pid "
+	i := strings.LastIndex(text, mark)
+	if i < 0 {
+		return 0
+	}
+	digits, _, _ := strings.Cut(text[i+len(mark):], ",")
+	if pid, err := strconv.ParseUint(digits, 10, 31); err == nil {
+		return int(pid)
+	}
+	return 0
+}
+
 // place is where a ticket stands in its queue. The number is the time the
 // ticket joined, in milliseconds, so that delay can put an ordinary ticket
 // behind those that join up to that much later. A priority ticket has no delay.
@@ -649,13 +664,24 @@ func writeQueueFile(path string, data []byte) error {
 	return nil
 }
 
-func readQueue(path string) ([]queueEntry, error) {
-	matches, err := filepath.Glob(path + ".queue.*.lticket")
+// ticketNames lists the tickets queued for the lock at path, head first, live
+// or not.
+func ticketNames(path string) ([]string, error) {
+	names, err := filepath.Glob(path + ".queue.*.lticket")
 	if err != nil {
 		return nil, fmt.Errorf("listing the queue for %s: %w", path, err)
 	}
-	entries := make([]queueEntry, 0, len(matches))
-	for _, ticket := range matches {
+	slices.Sort(names)
+	return names, nil
+}
+
+func readQueue(path string) ([]queueEntry, error) {
+	names, err := ticketNames(path)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]queueEntry, 0, len(names))
+	for _, ticket := range names {
 		dead, err := gone(ticket)
 		if err != nil {
 			return nil, fmt.Errorf("a queue ticket: %w", err)
@@ -673,7 +699,6 @@ func readQueue(path string) ([]queueEntry, error) {
 		}
 		entries = append(entries, queueEntry{path: ticket, holder: strings.TrimSpace(string(data))})
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
 	return entries, nil
 }
 

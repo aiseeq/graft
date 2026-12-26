@@ -160,7 +160,7 @@ func TestRemoteQueueKeepsTicketUntilPCReady(t *testing.T) {
 	r := p.runner(&config.Config{}, &out, &log)
 	r.remoteRetryDelay = 50 * time.Millisecond
 	r.admitTask = nil // real load.lock queue, held throughout both retries
-	path, err := loadLock()
+	path, err := LoadLock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -865,7 +865,7 @@ func TestRemoteQueueTimeoutAfterGO(t *testing.T) {
 			r := p.runner(&config.Config{}, &out, &log)
 			r.remoteRetryDelay = 50 * time.Millisecond
 			r.admitTask = nil
-			path, err := loadLock()
+			path, err := LoadLock()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -936,7 +936,7 @@ func TestRemoteQueueParentRefusesAdmission(t *testing.T) {
 	r := p.runner(&config.Config{}, io.Discard, &log)
 	r.remoteRetryDelay = 50 * time.Millisecond
 	r.admitTask = nil
-	path, err := loadLock()
+	path, err := LoadLock()
 	if err != nil {
 		t.Fatal(err)
 	}

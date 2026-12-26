@@ -26,7 +26,7 @@ const maxReruns = 5
 
 func (r *Runner) tryRerunPlace(name string, req *rerunRequest) *loadgate.RerunPlace {
 	var place *loadgate.RerunPlace
-	path, err := loadLock()
+	path, err := LoadLock()
 	if err == nil {
 		place, err = loadgate.TryRerun(path, r.kind(name))
 	}
