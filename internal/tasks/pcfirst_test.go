@@ -183,7 +183,7 @@ func TestBoundWorkStaysHere(t *testing.T) {
 		"docker":        {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"docker", "compose", "up"}}}}, why: `"docker compose up" runs docker: containers run on this machine`},
 		"docker in sh":  {task: &config.Task{Heavy: true, Run: []config.Step{{Shell: "docker ps && echo ok", Source: "docker ps && echo ok"}}}, why: `"docker ps && echo ok" runs docker: containers run on this machine`},
 		"service":       {task: &config.Task{Heavy: true, Run: []config.Step{{ServiceAction: "restart"}}}, why: "service steps run on this machine"},
-		"build":         {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"go", "run", "./cmd/build"}}}}, why: `"go run ./cmd/build" runs go run, whose program may need this machine`},
+		"build":         {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"go", "run", "./cmd/build"}}}}, why: `"go run ./cmd/build" runs go run, whose program may need this machine; go_run.remote names those that do not`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)

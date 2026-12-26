@@ -42,9 +42,7 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
 		return true
 	}
-	// A listed program cannot be read for git, and its arguments differ from
-	// run to run, so the memory below would never know it.
-	if len(argv) > 0 && r.listedProgram(argv[0]) {
+	if r.runsNamedProgram(argv) {
 		return true
 	}
 	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
@@ -66,6 +64,26 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	}
 	legacy := r.stepTextHostWroteMemoryKey(legacyStep, r.hostWroteTaskName(t))
 	return r.hostGitMemory[key] != "" || r.hostGitMemory[legacy] != ""
+}
+
+// runsNamedProgram reports whether argv is a program of remote_heavy.programs
+// or has a go run of go_run.remote in it. graft cannot read either for git, and
+// the arguments differ from run to run, so the memory of a run without Git
+// would never know it.
+func (r *Runner) runsNamedProgram(argv []string) bool {
+	if len(argv) > 0 && r.listedProgram(argv[0]) {
+		return true
+	}
+	if r.Config == nil || len(r.Config.GoRun.Remote) == 0 {
+		return false
+	}
+	words := strings.FieldsFunc(strings.Join(argv, " "), shellDelimiter)
+	for i := 2; i < len(words); i++ {
+		if words[i-1] == "run" && filepath.Base(words[i-2]) == "go" && slices.Contains(r.Config.GoRun.Remote, words[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // HeavyEnv set to "local" keeps this graft's heavy work here unless its

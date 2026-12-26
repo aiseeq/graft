@@ -66,6 +66,7 @@ type Config struct {
 	Gate        []Step         `yaml:"gate"`
 	GoVet       GoVet          `yaml:"go_vet"`
 	GoFix       GoFix          `yaml:"go_fix"`
+	GoRun       GoRun          `yaml:"go_run"`
 	Staticcheck Staticcheck    `yaml:"staticcheck"`
 	GoFmt       GoFmt          `yaml:"go_fmt"`
 	Version     Version        `yaml:"version"`
@@ -293,6 +294,26 @@ type GoFix struct {
 	Enabled bool `yaml:"enabled"`
 }
 
+// GoRun says which programs of the project need nothing of this machine.
+type GoRun struct {
+	// Remote are packages, named as go run gets them, that read only the work
+	// tree and its Git repository: go run of one may go to the host of
+	// remote_heavy.
+	Remote []string `yaml:"remote"`
+}
+
+func (g GoRun) validate() error {
+	for i, pkg := range g.Remote {
+		if !strings.HasPrefix(pkg, "./") || "./"+path.Clean(pkg) != pkg || strings.HasPrefix(path.Clean(pkg), "..") || strings.ContainsAny(pkg, " \t\n'\"$`*") || strings.Contains(pkg, "...") {
+			return fmt.Errorf("go_run.remote: want one package of the work tree as ./path, got %q", pkg)
+		}
+		if slices.Contains(g.Remote[:i], pkg) {
+			return fmt.Errorf("go_run.remote: %q is named twice", pkg)
+		}
+	}
+	return nil
+}
+
 // Staticcheck enables the changed-line SA checks in the gate. It is off by default.
 type Staticcheck struct {
 	Enabled bool `yaml:"enabled"`
@@ -494,6 +515,7 @@ func (c *Config) validate() error {
 		c.validateLargeFiles,
 		c.validateIgnoredSources,
 		c.validateGoVet,
+		c.GoRun.validate,
 		c.validateReverts,
 		c.validateHooks,
 		c.validateLock,
