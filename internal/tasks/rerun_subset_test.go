@@ -209,6 +209,23 @@ func TestRerunOfASubsetNotSettled(t *testing.T) {
 			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
 			p.recordRun("smoke", 4*time.Minute, func(e *taskcache.Record) { e.Full, e.Flaky = true, []taskcache.Test{x} })
 		}},
+		{"passed in one step and flaky in another", func(p *recordProject) {
+			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
+			p.recordRun("smoke", 4*time.Minute, func(e *taskcache.Record) {
+				e.Args, e.Passed, e.Flaky = []string{"some"}, []taskcache.Test{x}, []taskcache.Test{x}
+			})
+		}},
+		{"a full pass elsewhere after an amended commit", func(p *recordProject) {
+			p.write("fix", "PROJ-124")
+			p.commit()
+			p.write("more", "PROJ-124")
+			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
+			gittest.Run(p.t, p.root, "commit", "-q", "--amend", "-m", "PROJ-124")
+			other := &recordProject{p.t, filepath.Join(p.t.TempDir(), "other"), p.cfg}
+			gittest.Run(p.t, p.root, "worktree", "add", "-q", "--detach", other.root, "HEAD")
+			other.write("their", "PROJ-125")
+			other.record("smoke", 4*time.Minute, stats.ResultPass, nil)
+		}},
 		{"a clean pass on an older commit", func(p *recordProject) {
 			older := &recordProject{p.t, filepath.Join(p.t.TempDir(), "older"), p.cfg}
 			gittest.Run(p.t, p.root, "worktree", "add", "-q", "--detach", older.root, "HEAD")

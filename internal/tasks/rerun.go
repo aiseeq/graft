@@ -200,8 +200,10 @@ func (l workLine) subsetFailure(name string) (taskcache.Entry, error) {
 	var since time.Time
 	err := taskcache.VisitRuns(l.dir, name, l.runner.recordRepo(), func(e taskcache.Entry) bool {
 		h.note(e)
-		// Every failure before a clean full pass of this commit is settled.
-		if e.Full && e.Result == stats.ResultPass && len(e.Skipped)+len(e.Flaky) == 0 && (e.Head == l.head || e.Content == l.whole) {
+		// Every failure before a clean full pass of this tree, or of this
+		// commit in this worktree, is settled.
+		if e.Full && e.Result == stats.ResultPass && len(e.Skipped)+len(e.Flaky) == 0 &&
+			(e.Content == l.whole || e.Head == l.head && e.Project == l.runner.project()) {
 			since = e.Time
 			return false
 		}
@@ -273,13 +275,15 @@ func (h *subsetHistory) note(e taskcache.Entry) {
 	}
 	red := map[taskcache.Test]bool{}
 	for _, id := range slices.Concat(e.Failed, e.Flaky) {
-		for _, parent := range goParents(id) {
-			red[parent] = true
+		for _, test := range append(goParents(id), id) {
+			red[test] = true
 		}
 	}
 	parts := goSubtestArgs(e.Args)
 	for _, id := range e.Passed {
-		pass(id)
+		if !red[id] {
+			pass(id)
+		}
 		for _, parent := range goParents(id) {
 			if !red[parent] && !parts {
 				pass(parent)
