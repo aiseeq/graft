@@ -7,6 +7,31 @@ import (
 	"testing"
 )
 
+func TestImmutableQueryKeyOnlyCachesFullObjectReads(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"rev-parse", "--verify", sha + "^1"}, true},
+		{[]string{"rev-parse", "--verify", "--quiet", sha + "^{commit}"}, true},
+		{[]string{"diff-tree", "--no-commit-id", "-r", sha + "^1", sha}, true},
+		{[]string{"diff-tree", "--no-commit-id", "-r", "--root", "-z", sha}, true},
+		{[]string{"ls-tree", "-r", sha}, true},
+		{[]string{"cat-file", "-t", sha}, true},
+		{[]string{"rev-parse", "HEAD"}, false},
+		{[]string{"rev-parse", "--verify", "0123456^{commit}"}, false},
+		{[]string{"ls-tree", "-r", "HEAD"}, false},
+		{[]string{"fetch", "origin"}, false},
+	}
+	for _, tc := range cases {
+		_, got := immutableQueryKey("/repo", tc.args)
+		if got != tc.want {
+			t.Errorf("immutableQueryKey(%q) = %t, want %t", tc.args, got, tc.want)
+		}
+	}
+}
+
 func TestOpenTellsNoRepositoryFromAFailingGit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", dir)

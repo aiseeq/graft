@@ -57,6 +57,8 @@ func (a *App) DeployCheck(ctx context.Context, target string) error {
 			return err
 		}
 	}
+	r.startReadAhead(ctx, sudoRefusal == nil)
+	defer r.closeReadAhead()
 	a.printf("checking graft deploy %s for %s (version %s) on %s; nothing is deployed", r.name, gitx.Short(r.head), r.version, r.env.Destination())
 	if r.now, err = deployNow(); err != nil {
 		return err
@@ -266,7 +268,7 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 	if len(keys) == 0 && len(held) == 0 {
 		return
 	}
-	client, err := jiraClient()
+	client, err := r.jiraClient()
 	if err != nil {
 		a.printf("- keys not checked: %v", err)
 		return
@@ -366,7 +368,7 @@ func (a *App) DeployVersions(ctx context.Context) error {
 		if t.DeployedSHA != nil {
 			sha, shaErr = deploy.PeekDeployedSHA(ctx, env, t.DeployedSHA)
 		}
-		s, err := readDeployed(ctx, repo, cfg, env, t, sha)
+		s, err := readDeployed(repo, cfg, t, sha, func() (string, error) { return deploy.DeployedVersion(ctx, env, t.Version) })
 		if err != nil {
 			return err
 		}
@@ -394,9 +396,9 @@ type deployedState struct {
 // readDeployed describes what a target runs, sha being the commit its
 // deployed_sha records (empty: none recorded, or no deployed_sha). The
 // version comes from the target's version command, or else from the version
-// files of that commit; the commit is described with the remote branches it
+// files of that commit (readVersion runs the command); the commit is described with the remote branches it
 // is on.
-func readDeployed(ctx context.Context, repo *gitx.Repo, cfg *config.Config, env *envs.Env, t *config.DeployTarget, sha string) (deployedState, error) {
+func readDeployed(repo *gitx.Repo, cfg *config.Config, t *config.DeployTarget, sha string, readVersion func() (string, error)) (deployedState, error) {
 	s := deployedState{version: "no version command", commit: "no deployed_sha"}
 	known := false
 	if t.DeployedSHA != nil {
@@ -413,7 +415,7 @@ func readDeployed(ctx context.Context, repo *gitx.Repo, cfg *config.Config, env 
 	}
 	switch {
 	case t.Version.IsSet():
-		v, err := deploy.DeployedVersion(ctx, env, t.Version)
+		v, err := readVersion()
 		if err != nil {
 			s.version, s.failed = "unknown: "+err.Error(), true
 		} else {

@@ -50,6 +50,9 @@ type Repo struct {
 	IndexFile string
 	// Tree, when set, makes staged-content reads resolve against this tree.
 	Tree string
+	// immutable keeps the answers of the queries immutableQueryKey names, by
+	// its key; without it they are asked every time.
+	immutable *sync.Map
 }
 
 // ErrNotRepo is returned by Open outside a git work tree.
@@ -76,6 +79,7 @@ func Open(dir string) (*Repo, error) {
 		Root:      filepath.FromSlash(lines[0]),
 		GitDir:    filepath.FromSlash(lines[1]),
 		CommonDir: filepath.FromSlash(lines[2]),
+		immutable: &sync.Map{},
 	}, nil
 }
 
@@ -88,7 +92,78 @@ func (r *Repo) Git(args ...string) (string, error) {
 			return "", err
 		}
 	}
+	if key, ok := immutableQueryKey(r.Root, args); ok && r.immutable != nil {
+		if kept, ok := r.immutable.Load(key); ok {
+			if out, ok := kept.(string); ok {
+				return out, nil
+			}
+		}
+		out, err := run(r.Root, r.indexEnv(nil), nil, args...)
+		if err == nil {
+			r.immutable.Store(key, out)
+		}
+		return out, err
+	}
 	return run(r.Root, r.indexEnv(nil), nil, args...)
+}
+
+// immutableQueryKey tells whether the answer to a query cannot change while the
+// repository lives: it names its objects by full ids, not by a ref or a short
+// id.
+func immutableQueryKey(root string, args []string) (string, bool) {
+	var revisions []string
+	switch {
+	case len(args) >= 3 && args[0] == "rev-parse" && slices.Contains(args, "--verify"):
+		var afterVerify []string
+		for i := 1; i < len(args); i++ {
+			if args[i] == "--verify" {
+				afterVerify = args[i+1:]
+				break
+			}
+		}
+		for _, arg := range afterVerify {
+			if !strings.HasPrefix(arg, "-") {
+				revisions = append(revisions, arg)
+				break
+			}
+		}
+	case len(args) >= 2 && args[0] == "ls-tree":
+		revisions = args[len(args)-1:]
+	case len(args) >= 3 && args[0] == "diff-tree":
+		if slices.Contains(args, "--root") {
+			revisions = args[len(args)-1:]
+		} else {
+			revisions = args[len(args)-2:]
+		}
+	case len(args) == 3 && args[0] == "cat-file" && args[1] == "-t":
+		revisions = args[2:]
+	default:
+		return "", false
+	}
+	for _, rev := range revisions {
+		sha := rev
+		if prefix, _, ok := strings.Cut(rev, "^"); ok {
+			sha = prefix
+		} else if prefix, _, ok := strings.Cut(rev, "~"); ok {
+			sha = prefix
+		}
+		if !isFullObjectID(sha) {
+			return "", false
+		}
+	}
+	return root + "\x00" + strings.Join(args, "\x00"), true
+}
+
+func isFullObjectID(id string) bool {
+	if len(id) != 40 {
+		return false
+	}
+	for _, c := range id {
+		if !('0' <= c && c <= '9') && !('a' <= c && c <= 'f') && !('A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // treeArgs redirects index-facing inspection to the immutable tree selected

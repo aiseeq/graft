@@ -99,3 +99,30 @@ func TestDeployCheckShowsDormantLineAndStatusAdvice(t *testing.T) {
 		t.Errorf("obsolete ready-specific advice remains:\n%s", out)
 	}
 }
+
+func TestDeployReadsIssueAnewAfterTheScript(t *testing.T) {
+	t.Parallel()
+	configure := func(state string, q func(string) string) string {
+		return strings.Replace(deployConfig(state, q), "      release_notes: {transitions: [{from: [In Progress], to: Testing}]}\n", "      release_notes: {transitions: [{from: [Ready for release], to: Done}]}\n      approved_release: {statuses: [Ready for release]}\n", 1)
+	}
+	d := newDeployFixture(t, configure)
+	d.mustGraft("deploy", "--unapproved", "test")
+	d.write("item.txt", "work of the item\n")
+	d.mustFixtureCommit("feat: PROJ-123 work")
+	// The checks read the item once; it is reopened before the next read.
+	d.jira.mu.Lock()
+	d.jira.statuses["PROJ-123"] = "Ready for release"
+	d.jira.issueReads = map[string]int{}
+	d.jira.changeIssueRead = map[string]int{"PROJ-123": 1}
+	d.jira.changeStatus = map[string]string{"PROJ-123": "Reopened"}
+	d.jira.mu.Unlock()
+	out := d.mustGraft("deploy", "test")
+	if _, moved := d.jira.snapshot(); slices.Contains(moved, "PROJ-123") {
+		t.Fatalf("an item reopened while the deploy ran was closed by the status its checks read: moved=%v\n%s", moved, out)
+	}
+	d.jira.mu.Lock()
+	defer d.jira.mu.Unlock()
+	if got := d.jira.issueReads["PROJ-123"]; got < 2 {
+		t.Fatalf("the item was read %d time(s); want a read after the checks\n%s", got, out)
+	}
+}

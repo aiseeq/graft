@@ -94,6 +94,7 @@ type DeployOptions struct {
 
 type deployRun struct {
 	a       *App
+	jira    *jira.Client
 	repo    *gitx.Repo
 	cfg     *config.Config
 	name    string
@@ -175,12 +176,88 @@ type deployRun struct {
 	// movesLocked is set while the run holds the target's lock of its
 	// moves (withMoves).
 	movesLocked bool
+	// readAhead are the reads of the environments started before the checks
+	// that need them.
+	readAhead deployReadAhead
+}
+
+type deployReadAhead struct {
+	cancel          context.CancelFunc
+	requiredVersion *deployRead
+	deployedVersion *deployRead
+	deployedSHA     *deployRead
+}
+
+// deployRead is a read under way; a nil one was never started.
+type deployRead struct {
+	done  chan struct{}
+	value string
+	err   error
+}
+
+func startDeployRead(read func() (string, error)) *deployRead {
+	result := &deployRead{done: make(chan struct{})}
+	go func() {
+		result.value, result.err = read()
+		close(result.done)
+	}()
+	return result
+}
+
+// getOr waits for the read, or reads now if none was started.
+func (r *deployRead) getOr(read func() (string, error)) (string, error) {
+	if r == nil {
+		return read()
+	}
+	<-r.done
+	return r.value, r.err
+}
+
+// startReadAhead starts the reads of the environments that the checks need one
+// after another. The commit record is read only on demand of a dry run: a
+// deploy reads it with a sudo prompt.
+func (r *deployRun) startReadAhead(ctx context.Context, includeSHA bool) {
+	readCtx, cancel := context.WithCancel(ctx)
+	ahead := deployReadAhead{cancel: cancel}
+	if r.target.Requires != "" {
+		req := r.cfg.Deploy.Targets[r.target.Requires]
+		if env, err := envs.Get(r.cfg, r.repo.Root, req.Env); err == nil {
+			ahead.requiredVersion = startDeployRead(func() (string, error) {
+				return deploy.DeployedVersion(readCtx, env, req.Version)
+			})
+		}
+	}
+	if r.target.Version.IsSet() {
+		ahead.deployedVersion = startDeployRead(func() (string, error) {
+			return deploy.DeployedVersion(readCtx, r.env, r.target.Version)
+		})
+	}
+	if includeSHA && r.target.DeployedSHA != nil {
+		ahead.deployedSHA = startDeployRead(func() (string, error) {
+			return deploy.PeekDeployedSHA(readCtx, r.env, r.target.DeployedSHA)
+		})
+	}
+	r.readAhead = ahead
+}
+
+// closeReadAhead stops the reads and waits for them to end.
+func (r *deployRun) closeReadAhead() {
+	r.readAhead.cancel()
+	for _, read := range []*deployRead{r.readAhead.requiredVersion, r.readAhead.deployedVersion, r.readAhead.deployedSHA} {
+		if read != nil {
+			<-read.done
+		}
+	}
 }
 
 // readSHA reads a commit record of an environment, without a sudo prompt
 // in a dry run; a record that needs sudo where sudo cannot work is refused
 // before sudo runs, in a dry run too.
 func (r *deployRun) readSHA(ctx context.Context, env *envs.Env, rec *config.DeployedSHA) (string, error) {
+	if ahead := r.readAhead.deployedSHA; ahead != nil && env == r.env && rec == r.target.DeployedSHA {
+		<-ahead.done
+		return ahead.value, ahead.err
+	}
 	if recordUsesSudo(rec, env) {
 		if err := proc.RefusedSudo(); err != nil {
 			return "", err
@@ -435,6 +512,8 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 			return err
 		}
 	}
+	r.startReadAhead(ctx, false)
+	defer r.closeReadAhead()
 	a.printf("deploying %s (version %s, commit %s) to %s", r.name, r.version, gitx.Short(head), r.env.Destination())
 	if err := a.startRelease(r); err != nil {
 		return err
@@ -457,6 +536,11 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 		a.checkFreeze(ctx, r, o),
 		a.checkFreezeAdvisoryPreflight(r),
 	)
+	// The deps, the confirmation and the script take minutes or hours: what
+	// follows them reads the items as they are then.
+	if r.jira != nil {
+		r.jira.ForgetReads()
+	}
 	if err := r.settlePromptSkipped(blockers); err != nil {
 		a.printNotChecked(r)
 		return err
@@ -585,6 +669,7 @@ func (a *App) checkReleaseFlow(ctx context.Context, r *deployRun, unapproved boo
 		return errors.Join(errs...)
 	}
 	add(a.checkContainsDeployed(r))
+	a.prefetchReleaseJiraReads(ctx, r)
 	add(a.checkApproved(ctx, r, unapproved))
 	switch contents := r.target.ReleaseVersion.On(); {
 	case !contents:
@@ -605,6 +690,65 @@ func (a *App) checkReleaseFlow(ctx context.Context, r *deployRun, unapproved boo
 		add(a.checkVersionContents(ctx, r))
 	}
 	return errors.Join(errs...)
+}
+
+// prefetchReleaseJiraReads reads the items the release brings at once, and
+// keeps the answers for the checks, which ask for them one by one. What fails
+// here is reported by the check that needs it.
+func (a *App) prefetchReleaseJiraReads(ctx context.Context, r *deployRun) {
+	if r.jira != nil {
+		return
+	}
+	commits, err := goingOut(r)
+	if err != nil || len(commits) == 0 {
+		return
+	}
+	client, err := r.jiraClient()
+	if err != nil { //nolint:silent-error-handling // The ordinary check reports the missing Jira credentials in its existing place.
+		return
+	}
+	client.KeepReads()
+	keyRe := projectKeyRe(r.cfg)
+	var keys []string
+	for _, commit := range commits {
+		keys = append(keys, itemKeys(keyRe, r.target.ApprovedRelease, commit)...)
+	}
+	keys = uniqueSorted(keys)
+	if len(keys) < 2 {
+		return // The check reads a single item as fast.
+	}
+	if err := client.PrefetchDeployIssues(ctx, keys); err != nil { //nolint:silent-error-handling // The check that needs the item reads it again and reports the failure.
+		return
+	}
+	if version := r.target.ApprovedRelease.Version; version != nil && version.HumanCheck != nil {
+		h := version.HumanCheck
+		var historyKeys []string
+		for _, key := range keys {
+			issue, err := client.Issue(ctx, key)
+			if err != nil { //nolint:silent-error-handling // The original validation reads and reports the cached error at its existing check.
+				continue
+			}
+			if issue.Subtask || issue.Parent != "" {
+				continue
+			}
+			if !slices.ContainsFunc(issue.Labels, func(label string) bool { return slices.Contains(h.Labels, label) }) {
+				historyKeys = append(historyKeys, key)
+			}
+		}
+		_ = client.PrefetchDeployHistories(ctx, historyKeys) //nolint:ignored-error // The check that needs the history reads it again and reports the failure.
+	}
+}
+
+// jiraClient is one client for the whole run: its checks share what it keeps.
+func (r *deployRun) jiraClient() (*jira.Client, error) {
+	if r.jira != nil {
+		return r.jira, nil
+	}
+	client, err := jiraClient()
+	if err == nil {
+		r.jira = client
+	}
+	return client, err
 }
 
 // noteNotChecked records a check left without its input by a refusal, to be
@@ -824,7 +968,9 @@ func (a *App) allowUncomparedTakeBack(r *deployRun, allow bool, comparison strin
 // the target runs, then the commits the deploy brings and those it takes
 // back.
 func (a *App) showDeployed(ctx context.Context, r *deployRun) error {
-	s, err := readDeployed(ctx, r.repo, r.cfg, r.env, r.target, r.prev)
+	s, err := readDeployed(r.repo, r.cfg, r.target, r.prev, func() (string, error) {
+		return r.readAhead.deployedVersion.getOr(func() (string, error) { return deploy.DeployedVersion(ctx, r.env, r.target.Version) })
+	})
 	if err != nil {
 		return err
 	}
@@ -904,7 +1050,7 @@ func (a *App) requireDeployed(ctx context.Context, r *deployRun) error {
 	if err != nil {
 		return err
 	}
-	got, err := deploy.DeployedVersion(ctx, env, req.Version)
+	got, err := r.readAhead.requiredVersion.getOr(func() (string, error) { return deploy.DeployedVersion(ctx, env, req.Version) })
 	if err != nil {
 		return err
 	}
@@ -1215,7 +1361,7 @@ func (a *App) releaseNotes(ctx context.Context, r *deployRun) []string {
 	if len(keys) == 0 && len(held) == 0 {
 		return nil
 	}
-	client, err := jiraClient()
+	client, err := r.jiraClient()
 	if err != nil {
 		a.warn("release notes skipped: %v", err)
 		return nil
@@ -1990,8 +2136,12 @@ func (a *App) approvalRun(ctx context.Context, r *deployRun) (gateOutcome, *gate
 	if err != nil {
 		return gateOutcome{}, nil, err
 	}
+	client, err := r.jiraClient()
+	if err != nil {
+		return gateOutcome{}, nil, err
+	}
 
-	g, err := newGateRun(a, r.repo, r.cfg, r.target)
+	g, err := newGateRun(a, r.repo, r.cfg, r.target, client)
 	if err != nil {
 		return gateOutcome{}, nil, err
 	}
@@ -2463,10 +2613,13 @@ type outsidePending struct {
 	item   config.DormantReleaseItem
 }
 
-func newGateRun(a *App, repo *gitx.Repo, cfg *config.Config, target *config.DeployTarget) (*gateRun, error) {
-	client, err := jiraClient()
-	if err != nil {
-		return nil, err
+func newGateRun(a *App, repo *gitx.Repo, cfg *config.Config, target *config.DeployTarget, client *jira.Client) (*gateRun, error) {
+	if client == nil {
+		var err error
+		client, err = jiraClient()
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &gateRun{
 		app: a, repo: repo, cfg: cfg, conf: target.ApprovedRelease,

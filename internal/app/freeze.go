@@ -911,7 +911,7 @@ func (a *App) freezeIssueCheck(ctx context.Context, r *deployRun, f *activeFreez
 	if err != nil {
 		return err
 	}
-	g, err := newGateRun(a, r.repo, r.cfg, f.config)
+	g, err := newGateRun(a, r.repo, r.cfg, f.config, nil)
 	if err != nil {
 		return err
 	}

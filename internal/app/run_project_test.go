@@ -94,7 +94,7 @@ func TestTaskProjectRunsAsRunOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *p.repo != *repo || !reflect.DeepEqual(p.cfg, cfg) {
+	if p.repo.Root != repo.Root || p.repo.GitDir != repo.GitDir || p.repo.CommonDir != repo.CommonDir || !reflect.DeepEqual(p.cfg, cfg) {
 		t.Errorf("the project found %+v, %+v; opening gives %+v, %+v", p.repo, p.cfg, repo, cfg)
 	}
 	openings()

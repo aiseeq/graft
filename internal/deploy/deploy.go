@@ -706,8 +706,11 @@ func DeployedVersion(ctx context.Context, env *envs.Env, c config.EnvCommand) (s
 	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
+	// A child the command left behind may hold its output open: neither the
+	// answer nor a canceled read waits for it.
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("reading the deployed version on %s: %w: %s", env.Name, err, strings.TrimSpace(stderr.String()))
 	}
 	v := strings.TrimSpace(string(out))
