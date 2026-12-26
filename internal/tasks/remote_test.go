@@ -642,3 +642,29 @@ func TestRemoteQueueFirstDeploy(t *testing.T) {
 	enableRush()
 	check("--queue-first=rush proj-123")
 }
+
+// TestRemoteQueueFirstMerge: a step of graft merge says so to the host, unless
+// it runs for a deploy or a rush; one of graft gate says nothing.
+func TestRemoteQueueFirstMerge(t *testing.T) {
+	r, enableRush := newRushTaskRunner(t, "projectA")
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"worker", "pc", "--queue-first={first}", "--"}}
+	check := func(want string) {
+		t.Helper()
+		cmd := r.remoteCmd(t.Context(), exec.Command("true"), nil, nil, "")
+		if got := cmd.Args[2]; got != want {
+			t.Fatalf("want %q, got %q in %q", want, got, cmd.Args)
+		}
+	}
+	t.Setenv(loadgate.EnvPriority, "")
+	t.Setenv(loadgate.EnvQueueFirst, "")
+	r.Top = "gate"
+	check("--")
+	r.Top = "merge"
+	check("--queue-first=graft merge")
+	t.Setenv(loadgate.EnvPriority, "graft deploy prod")
+	t.Setenv(loadgate.EnvBudget, filepath.Join(t.TempDir(), "budget"))
+	check("--queue-first=graft deploy prod")
+	t.Setenv(loadgate.EnvPriority, "")
+	enableRush()
+	check("--queue-first=rush proj-123")
+}

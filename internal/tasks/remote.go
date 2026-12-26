@@ -1280,6 +1280,9 @@ func (r *Runner) hostRunWords(command []string, t *config.Task, statusPath strin
 			// A deploy's step queues first on the host as it does here.
 			first = os.Getenv(loadgate.EnvPriority)
 		}
+		if first == "" && r.Top == "merge" {
+			first = loadgate.QueueFirstMerge
+		}
 	}
 	for _, w := range command {
 		if strings.Contains(w, config.FirstPlaceholder) {

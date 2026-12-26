@@ -127,6 +127,11 @@ func (w Waits) Total() time.Duration {
 // tickets for this command only.
 const EnvQueueFirst = "GRAFT_QUEUE_FIRST"
 
+// QueueFirstMerge is the reason in GRAFT_QUEUE_FIRST of a step of graft merge.
+// It is no priority: the step queues among the ordinary ones by when it came,
+// as one that costs nothing.
+const QueueFirstMerge = "graft merge"
+
 // The environment of a deploy's priority is shared with its descendants.
 const (
 	// EnvPriority names what the heavy tasks run for.
@@ -176,7 +181,7 @@ var thenWarning sync.Once
 func PriorityFromEnv() (p Priority, ok bool, err error) {
 	name := os.Getenv(EnvPriority)
 	if name == "" {
-		if reason := os.Getenv(EnvQueueFirst); reason != "" {
+		if reason := os.Getenv(EnvQueueFirst); reason != "" && reason != QueueFirstMerge {
 			return Priority{For: reason, Unlimited: true, RushTicket: rushTicketOf(reason)}, true, nil
 		}
 		return Priority{}, false, nil
@@ -523,10 +528,15 @@ const (
 
 // ByCost queues an ordinary task by its cost: the ticket goes behind those
 // that join while its delay lasts. When the machine takes the head is decided
-// as ever, by its load.
+// as ever, by its load. A step of a merge has no delay: few and cheap, they
+// hold up work that is done.
 func ByCost(f stats.CostForecast) Option {
+	merge := os.Getenv(EnvQueueFirst) == QueueFirstMerge
 	return func(m *machine) {
 		m.forecast = f
+		if merge {
+			return
+		}
 		m.delay = time.Duration(min(costCap.Seconds(), f.CoreS*costFactor) * float64(time.Second))
 	}
 }

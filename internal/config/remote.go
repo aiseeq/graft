@@ -69,8 +69,8 @@ const ControlPlaceholder = "{control}"
 const EnvPlaceholder = "{env}"
 
 // FirstPlaceholder expands to the reason for queue priority on the host: a
-// rush for this project, else the deploy the step belongs to. Without either
-// the whole word disappears.
+// rush for this project, else the deploy or the merge the step belongs to.
+// Without any the whole word disappears.
 const FirstPlaceholder = "{first}"
 
 // TestDBPlaceholder expands to the host directory of a socket test database.

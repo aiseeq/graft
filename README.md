@@ -807,8 +807,9 @@ the ordinary ones in the host's queue; among themselves they go by arrival. A
 rush step also passes the host's CPU load limit, as it does here; disk, memory,
 writeback, quiet mode, freezes and `load.interval` still hold it. A deploy step
 waits for the CPU load too. The host learns of the rush when the step joins its
-queue, so a step already there keeps it if the rush ends. For other steps the
-whole word is dropped.
+queue, so a step already there keeps it if the rush ends. A step of `graft merge`
+is no priority: under `load.order: cost` its ticket stands at its arrival, with
+no delay for its cost. For other steps the whole word is dropped.
 
 Placeholder rules: `{control}` needs `{status}`; `{env}`, `{first}` and
 `{test_db}` go before `--`; `run` and `run_git` must name the same placeholders.

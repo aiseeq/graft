@@ -55,6 +55,47 @@ func TestByCostLetsTheCheapTaskFirst(t *testing.T) {
 	}
 }
 
+// TestMergeStepHasNoDelay: a dear step of a merge goes ahead of a dear task
+// that came before it, and behind a deploy's step that comes after it.
+func TestMergeStepHasNoDelay(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1000)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	dir := newProject(t, "projectA")
+	t.Setenv(EnvPriority, "")
+	var waiting []<-chan waitOutcome
+	for i, reason := range []string{"", QueueFirstMerge, "graft deploy prod"} {
+		t.Setenv(EnvQueueFirst, reason)
+		p, first, err := PriorityFromEnv()
+		if err != nil || first != (i == 2) {
+			t.Fatalf("%q: priority %v, %v", reason, first, err)
+		}
+		name := []string{"ordinary", "merge", "deploy"}[i]
+		if first {
+			waiting = append(waiting, startWait(t.Context(), name, &p, path, "", io.Discard))
+		} else {
+			waiting = append(waiting, startIn(t.Context(), dir, name, path, "", io.Discard, ByCost(stats.CostForecast{CoreS: 2500, By: "step"})))
+		}
+		awaitFiles(t, path+".queue.*.lticket", i+1)
+	}
+	if got := queueHolders(t, path); !slices.Equal(got, []string{"deploy", "merge", "ordinary"}) {
+		t.Fatalf("queue = %v", got)
+	}
+	setRunnable(0)
+	for _, i := range []int{2, 1, 0} {
+		out := receiveOutcome(t, waiting[i], 10*time.Second, "a task of the queue")
+		if out.err != nil {
+			t.Fatal(out.err)
+		}
+		releaseOutcome(t, out)
+	}
+	for _, rec := range admissions(t) {
+		if rec.Verdict == "admitted" && rec.Kind == "projectA:merge" && (rec.DelayS != 0 || rec.ForecastCoreS != 2500 || rec.Priority) {
+			t.Errorf("journal of the merge step: %+v", rec)
+		}
+	}
+}
+
 func TestPriorityHasNoDelayInTheJournal(t *testing.T) {
 	fakeMachine(t)
 	m := &machine{delay: time.Hour}
