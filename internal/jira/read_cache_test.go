@@ -99,36 +99,45 @@ func TestKeepReadsReusesGetsUntilWriteOrForget(t *testing.T) {
 }
 
 func TestPrefetchLeavesAFailureToTheCheck(t *testing.T) {
-	var gets, status atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		gets.Add(1)
-		w.WriteHeader(int(status.Load()))
-	}))
-	defer srv.Close()
 	keys := make([]string, 40)
 	for i := range keys {
 		keys[i] = "KEY-" + strconv.Itoa(i)
 	}
-	client := New(Credentials{BaseURL: srv.URL})
-	client.KeepReads()
-	status.Store(http.StatusUnauthorized)
-	if err := client.PrefetchDeployIssues(context.Background(), keys); err == nil {
-		t.Fatal("no error from a Jira that refuses every read")
+	// Each part has a server of its own: a read the prefetch gave up may reach
+	// the server after the prefetch returned.
+	serve := func(t *testing.T, first int) (client *Client, status, gets *atomic.Int32) {
+		status, gets = new(atomic.Int32), new(atomic.Int32)
+		status.Store(int32(first))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			gets.Add(1)
+			w.WriteHeader(int(status.Load()))
+		}))
+		t.Cleanup(srv.Close)
+		client = New(Credentials{BaseURL: srv.URL})
+		client.KeepReads()
+		return client, status, gets
 	}
-	if got := gets.Load(); got > 16 {
-		t.Fatalf("%d of 40 items were read from a Jira that refuses every read; want the first few", got)
-	}
-	gets.Store(0)
-	status.Store(http.StatusNotFound)
-	if err := client.PrefetchDeployIssues(context.Background(), keys); err != nil {
-		t.Fatalf("an item Jira does not have ended the reads: %v", err)
-	}
-	if got := gets.Load(); got != 40 {
-		t.Fatalf("%d of 40 items were read", got)
-	}
-	// The failure is not kept: the check reads the item again.
-	status.Store(http.StatusOK)
-	if _, err := client.do(context.Background(), http.MethodGet, issuePath("KEY-1", false), nil, http.StatusOK); err != nil {
-		t.Fatalf("the check got the failure of the prefetch: %v", err)
-	}
+	t.Run("refused", func(t *testing.T) {
+		client, _, gets := serve(t, http.StatusUnauthorized)
+		if err := client.PrefetchDeployIssues(context.Background(), keys); err == nil {
+			t.Fatal("no error from a Jira that refuses every read")
+		}
+		if got := gets.Load(); got > 16 {
+			t.Fatalf("%d of 40 items were read from a Jira that refuses every read; want the first few", got)
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		client, status, gets := serve(t, http.StatusNotFound)
+		if err := client.PrefetchDeployIssues(context.Background(), keys); err != nil {
+			t.Fatalf("an item Jira does not have ended the reads: %v", err)
+		}
+		if got := gets.Load(); got != 40 {
+			t.Fatalf("%d of 40 items were read", got)
+		}
+		// The failure is not kept: the check reads the item again.
+		status.Store(http.StatusOK)
+		if _, err := client.do(context.Background(), http.MethodGet, issuePath("KEY-1", false), nil, http.StatusOK); err != nil {
+			t.Fatalf("the check got the failure of the prefetch: %v", err)
+		}
+	})
 }
