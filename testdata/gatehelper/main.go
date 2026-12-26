@@ -222,15 +222,15 @@ func appendLine(path, line string) error {
 func awaitPeers(dir string, n int) error {
 	mark, err := os.CreateTemp(dir, "peer")
 	if err != nil {
-		return err
+		return fmt.Errorf("marking the process: %w", err)
 	}
 	if err := mark.Close(); err != nil {
-		return err
+		return fmt.Errorf("marking the process: %w", err)
 	}
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
 		peers, err := os.ReadDir(dir)
 		if err != nil {
-			return err
+			return fmt.Errorf("counting the processes: %w", err)
 		}
 		if len(peers) >= n {
 			return nil
