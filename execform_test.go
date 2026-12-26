@@ -174,6 +174,21 @@ func TestExecFormRunners(t *testing.T) {
 		{[]string{"sh", "-c", `echo "$@"; toolA check`, "_", "x"}, "toolA check", "toolA check"},
 		{[]string{"sh", "-c", `d=$(mktemp -d); trap 'rm -r "$d"' EXIT; toolA "$d/out"`}, "toolA", "toolA $d/out"},
 		{[]string{"sh", "-c", `echo "unclosed`}, "sh", "sh"},
+		{[]string{"flock", "/tmp/l", "echo", "ok"}, "flock", "flock /tmp/l echo ok"},
+		{[]string{"mktemp", "-d"}, "mktemp", "mktemp"},
+		{[]string{"sh", "-c", `bash -c '"$@"' _ go test ./api`}, "go test", "go test ./api"},
+		{[]string{"sh", "-c", `echo '; shift;'; "$@"`, "_", "go", "test", "./api"}, "go test", "go test ./api"},
+		{[]string{"sh", "-c", `trap 'go test ./...' EXIT; :`}, "go test", "go test ./..."},
+		{[]string{"sh", "-c", `clean() { rm -r x; }; trap clean EXIT; toolA`}, "toolA", "toolA"},
+		{[]string{"sh", "-c", `f() { toolA check; }; f`}, "toolA check", "toolA check"},
+		{[]string{"sh", "-c", `run() { echo "+ $*"; "$@"; }; run go test ./api`}, "go test", "go test ./api"},
+		{[]string{"sh", "-c", "go test '${2}'", "_", "x", "./api"}, "go test", "go test ${2}"},
+		{[]string{"sh", "-c", "go test ${10}", "_", "1", "2", "3", "4", "5", "6", "7", "8", "9", "./api"}, "go test", "go test ./api"},
+		{[]string{"sh", "-c", `go test "./$1/..."`, "_", "api"}, "go test", "go test ./api/..."},
+		{[]string{"sh", "-c", ""}, "sh", "sh"},
+		{[]string{"sh", "-c", `toolA "" "$1"`, "_", ""}, "toolA", "toolA  "},
+		{[]string{"command"}, "", ""},
+		{[]string{"mktemp"}, "mktemp", "mktemp"},
 	} {
 		class, form := execForm(tc.argv)
 		if class != tc.class || form != tc.form {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // execForm names the command of graft exec for its history. The class is
@@ -35,13 +35,14 @@ func execForm(argv []string) (class, form string) {
 // execFormWithHistory selects a command hidden in a shell wrapper when its
 // class has already proved heavy on this machine. Known runners keep priority.
 func execFormWithHistory(argv []string) (class, form string) {
+	candidates := execCalls(argv)
 	rowsByClass := map[string]bool{}
 	limit := userconfig.DefaultLimits.Light.Seconds()
 	if user, _, err := userconfig.Load(); err == nil {
 		limit = user.Limits.Light.Seconds()
 	}
 	if path, err := stats.Path(); err == nil {
-		for _, candidate := range execCalls(argv) {
+		for _, candidate := range candidates {
 			candidateClass, _ := formFromWords(candidate)
 			if candidateClass == "" || rowsByClass[candidateClass] {
 				continue
@@ -53,12 +54,12 @@ func execFormWithHistory(argv []string) (class, form string) {
 			}
 		}
 	}
-	return execFormPick(execCalls(argv), rowsByClass)
+	return execFormPick(candidates, rowsByClass)
 }
 
 // execCalls are the commands argv runs that do work, in order, with what
 // only starts them (env, nice, flock, sh -c, npx) taken off. Those ssh runs
-// are another machine's: the work is ssh itself. A trap's only clean up. A script whose work is its
+// are another machine's: the work is ssh itself. A script whose work is its
 // arguments has them first. A script the parser refuses is the class sh, not
 // a piece of its text.
 func execCalls(argv []string) [][]string {
@@ -74,21 +75,33 @@ func execCalls(argv []string) [][]string {
 		}
 	}
 	calls, err := shellcmd.Calls(text)
+	var functions []shellcmd.Scope
+	if err == nil {
+		functions, err = shellcmd.Scopes(text)
+	}
 	if err != nil && !isScript { //nolint:silent-error-handling // the words name the program without the parser
 		return [][]string{stripExecLaunchers(words)}
 	}
-	work := workOf(calls)
+	functions = slices.DeleteFunc(functions, func(s shellcmd.Scope) bool { return s.Kind != shellcmd.ScopeFunctionBody })
+	work := workOf(calls, functions)
 	if len(passed) > 0 && slices.ContainsFunc(work, func(w []string) bool { return slices.Equal(w, passed[0]) }) {
 		return append(passed, work...)
 	}
-	if len(work) == 0 && isScript {
+	switch {
+	case len(work) > 0:
+		return work
+	case isScript:
 		return [][]string{{"sh"}}
+	case len(words) == 0 || execNoop[filepath.Base(words[0])] || argv[0] == "command":
+		return nil
 	}
-	return work
+	return [][]string{words}
 }
 
-// workOf are the words of the calls that do work of their own.
-func workOf(calls []shellcmd.Call) (work [][]string) {
+// workOf are the words of the calls that do work of their own, those of
+// functions and traps last: they may never run, or only clean up.
+func workOf(calls []shellcmd.Call, functions []shellcmd.Scope) [][]string {
+	var work, later [][]string
 	for i := 0; i < len(calls); i++ {
 		call := &calls[i]
 		words := []string{call.Name}
@@ -98,26 +111,26 @@ func workOf(calls []shellcmd.Call) (work [][]string) {
 			}
 			words = append(words, arg)
 		}
+		found := [][]string{stripExecLaunchers(words)}
 		at, isShell := shellScriptAt(words)
 		switch {
 		case isShell && at+2 < len(words): // a script with arguments
-			work = append(work, execCalls(words)...)
+			found = execCalls(words)
 		case call.Name == "ssh":
-			work = append(work, words)
-		case call.Name == "trap":
-		case execNoop[call.Name] || startsNext(calls[i:]):
+		case execNoop[call.Name] || call.Name == "mktemp" || startsNext(calls[i:]) || slices.ContainsFunc(functions, func(f shellcmd.Scope) bool { return f.Name == call.Name }):
 			continue
-		default:
-			if words = stripExecLaunchers(words); len(words) > 0 {
-				work = append(work, words)
-			}
+		}
+		if slices.Contains(call.Via, "trap") || slices.ContainsFunc(functions, func(f shellcmd.Scope) bool { return f.Start <= call.Offset && call.Offset < f.End }) {
+			later = append(later, found...)
+		} else {
+			work = append(work, found...)
 		}
 		// What it starts is already seen to.
 		for i+1 < len(calls) && len(calls[i+1].Via) > len(call.Via) {
 			i++
 		}
 	}
-	return work
+	return append(work, later...)
 }
 
 // startsNext tells whether the first call only starts the next one.
@@ -131,37 +144,67 @@ func startsNext(calls []shellcmd.Call) bool {
 
 // execNoop are the commands that prepare the shell or do no work of their
 // own; "" is a name the script computes.
-var execNoop = flagSet("", "cd", "set", "unset", "export", "shift", "wait", "exec", "env", "command", "mktemp",
+var execNoop = flagSet("", "cd", "set", "unset", "export", "shift", "wait", "exec", "env", "command", "trap",
 	"echo", "printf", "date", "true", "false", ":", "exit", "test", "[", "which", "type", "read")
-
-// positionalRE are, in a script, a shift with its count, the arguments as a
-// whole and one of them.
-var positionalRE = regexp.MustCompile(`(?m)(?:^|[;&])[ \t]*shift\b(?:[ \t]+([0-9]+))?|"\$@"|\$@|"\$\{?([1-9])\}?"|\$\{?([1-9])\}?`)
 
 // expandPositionals puts the arguments of a script in the place of $1 and
 // "$@", as many shifts before them taken off, and returns those "$@" stood
-// for last.
+// for last. A function has arguments of its own.
 func expandPositionals(script string, args []string) (text string, all []string) {
-	text = positionalRE.ReplaceAllStringFunc(script, func(ref string) string {
-		m := positionalRE.FindStringSubmatch(ref)
+	file, err := syntax.NewParser().Parse(strings.NewReader(script), "")
+	if err != nil { //nolint:silent-error-handling // the caller's parser reads the script again
+		return script, nil
+	}
+	var out strings.Builder
+	last := uint(0)
+	put := func(at syntax.Node, words []string) {
+		out.WriteString(script[last:at.Pos().Offset()] + envs.QuoteArgs(words))
+		last = at.End().Offset()
+	}
+	replace := func(at syntax.Node, param *syntax.ParamExp) {
+		n, err := strconv.Atoi(param.Param.Value)
 		switch {
-		case strings.Contains(ref, "$@"):
+		case param.Param.Value == "@":
 			all = args
-			return envs.QuoteArgs(args)
-		case m[2]+m[3] == "": // shift
-			n, err := strconv.Atoi(cmp.Or(m[1], "1"))
-			if err == nil {
-				args = args[min(n, len(args)):]
+			put(at, args)
+		case err == nil && 0 < n && n <= len(args):
+			put(at, args[n-1:n])
+		}
+	}
+	syntax.Walk(file, func(node syntax.Node) bool {
+		switch node := node.(type) {
+		case *syntax.FuncDecl:
+			return false
+		case *syntax.CallExpr:
+			if len(node.Args) > 0 && node.Args[0].Lit() == "shift" {
+				n := 1
+				if len(node.Args) > 1 {
+					if count, err := strconv.Atoi(node.Args[1].Lit()); err == nil {
+						n = count
+					}
+				}
+				args = args[min(max(n, 0), len(args)):]
 			}
-			return ref
+		case *syntax.DblQuoted:
+			if len(node.Parts) == 1 {
+				if param, ok := node.Parts[0].(*syntax.ParamExp); ok && plainParam(param) {
+					replace(node, param)
+					return false
+				}
+			}
+		case *syntax.ParamExp:
+			if plainParam(node) {
+				replace(node, node)
+			}
 		}
-		n := int((m[2] + m[3])[0] - '1')
-		if n >= len(args) {
-			return ref
-		}
-		return envs.Quote(args[n])
+		return true
 	})
-	return text, all
+	return out.String() + script[last:], all
+}
+
+// plainParam tells $x and ${x} from an expansion that changes the value.
+func plainParam(p *syntax.ParamExp) bool {
+	return p.Param != nil && !p.Excl && !p.Length && !p.Width && p.Index == nil && p.Slice == nil && p.Repl == nil && p.Exp == nil && p.Names == 0
 }
 
 func execFormPick(candidates [][]string, heavyHistory map[string]bool) (class, form string) {
