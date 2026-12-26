@@ -384,10 +384,11 @@ var keyWorkCases = []keyWorkCase{
 
 	{"rebased onto a trunk that changed the lines around", func(r *workRepo) {
 		r.branch("feature")
-		r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
 		r.pushed("feature")
 		r.lines(map[int]string{4: "b"}, "feat: PROJ-9 b")
 		r.lines(map[int]string{4: "b", 5: "a"}, "feat: PROJ-123 a")
+		r.git("commit", "-q", "--amend", "--reuse-message", c) // a rebase keeps the author and the date
 		r.lines(map[int]string{4: "b", 5: "c"}, "feat: PROJ-8 c")
 	}, keyWorkPresent, "the change is the same, only the line above it is another"},
 
