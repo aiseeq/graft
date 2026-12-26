@@ -35,14 +35,21 @@ func (p *recordProject) commit() {
 // recordArgs records a run with arguments of the caller, not one of --rerun.
 func (p *recordProject) recordArgs(name string, ago time.Duration, passed, failed []taskcache.Test) {
 	p.t.Helper()
+	p.recordRun(name, ago, func(e *taskcache.Record) {
+		e.Args, e.Passed, e.Failed = []string{"some"}, passed, failed
+	})
+}
+
+func (p *recordProject) recordRun(name string, ago time.Duration, set func(*taskcache.Record)) {
+	p.t.Helper()
 	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
 	defer r.Close()
 	check, err := r.checkInputs(p.t.Context(), name, []string{"some"}, "")
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	check.Result, check.Passed, check.Failed = stats.ResultPass, passed, failed
-	if len(failed) > 0 {
+	check.Result = stats.ResultPass
+	if set(&check.Record); len(check.Failed) > 0 {
 		check.Result = stats.ResultFail
 	}
 	dir, err := taskcache.Dir()
@@ -181,5 +188,66 @@ func TestRerunOfASubsetElsewhere(t *testing.T) {
 	p.record("quick", time.Minute, stats.ResultFail, nil, x)
 	if got := p.verify(false); strings.Count(got, "graft quick --rerun X\n") != 1 || strings.Count(got, "quick failed on ") != 1 {
 		t.Fatalf("a dependency of verify.full:\n%s", got)
+	}
+}
+
+// What passed says nothing of a test that did not run whole, that broke later,
+// or that another task ran.
+func TestRerunOfASubsetNotSettled(t *testing.T) {
+	x, one := taskcache.Test{"go", "projectA", "X"}, taskcache.Test{"go", "projectA", "X/one"}
+	for _, tc := range []struct {
+		name string
+		runs func(p *recordProject)
+	}{
+		{"a subtest alone", func(p *recordProject) {
+			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
+			p.recordRun("smoke", 4*time.Minute, func(e *taskcache.Record) {
+				e.Args, e.Passed = []string{"-run", "^X$/^one$"}, []taskcache.Test{one}
+			})
+		}},
+		{"flaky in a full pass", func(p *recordProject) {
+			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
+			p.recordRun("smoke", 4*time.Minute, func(e *taskcache.Record) { e.Full, e.Flaky = true, []taskcache.Test{x} })
+		}},
+		{"a clean pass on an older commit", func(p *recordProject) {
+			older := &recordProject{p.t, filepath.Join(p.t.TempDir(), "older"), p.cfg}
+			gittest.Run(p.t, p.root, "worktree", "add", "-q", "--detach", older.root, "HEAD")
+			p.write("later", "PROJ-124")
+			p.commit()
+			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
+			older.recordArgs("smoke", 4*time.Minute, []taskcache.Test{x}, nil)
+			older.record("smoke", 3*time.Minute, stats.ResultPass, nil)
+		}},
+		{"the task of the reruns on its own", func(p *recordProject) {
+			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
+			p.recordArgs("single", 4*time.Minute, []taskcache.Test{x}, nil)
+		}},
+		{"a rerun that failed after a full pass", func(p *recordProject) {
+			p.recordArgs("smoke", 5*time.Minute, nil, []taskcache.Test{x})
+			p.record("smoke", 4*time.Minute, stats.ResultPass, nil)
+			p.recordRun("single", 3*time.Minute, func(e *taskcache.Record) {
+				e.Args, e.RerunOf, e.Failed = []string{"-run", "^X$"}, "smoke", []taskcache.Test{one}
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newRecordProject(t, `verify: {full: [unit], subsets: [smoke]}
+tasks:
+  unit: {run: [[true]]}
+  single: {cache: tree, tests: go, run: [[go, test, -json, '{args}']]}
+  smoke: {cache: tree, tests: go, rerun: {task: single, args: [-run, '{test_re}', '{package}']}, run: [[go, test, -json, -short, '{args}']]}
+`)
+			p.commit()
+			tc.runs(p)
+			if got := p.verify(false); strings.Count(got, "graft smoke --rerun X\n") != 1 {
+				t.Fatalf("the failure is not told of:\n%s", got)
+			}
+			p.recordRun("single", time.Minute, func(e *taskcache.Record) {
+				e.Args, e.RerunOf, e.Passed = []string{"-run", "^X$"}, "smoke", []taskcache.Test{one}
+			})
+			if got := p.verify(false); strings.Contains(got, "smoke") {
+				t.Fatalf("the rerun did not settle the failure:\n%s", got)
+			}
+		})
 	}
 }

@@ -194,118 +194,157 @@ func (r *Runner) onlySubset(name string) bool {
 // subsetFailure is the last failed run of task name of verify.subsets, with
 // all the tests of the task that failed on this line of work and did not pass
 // since. A full run may never come, so the pass of a test itself settles it,
-// alone or among others, also when the tree has changed since.
+// alone or among others.
 func (l workLine) subsetFailure(name string) (taskcache.Entry, error) {
-	settled := &subsetPasses{line: l, at: map[testPlace]time.Time{}, again: map[taskcache.Test]time.Time{}}
+	h := subsetHistory{line: l, passed: map[testRun]time.Time{}}
+	var since time.Time
+	err := taskcache.VisitRuns(l.dir, name, l.runner.recordRepo(), func(e taskcache.Entry) bool {
+		h.note(e)
+		// Every failure before a clean full pass of this commit is settled.
+		if e.Full && e.Result == stats.ResultPass && len(e.Skipped)+len(e.Flaky) == 0 && (e.Head == l.head || e.Content == l.whole) {
+			since = e.Time
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		return taskcache.Entry{}, err
+	}
 	if spec := l.runner.Config.Tasks[name].RerunTemplate(name); spec != nil && spec.Task != name {
+		// The other runs of that task are not of this one.
 		err := taskcache.VisitRuns(l.dir, spec.Task, l.runner.recordRepo(), func(e taskcache.Entry) bool {
-			settled.note(e)
-			if e.RerunOf == name && l.includes(e) {
-				settled.failedAgain(e)
+			if e.RerunOf == name {
+				h.note(e)
 			}
-			return true
+			return e.Time.After(since)
 		})
 		if err != nil {
 			return taskcache.Entry{}, err
 		}
 	}
-	var failure taskcache.Entry
-	var open []taskcache.Test
-	var skips [][]taskcache.Test // of the full passes
-	err := taskcache.VisitRuns(l.dir, name, l.runner.recordRepo(), func(e taskcache.Entry) bool {
-		settled.note(e)
-		if !l.includes(e) {
-			return true
-		}
-		if e.Full && e.Result == stats.ResultPass {
-			skips = append(skips, e.Skipped)
-			return len(e.Skipped) > 0
-		}
-		// A broken selector is not a new failure of the requested test.
-		if e.Result != stats.ResultFail || len(e.RerunMissed) != 0 {
-			return true
-		}
-		for _, test := range e.Failed {
-			if slices.Contains(open, test) || settled.since(test, e) ||
-				slices.ContainsFunc(skips, func(skipped []taskcache.Test) bool { return !slices.Contains(skipped, test) }) {
-				continue
-			}
-			open = append(open, test)
-			if failure.Record == nil {
-				failure = e
-			}
-		}
-		return true
-	})
-	if failure.Record != nil {
-		record := *failure.Record
-		record.Failed = open
-		failure.Record = &record
+	return h.failure(name), nil
+}
+
+// subsetHistory is what the runs of a task of verify.subsets tell of its tests.
+type subsetHistory struct {
+	line   workLine
+	places []runPlace
+	passed map[testRun]time.Time // the last pass of a test at a place
+	whole  []taskcache.Entry     // the full passes
+	failed []taskcache.Entry     // the failures on the line of work
+}
+
+// runPlace is the state of the tree that runs were made on.
+type runPlace struct {
+	head, project string
+	same          bool // the content of the tree now
+}
+
+type testRun struct {
+	test  taskcache.Test
+	place int
+}
+
+// note keeps the failures of e and its passes. Those of another dirty worktree
+// of this line of work count too: a fix is tested before it is committed.
+func (h *subsetHistory) note(e taskcache.Entry) {
+	on := h.line.includes(e)
+	if !on && (!e.Dirty || !h.line.isAncestor(e.Head, h.line.head)) {
+		return
 	}
-	return failure, err
-}
-
-// testPlace is a test and the commit under the dirty worktree it passed in, ""
-// for a pass on the line of work.
-type testPlace struct {
-	test taskcache.Test
-	head string
-}
-
-// subsetPasses keeps when each test passed last, and when a rerun by another
-// task failed last.
-type subsetPasses struct {
-	line  workLine
-	heads []string // of the dirty worktrees with a pass
-	at    map[testPlace]time.Time
-	again map[taskcache.Test]time.Time
-}
-
-// note keeps the passes of e. Those of another dirty worktree of this line of
-// work count too: the fix is tested before it is committed.
-func (p *subsetPasses) note(e taskcache.Entry) {
-	head := ""
-	if !p.line.includes(e) {
-		if !e.Dirty || e.Head == "" || !p.line.isAncestor(e.Head, p.line.head) {
-			return
-		}
-		head = e.Head
-		if !slices.Contains(p.heads, head) {
-			p.heads = append(p.heads, head)
+	// A broken selector is not a new failure of the requested test.
+	light, record := e, *e.Record
+	record.Passed, light.Record = nil, &record // it may list thousands
+	if on && e.Result == stats.ResultFail && len(e.RerunMissed) == 0 && len(e.Failed) > 0 {
+		h.failed = append(h.failed, light)
+	}
+	if e.Full && e.Result == stats.ResultPass {
+		h.whole = append(h.whole, light)
+	}
+	place := runPlace{e.Head, e.Project, e.Content == h.line.whole}
+	at := slices.Index(h.places, place)
+	if at < 0 {
+		at, h.places = len(h.places), append(h.places, place)
+	}
+	pass := func(test taskcache.Test) {
+		if run := (testRun{test, at}); h.passed[run].Before(e.Time) {
+			h.passed[run] = e.Time
 		}
 	}
 	red := map[taskcache.Test]bool{}
 	for _, id := range slices.Concat(e.Failed, e.Flaky) {
-		for _, test := range append(goParents(id), id) {
-			red[test] = true
+		for _, parent := range goParents(id) {
+			red[parent] = true
 		}
 	}
+	parts := goSubtestArgs(e.Args)
 	for _, id := range e.Passed {
-		for _, test := range append(goParents(id), id) {
-			if place := (testPlace{test, head}); !red[test] && p.at[place].Before(e.Time) {
-				p.at[place] = e.Time
+		pass(id)
+		for _, parent := range goParents(id) {
+			if !red[parent] && !parts {
+				pass(parent)
 			}
 		}
 	}
 }
 
-func (p *subsetPasses) failedAgain(e taskcache.Entry) {
-	for _, test := range e.Failed {
-		if p.again[test].Before(e.Time) {
-			p.again[test] = e.Time
+// goSubtestArgs says that args select some subtests of a Go test: the pass of
+// these is not one of the test.
+func goSubtestArgs(args []string) bool {
+	for i, arg := range args {
+		name, value, joined := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !strings.HasPrefix(arg, "-") || !slices.Contains([]string{"run", "test.run", "skip", "test.skip"}, name) {
+			continue
+		}
+		if !joined && i+1 < len(args) {
+			value = args[i+1]
+		}
+		if strings.Contains(value, "/") {
+			return true
 		}
 	}
+	return false
 }
 
-// since says that test passed after it failed in the run e.
-func (p *subsetPasses) since(test taskcache.Test, e taskcache.Entry) bool {
-	failed := e.Time
-	if again := p.again[test]; again.After(failed) {
-		failed = again
+// failure is the last run of task name with a test that has not passed since,
+// with all such tests, those of the last run first.
+func (h *subsetHistory) failure(name string) taskcache.Entry {
+	slices.SortStableFunc(h.failed, func(a, b taskcache.Entry) int { return b.Time.Compare(a.Time) })
+	var last taskcache.Entry
+	var open []taskcache.Test
+	for _, e := range h.failed {
+		for _, test := range e.Failed {
+			if slices.Contains(open, test) || h.settled(test, e) {
+				continue
+			}
+			open = append(open, test)
+			if last.Record == nil {
+				last = e
+			}
+		}
 	}
-	return p.at[testPlace{test, ""}].After(failed) || slices.ContainsFunc(p.heads, func(head string) bool {
-		return p.at[testPlace{test, head}].After(failed) && p.line.isAncestor(e.Head, head)
+	if last.Record != nil {
+		last.Task, last.Failed = name, open
+	}
+	return last
+}
+
+func (h *subsetHistory) settled(test taskcache.Test, failure taskcache.Entry) bool {
+	for i, place := range h.places {
+		if h.passed[testRun{test, i}].After(failure.Time) && h.settles(place, failure) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(h.whole, func(pass taskcache.Entry) bool {
+		return pass.Time.After(failure.Time) && !slices.Contains(pass.Skipped, test) && !slices.Contains(pass.Flaky, test) &&
+			h.settles(runPlace{pass.Head, pass.Project, pass.Content == h.line.whole}, failure)
 	})
+}
+
+// settles says that a later pass at place tells of failure: a pass on an older
+// commit does not, what broke the test may have come after it.
+func (h *subsetHistory) settles(place runPlace, failure taskcache.Entry) bool {
+	return place.same || failure.Dirty && place.project == failure.Project || h.line.isAncestor(failure.Head, place.head)
 }
 
 func (r *Runner) currentLine() (workLine, error) {

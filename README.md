@@ -1419,8 +1419,8 @@ is now skipped still counts, as `was failing, now skipped`.
 
 No full run is asked of a task of `verify.subsets`, so `graft verify` lists a
 failed test of it until that test passes, in a rerun or in any other run of the
-task, also in a dirty worktree on the same commit or a later one. `--rerun` of
-such a task runs the listed tests. `verify --full` and `verify: full` do not
+task, also in a dirty worktree. A pass on a commit older than the failure does
+not count, nor does a flaky one. `--rerun` of such a task runs the listed tests. `verify --full` and `verify: full` do not
 look at them.
 
 `rerun.args` holds the arguments that the runner gets at `{args}`: `{package}`
