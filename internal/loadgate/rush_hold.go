@@ -227,6 +227,7 @@ func openRushHeld() (*os.File, error) {
 				return nil, errors.Join(err, closeErr)
 			}
 			// A reader can be probing the file for a stale lock.
+			time.Sleep(time.Millisecond)
 			continue
 		}
 		current, err := currentRushHeld(file)

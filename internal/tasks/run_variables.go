@@ -30,7 +30,7 @@ func RunVariables() []string {
 		loadgate.RootEnv, loadgate.WorkBranchEnv, loadgate.EnvPriority, loadgate.EnvBudget, loadgate.EnvThen,
 		AdmittedEnv, AdmissionEnv, HeldScopeEnv, HeavyRefusalEnv, LightParentEnv, RefusalMarkerEnv,
 		HeavyByEnv, HeavyOriginEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecChainEnv, childWaitEnv,
-		ThreadsEnv, placementEnv, costEnv, PassEnvEnv, rerunWatchEnv,
+		ThreadsEnv, placementEnv, costEnv, rerunWatchEnv,
 		MarkerEnv, VersionEnv, MessageFileEnv, GateBaseEnv, config.TestReportEnv,
 		TreeRootEnv, TestDBPortEnv, TestDBSocketEnv, TestDBDSNEnv,
 		hostTmpdirEnv, tmpdirPassedEnv, remoteHostEnv,
@@ -46,6 +46,7 @@ func SharedVariables() []SharedVariable {
 		{lintcache.Env, "a cache of the worktree's own, set unless the caller chose one"},
 		{"GOROOT", "set for go run and go test with -trimpath unless the caller set it"},
 		{HeavyEnv, "graft's when " + HeavyByEnv + " is set; a user sets it to local too"},
+		{PassEnvEnv, "the names of variables that go to the host with a step; graft exec --env adds to the caller's"},
 		{ModulesHoldEnv, "set to 1 for a release step of an install; a user sets it too"},
 	}
 }

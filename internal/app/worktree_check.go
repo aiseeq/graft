@@ -210,8 +210,9 @@ func mainWorktreeConfig(repo *gitx.Repo) (*config.Config, error) {
 }
 
 // headMerged is the verdict clean gives the HEAD of a tree without uncommitted
-// changes, whatever changes this one has. A HEAD at no commit has nothing the
-// trunk could lack.
+// changes, whatever changes this one has. A branch without a commit stands for
+// the last one HEAD was at (headTip): the tree may be the only trace of it.
+// With none there is nothing the trunk could lack.
 func (c *cleaner) headMerged(repo *gitx.Repo) (*worktreeCheckMerged, error) {
 	head, err := headTip(repo)
 	if err != nil {
