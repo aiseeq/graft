@@ -116,8 +116,6 @@ func freezePolishFixture(t *testing.T, withRemote bool) (*gitx.Repo, *config.Con
 	}
 	freezePolishGit(t, root, "init", "--bare", "-q", remote)
 	freezePolishGit(t, work, "init", "-q")
-	freezePolishGit(t, work, "config", "user.name", "Test User")
-	freezePolishGit(t, work, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(work, "file"), []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
 	}

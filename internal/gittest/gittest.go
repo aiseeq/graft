@@ -4,6 +4,7 @@ package gittest
 import (
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,17 +14,21 @@ import (
 	"testing"
 )
 
+// baseSettings are in every test config: no automatic maintenance and an author,
+// so that a test need not run git config twice for it.
+const baseSettings = "[maintenance]\n\tauto = false\n[user]\n\tname = Test\n\temail = test@example.invalid\n"
+
 var isolatedConfigOnce sync.Once
 var isolatedConfigPath string
 var isolatedConfigErr error
 
-// WriteGlobalConfig writes an isolated test gitconfig. Every test config has
-// automatic maintenance disabled; body holds any additional test settings.
+// WriteGlobalConfig writes an isolated test gitconfig: baseSettings, then body
+// with the settings of the test, which win over them.
 func WriteGlobalConfig(path, body string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create git config directory: %w", err)
 	}
-	content := "[maintenance]\n\tauto = false\n" + body
+	content := baseSettings + body
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write git config: %w", err)
 	}
@@ -32,9 +37,10 @@ func WriteGlobalConfig(path, body string) error {
 
 func isolatedConfig() (string, error) {
 	// One fixed file per temporary directory, so test processes leave nothing
-	// behind; each writes it whole under another name and renames it in.
+	// behind; each writes it whole under another name and renames it in. The
+	// name follows the content: the tests of another worktree may want another.
 	isolatedConfigOnce.Do(func() {
-		path := filepath.Join(os.TempDir(), "graft-gittest.gitconfig")
+		path := filepath.Join(os.TempDir(), fmt.Sprintf("graft-gittest-%08x.gitconfig", crc32.ChecksumIEEE([]byte(baseSettings))))
 		tmp, err := os.CreateTemp(filepath.Dir(path), "graft-gittest-*.gitconfig")
 		if err != nil {
 			isolatedConfigErr = fmt.Errorf("create isolated git config: %w", err)

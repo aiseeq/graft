@@ -80,8 +80,6 @@ func moduleBumpRepo(t *testing.T, mainFile, mainSrc, goVersion, require string) 
 		}
 	}
 	freezePolishGit(t, root, "init", "-q")
-	freezePolishGit(t, root, "config", "user.name", "Test")
-	freezePolishGit(t, root, "config", "user.email", "test@example.invalid")
 	for dir, mod := range map[string]string{
 		"mods/a1": "module example.com/a\n\ngo 1.21\n",
 		"mods/a2": "module example.com/a\n\ngo 1.21\n\nrequire example.com/b v1.1.0\n",
@@ -315,8 +313,6 @@ func TestShipsNothingVersionOnlyBoundaries(t *testing.T) {
 		{name: "gitlink", noStage: true, edit: func(t *testing.T, root string) {
 			sub := t.TempDir()
 			freezePolishGit(t, sub, "init", "-q")
-			freezePolishGit(t, sub, "config", "user.name", "Test")
-			freezePolishGit(t, sub, "config", "user.email", "test@example.invalid")
 			writeVersionBoundaryFile(t, sub, "README", "submodule\n")
 			freezePolishGit(t, sub, "add", ".")
 			freezePolishGit(t, sub, "commit", "-q", "-m", "submodule commit")

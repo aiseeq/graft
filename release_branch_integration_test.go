@@ -64,8 +64,6 @@ func TestReleaseRefusesDivergedBranchWithoutTag(t *testing.T) {
 
 	other := filepath.Join(f.base, "other")
 	f.run(f.base, "git", "clone", "--quiet", "--branch", "main", f.remote("origin"), other)
-	f.run(other, "git", "config", "user.name", "Test User")
-	f.run(other, "git", "config", "user.email", "test@example.invalid")
 	writeFile(t, filepath.Join(other, "remote.txt"), "remote\n")
 	f.run(other, "git", "add", "-A")
 	f.run(other, "git", "commit", "-q", "-m", "feat: remote")
@@ -105,8 +103,6 @@ func TestReleaseBehindBranchTagsWithoutPush(t *testing.T) {
 
 	other := filepath.Join(f.base, "other")
 	f.run(f.base, "git", "clone", "--quiet", "--branch", "main", f.remote("origin"), other)
-	f.run(other, "git", "config", "user.name", "Test User")
-	f.run(other, "git", "config", "user.email", "test@example.invalid")
 	writeFile(t, filepath.Join(other, "remote.txt"), "remote\n")
 	f.run(other, "git", "add", "-A")
 	f.run(other, "git", "commit", "-q", "-m", "feat: remote")
@@ -332,8 +328,6 @@ func TestReleasePartialBranchPushMakesNoTag(t *testing.T) {
 
 	other := filepath.Join(f.base, "other")
 	f.run(f.base, "git", "clone", "--quiet", "--branch", "main", f.remote("mirror"), other)
-	f.run(other, "git", "config", "user.name", "Test User")
-	f.run(other, "git", "config", "user.email", "test@example.invalid")
 	writeFile(t, filepath.Join(other, "remote.txt"), "remote\n")
 	f.run(other, "git", "add", "-A")
 	f.run(other, "git", "commit", "-q", "-m", "feat: remote")

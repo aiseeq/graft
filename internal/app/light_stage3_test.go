@@ -81,8 +81,6 @@ func TestLightCommitWaitsForSlowPushAndFinishes(t *testing.T) {
 	gittest.Run(t, remote, "init", "--bare", "-q")
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Synthetic Test")
-	git("config", "user.email", "synthetic@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ngate: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -499,8 +497,6 @@ func TestLightFirstCommitAndAmendPreserveMetadataAndReflog(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Synthetic Test")
-	git("config", "user.email", "synthetic@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ngate: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -702,8 +698,6 @@ func TestLightReleaseGateRefusesTreeChanges(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Synthetic Test")
-	git("config", "user.email", "synthetic@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.0\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -727,8 +721,6 @@ func TestLightReleaseGateRefusesStagedTreeChanges(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Synthetic Test")
-	git("config", "user.email", "synthetic@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.0\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -756,8 +748,6 @@ func TestLightOperationHooksRunChecksWithoutGate(t *testing.T) {
 			root := t.TempDir()
 			git := func(args ...string) string { return gittest.Run(t, root, args...) }
 			git("init", "-q", "-b", "main")
-			git("config", "user.name", "Synthetic Test")
-			git("config", "user.email", "synthetic@example.invalid")
 			if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ngate: []\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -792,8 +782,6 @@ func TestLightOperationHooksCheckRealCherryPickConflictAndRevert(t *testing.T) {
 			root := t.TempDir()
 			git := func(args ...string) string { return gittest.Run(t, root, args...) }
 			git("init", "-q", "-b", "main")
-			git("config", "user.name", "Synthetic Test")
-			git("config", "user.email", "synthetic@example.invalid")
 			if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ngate: []\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -897,8 +885,6 @@ func TestLightPostMergeOnlyReminds(t *testing.T) {
 func TestLightValidateTrunkAllowsTagOnCommit(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Synthetic Test")
-	gittest.Run(t, root, "config", "user.email", "synthetic@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("synthetic\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -955,8 +941,6 @@ func TestLightMergeReadsJiraHintsBeforePushPath(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Synthetic Test")
-	git("config", "user.email", "synthetic@example.invalid")
 	git("commit", "--allow-empty", "-q", "-m", "base")
 	base := strings.TrimSpace(git("rev-parse", "HEAD"))
 	expectedRemote = base

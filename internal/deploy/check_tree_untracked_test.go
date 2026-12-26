@@ -14,8 +14,6 @@ import (
 func TestCheckTreeFindsUntrackedWhenGitStatusHidesIt(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("committed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

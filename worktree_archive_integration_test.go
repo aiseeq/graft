@@ -13,8 +13,6 @@ func archiveFixture(t *testing.T) (*fixture, string) {
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
 		"VERSION":     "1.0.0\n",
 	})
-	f.git("config", "user.name", "Archive Test")
-	f.git("config", "user.email", "archive@example.test")
 	path := filepath.Join(f.base, "archive-tree")
 	f.git("worktree", "add", "-q", "-b", "feature/archive/idea", path, "main")
 	writeFile(t, filepath.Join(path, "idea.txt"), "kept in archive\n")
@@ -305,8 +303,6 @@ func TestWorktreeArchiveProtectsMainWorktreeAndTrunk(t *testing.T) {
 
 func TestWorktreeArchiveLeakStopsPushAndKeepsBranchAndTree(t *testing.T) {
 	f := leakRepo(t, "/", "")
-	f.git("config", "user.name", "Archive Test")
-	f.git("config", "user.email", "archive@example.test")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	f.git("remote", "set-head", "origin", "main")
 	path := filepath.Join(f.base, "archive-leak-tree")

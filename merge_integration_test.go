@@ -1441,8 +1441,6 @@ func TestMergeRefusesDivergedMirrorBeforePublishing(t *testing.T) {
 	f := mergeRepo(t, "origin", "mirror")
 	other := filepath.Join(f.base, "mirror-writer")
 	f.run(f.base, "git", "clone", "--branch", "main", f.remote("mirror"), other)
-	f.gitIn(other, "config", "user.name", "Merge Test")
-	f.gitIn(other, "config", "user.email", "merge@example.invalid")
 	if err := os.WriteFile(filepath.Join(other, "mirror-only.txt"), []byte("mirror\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1720,8 +1718,6 @@ func TestMergeIgnoresUnavailableBootstrapRemoteOutsideTrunkPushSet(t *testing.T)
 
 	remoteWork := filepath.Join(f.base, "remote-work")
 	f.run(f.base, "git", "clone", "--branch", "main", f.remote("origin"), remoteWork)
-	f.gitIn(remoteWork, "config", "user.name", "Merge Test")
-	f.gitIn(remoteWork, "config", "user.email", "merge@example.invalid")
 	if err := os.WriteFile(filepath.Join(remoteWork, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\npush: {remotes: [origin]}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1777,8 +1773,6 @@ func TestMergeRefusesLocalSourceBehindUpstream(t *testing.T) {
 	f.git("push", "-q", "-u", "origin", "feature/PROJ-42")
 	remoteWork := filepath.Join(f.base, "remote-source")
 	f.run(f.base, "git", "clone", "--branch", "feature/PROJ-42", f.remote("origin"), remoteWork)
-	f.gitIn(remoteWork, "config", "user.name", "Merge Test")
-	f.gitIn(remoteWork, "config", "user.email", "merge@example.invalid")
 	if err := os.WriteFile(filepath.Join(remoteWork, "upstream-only.txt"), []byte("remote source\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

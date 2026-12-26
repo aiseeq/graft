@@ -55,8 +55,6 @@ func TestAppFreezeJournalLineOmitsTagHeadersAndSignature(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	gitTest("init", "-q")
-	gitTest("config", "user.name", "Test User")
-	gitTest("config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +99,6 @@ func TestAppFreezeJournalListsRetriedCommitAdvisory(t *testing.T) {
 	}
 	gitTest(root, "init", "--bare", "-q", remote)
 	gitTest(work, "init", "-q")
-	gitTest(work, "config", "user.name", "Test User")
-	gitTest(work, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(work, "file"), []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
 	}

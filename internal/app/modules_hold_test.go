@@ -32,8 +32,6 @@ var modulesHoldRepo gittest.Template
 func makeModulesHoldRepo(t *testing.T, root string) {
 	t.Helper()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	commitFiles(t, root, "base", map[string]string{
 		".graft.yaml":  "schema: 1\nversion: {mode: none}\ngate: []\ngo_vet: {enabled: false, reason: empty gate fixture}\ngo_fmt: {enabled: false, reason: empty gate fixture}\n",
 		"go.mod":       "module example.com/projectA\n\ngo 1.24\n\nrequire example.com/own/lib v1.0.0\n",

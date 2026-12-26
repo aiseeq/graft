@@ -21,8 +21,6 @@ func newVersionedLightRepo(t *testing.T) (string, func(...string) string) {
 	root := t.TempDir()
 	git := func(args ...string) string { return strings.TrimSpace(gittest.Run(t, root, args...)) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Synthetic Test")
-	git("config", "user.email", "synthetic@example.invalid")
 	for path, content := range map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file, file: VERSION}\ngate: []\n",
 		"VERSION":     "1.0.0\n",

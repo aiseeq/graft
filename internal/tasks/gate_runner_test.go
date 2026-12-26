@@ -101,8 +101,6 @@ func TestGateCommitHeadIsNotReadWithoutStats(t *testing.T) {
 func TestGateCommitIsRecordedForCleanTree(t *testing.T) {
 	r := busyGateRunner(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	gitTest(t, r.Root, "config", "user.name", "Test")
-	gitTest(t, r.Root, "config", "user.email", "test@example.invalid")
 	gitTest(t, r.Root, "add", ".graft.yaml")
 	gitTest(t, r.Root, "commit", "-m", "fixture")
 	head := gitTest(t, r.Root, "rev-parse", "HEAD")
@@ -141,8 +139,6 @@ func TestGateCommitIsRecordedForCleanTree(t *testing.T) {
 func TestGateCommitOmittedWhenTreeChangesDuringGate(t *testing.T) {
 	r := busyGateRunner(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	gitTest(t, r.Root, "config", "user.name", "Test")
-	gitTest(t, r.Root, "config", "user.email", "test@example.invalid")
 	gitTest(t, r.Root, "add", ".graft.yaml")
 	gitTest(t, r.Root, "commit", "-m", "fixture")
 	head := gitTest(t, r.Root, "rev-parse", "HEAD")
@@ -166,8 +162,6 @@ func TestGateCommitOmittedWhenTreeChangesDuringGate(t *testing.T) {
 func TestGateCommitRemainsOnFailedGate(t *testing.T) {
 	r := busyGateRunner(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	gitTest(t, r.Root, "config", "user.name", "Test")
-	gitTest(t, r.Root, "config", "user.email", "test@example.invalid")
 	gitTest(t, r.Root, "add", ".graft.yaml")
 	gitTest(t, r.Root, "commit", "-m", "fixture")
 	head := gitTest(t, r.Root, "rev-parse", "HEAD")

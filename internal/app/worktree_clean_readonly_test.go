@@ -47,8 +47,6 @@ func newCleanReadOnlyFixture(t *testing.T, hookMessage string, branches ...strin
 		t.Fatal(err)
 	}
 	git(work, "init", "-q", "-b", "main")
-	git(work, "config", "user.name", "Test")
-	git(work, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(work, "file"), []byte("base\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

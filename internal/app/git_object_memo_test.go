@@ -26,7 +26,6 @@ func gitRunsOf(t *testing.T, command string, do func()) int {
 // same deployed commit once per candidate, and a tree or a blob does not change
 // under its hash.
 func TestReplaysReadATreeAndABlobOnce(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	r := newEmptyWithheldRepo(t)
 	r.writePath("VERSION", new("1\n"))
 	r.writePath("work.txt", new("before\n"))

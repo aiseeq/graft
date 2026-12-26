@@ -18,8 +18,6 @@ func TestWorkTreeIDAcrossFirstCommitAndChanges(t *testing.T) {
 		}
 	}
 	git("init", "-q", "--template=")
-	git("config", "user.name", "Test")
-	git("config", "user.email", "test@example.com")
 	write := func(name, value string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o644); err != nil {

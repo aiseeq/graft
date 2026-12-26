@@ -376,8 +376,6 @@ func TestLeakFindingsReturnsOnlyURLsItScanned(t *testing.T) {
 	}
 	git := func(args ...string) string { return gittest.Run(t, repoDir, args...) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Synthetic Test")
-	git("config", "user.email", "synthetic@example.invalid")
 	if err := os.WriteFile(filepath.Join(repoDir, "tracked.txt"), []byte("base\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

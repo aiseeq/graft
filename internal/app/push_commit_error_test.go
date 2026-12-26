@@ -32,8 +32,6 @@ func TestReleaseBranchPushErrorKeepsPushErrorType(t *testing.T) {
 	}
 	runGit(root, "init", "--bare", "-q", remote)
 	runGit(work, "init", "-q", "-b", "main")
-	runGit(work, "config", "user.name", "Release Test")
-	runGit(work, "config", "user.email", "release@example.test")
 	if err := os.WriteFile(filepath.Join(work, "file.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

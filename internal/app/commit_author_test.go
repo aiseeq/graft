@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
@@ -103,7 +102,7 @@ func authorTestGit(t *testing.T, dir string, args ...string) string {
 
 func writeAuthorTestConfig(t *testing.T, dir string) {
 	t.Helper()
-	if err := gittest.WriteGlobalConfig(filepath.Join(dir, "no-global-config"), ""); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "no-global-config"), []byte("[maintenance]\n\tauto = false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

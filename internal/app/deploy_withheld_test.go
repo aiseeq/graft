@@ -52,9 +52,6 @@ func newEmptyWithheldRepo(t *testing.T) *withheldRepo {
 	dir := t.TempDir()
 	r := &withheldRepo{t: t, dir: dir}
 	r.git("init", "-q")
-	r.git("config", "user.name", "Test")
-	r.git("config", "user.email", "test@example.invalid")
-	r.git("config", "commit.gpgsign", "false")
 	var err error
 	r.repo, err = gitx.Open(dir)
 	if err != nil {

@@ -24,8 +24,6 @@ func TestCreateWorktreeArchiveTagRefusesExistingTagWithoutChangingIt(t *testing.
 		return strings.TrimSpace(string(out))
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.name", "Archive Test")
-	run("config", "user.email", "archive@example.test")
 	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +62,6 @@ func TestWorktreeArchiveListShowsLightweightTreeTag(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.name", "Archive Test")
-	run("config", "user.email", "archive@example.test")
 	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +95,6 @@ func TestWorktreeArchiveListMatchesReason(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.name", "Archive Test")
-	run("config", "user.email", "archive@example.test")
 	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +127,6 @@ func TestWorktreeArchiveListContinuesAfterBrokenTagOnce(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.name", "Archive Test")
-	run("config", "user.email", "archive@example.test")
 	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

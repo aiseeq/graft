@@ -552,8 +552,6 @@ func newModuleSyncFixture(t *testing.T, modules []string) *moduleSyncFixture {
 	}
 	f := &moduleSyncFixture{t: t, root: root, repo: repo, modules: modules}
 	f.git("init", "-q", "-b", "main")
-	f.git("config", "user.name", "Test")
-	f.git("config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(repo, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

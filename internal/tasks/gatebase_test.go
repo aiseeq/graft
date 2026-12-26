@@ -35,8 +35,6 @@ func TestGateBaseChangesCachedTaskKey(t *testing.T) {
 		}
 	}
 	run("init", "-q")
-	run("config", "user.name", "Synthetic")
-	run("config", "user.email", "synthetic@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte("synthetic\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -52,8 +52,6 @@ func heavyStatsGit(t *testing.T, root string) string {
 		}
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.email", "test@example.com")
-	run("config", "user.name", "Test")
 	if err := os.WriteFile(filepath.Join(root, "README"), []byte("test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

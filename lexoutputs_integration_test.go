@@ -372,7 +372,6 @@ func TestLexOutputsResolvesMainCheckoutLayouts(t *testing.T) {
 				args := append([]string{"init", "-q"}, initArgs...)
 				f.run(dir, "git", args...)
 				f.run(dir, "git", "config", "user.name", "Synthetic User")
-				f.run(dir, "git", "config", "user.email", "synthetic@example.invalid")
 				f.run(dir, "git", "add", "-A")
 				f.run(dir, "git", "commit", "-m", "initial")
 			}

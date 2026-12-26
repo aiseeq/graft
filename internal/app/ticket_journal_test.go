@@ -562,8 +562,6 @@ func TestTicketJournalSeparateGitDirSkipsJournal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(other, ".git", "info", "exclude"), []byte("/docs/tasks/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git(root, "config", "user.name", "Test")
-	git(root, "config", "user.email", "test@example.invalid")
 	for name, content := range map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"base":        "base\n",
@@ -683,8 +681,6 @@ func TestTicketJournalWorktreeOfSeparateGitDirSkipsJournal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(other, ".git", "info", "exclude"), []byte("/docs/tasks/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git(root, "config", "user.name", "Test")
-	git(root, "config", "user.email", "test@example.invalid")
 	for name, content := range map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n", "base": "base\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -809,8 +805,6 @@ func TestTicketJournalDeepSeparateGitDirWorktreeSkipsJournal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(meta, ".git", "info", "exclude"), []byte("/docs/tasks/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git(root, "config", "user.name", "Test")
-	git(root, "config", "user.email", "test@example.invalid")
 	for name, content := range map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"base":        "base\n",

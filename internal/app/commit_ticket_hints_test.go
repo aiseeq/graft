@@ -428,8 +428,6 @@ func TestCommitHintStagedVersionDependency(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Test")
-	git("config", "user.email", "test@example.invalid")
 	write := func(name, data string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {

@@ -65,8 +65,6 @@ func TestReleaseGatePublishesRaiseLeftByInstall(t *testing.T) {
 func TestForgetRaiseOriginsKeepsWhatItCannotJudge(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "base")
 	t.Setenv("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z")
 	tree := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD^{tree}"))
@@ -103,8 +101,6 @@ func TestForgetRaiseOriginsKeepsWhatItCannotJudge(t *testing.T) {
 func TestAdvanceRaisedModulesDoesNotRecordFailedFastForward(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +134,6 @@ func TestAdvanceRaisedModulesDoesNotRecordFailedFastForward(t *testing.T) {
 func TestAdvanceRaisedModulesPreservesUnrelatedDirtyFiles(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +172,6 @@ func TestAdvanceRaisedModulesPreservesUnrelatedDirtyFiles(t *testing.T) {
 func TestAdvanceRaisedModulesRefusesOverlappingDirtyPath(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -211,8 +203,6 @@ func TestAdvanceRaisedModulesRefusesOverlappingDirtyPath(t *testing.T) {
 func TestForgetPublishedRaiseOriginsUsesOnlyMarkedRefs(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	var stream strings.Builder
 	for n := 1; n <= 5000; n++ {
 		fmt.Fprintf(&stream, "commit refs/heads/main\nmark :%d\nauthor Test <test@example.invalid> 1234567890 +0000\ncommitter Test <test@example.invalid> 1234567890 +0000\ndata 1\nx\n", n)
@@ -260,8 +250,6 @@ func TestForgetPublishedRaiseOriginsUsesOnlyMarkedRefs(t *testing.T) {
 func TestForgetPublishedRaiseOriginsRemovesOldUnreachableRefs(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -341,8 +329,6 @@ func TestReleaseKeepsOldRaiseOriginReachableFromOtherBranch(t *testing.T) {
 func TestAdvanceRaisedModulesWarnsIfOriginRefCannotBeRecorded(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Test")
-	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

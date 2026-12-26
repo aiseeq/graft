@@ -32,7 +32,6 @@ func gateBaseRepo(t *testing.T) (*gitx.Repo, string) {
 		return strings.TrimSpace(string(b))
 	}
 	run("init", "-b", "main")
-	run("config", "user.name", "Synthetic")
 	run("config", "user.email", filepath.Base(root)+"@example.invalid")
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), nil, 0o600); err != nil {
 		t.Fatal(err)

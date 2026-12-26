@@ -22,8 +22,6 @@ func TestChangePresentUsesExactChangedLines(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "Test")
-	git("config", "user.email", "test@example.com")
 	write := func(text string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte(text), 0o644); err != nil {
@@ -177,8 +175,6 @@ func TestChangePresentRecognizesRemovedLinesAndWholeFiles(t *testing.T) {
 			}
 
 			git("init", "-q", "-b", "main")
-			git("config", "user.name", "Test")
-			git("config", "user.email", "test@example.com")
 			commit(tc.base, "base")
 			if tc.orphan {
 				git("checkout", "-q", "--orphan", "mirror")

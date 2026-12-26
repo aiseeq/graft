@@ -41,8 +41,6 @@ func moduleMajorProject(t *testing.T, mode, modulePath string, tags ...string) (
 		}
 	}
 	git(root, "init", "-q", "-b", "main")
-	git(root, "config", "user.name", "Test")
-	git(root, "config", "user.email", "test@example.invalid")
 	write(".graft.yaml", fmt.Sprintf("schema: 1\nversion: {mode: %s}\ngate:\n  - {sh: \"true\"}\ngo_vet: {enabled: false, reason: fixture}\ngo_fmt: {enabled: false, reason: fixture}\n", mode))
 	if mode == "file" {
 		write("VERSION", "1.2.3\n")

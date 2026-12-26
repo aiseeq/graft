@@ -124,8 +124,6 @@ func TestSecretsStagedFilenames(t *testing.T) {
 		}
 	}
 	runGit("init", "-q")
-	runGit("config", "user.email", "test@example.invalid")
-	runGit("config", "user.name", "Test")
 	write(".env", "baseline")
 	runGit("add", ".env")
 	runGit("commit", "-qm", "baseline")

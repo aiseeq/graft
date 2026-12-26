@@ -63,8 +63,6 @@ func newSyncPushFixture(t *testing.T, singleBranch bool) *syncPushFixture {
 	run(root, "init", "--bare", "-q", "-b", "main", remote)
 	run(root, "init", "-q", "-b", "main", filepath.Join(root, "seed"))
 	seed := filepath.Join(root, "seed")
-	run(seed, "config", "user.name", "Test")
-	run(seed, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(seed, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +79,6 @@ func newSyncPushFixture(t *testing.T, singleBranch bool) *syncPushFixture {
 	}
 	cloneArgs = append(cloneArgs, remote, work)
 	run(root, cloneArgs...)
-	run(work, "config", "user.name", "Test")
-	run(work, "config", "user.email", "test@example.invalid")
 	return &syncPushFixture{t: t, root: root, work: work, remote: remote}
 }
 
@@ -288,8 +284,6 @@ func TestWorktreeSyncPushAfterManualContinueRejectsMovedUpstream(t *testing.T) {
 	f.resolvePushConflictAndContinue()
 	other := f.root + "/other"
 	f.git(f.root, "clone", "-q", f.remote, other)
-	f.git(other, "config", "user.name", "Test")
-	f.git(other, "config", "user.email", "test@example.invalid")
 	f.git(other, "checkout", "-q", "-b", "feature", "origin/feature")
 	f.commit(other, "remote-work")
 	f.git(other, "push", "-q", "origin", "HEAD:feature")
@@ -306,8 +300,6 @@ func TestWorktreeSyncPushRejectsTrunkUpstreamBeforeRebase(t *testing.T) {
 	f.git(f.work, "worktree", "add", "-q", filepath.Join(f.root, "wt"), "main")
 	f.commit(f.work, "trunk-advance")
 	wt := filepath.Join(f.root, "wt")
-	f.git(wt, "config", "user.name", "Test")
-	f.git(wt, "config", "user.email", "test@example.invalid")
 	f.commit(wt, "work")
 	head := f.git(wt, "rev-parse", "HEAD")
 	if err := (&App{Dir: wt, Stdout: io.Discard, Stderr: io.Discard}).WorktreeSync(context.Background(), WorktreeSyncOptions{Push: true, Trunk: "trunk"}); err == nil || !strings.Contains(err.Error(), "upstream of trunk") {

@@ -29,8 +29,6 @@ func snapshotRepo(t *testing.T) (string, *gitx.Repo, func(...string), func(strin
 		}
 	}
 	git("init", "-q", "--template=")
-	git("config", "user.name", "Test")
-	git("config", "user.email", "test@example.com")
 	repo, err := gitx.Open(dir)
 	if err != nil {
 		t.Fatal(err)

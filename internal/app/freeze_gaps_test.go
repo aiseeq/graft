@@ -143,8 +143,6 @@ func TestDeployFreezeTrunkRequiresCurrentRemoteHead(t *testing.T) {
 	repo, cfg, remote := freezeTrunkFixture(t)
 	other := filepath.Join(filepath.Dir(repo.Root), "other")
 	freezeGit(t, filepath.Dir(repo.Root), "clone", "-q", remote, other)
-	freezeGit(t, other, "config", "user.name", "Test User")
-	freezeGit(t, other, "config", "user.email", "test@example.invalid")
 	writeFreezeCommit(t, other, "remote advancement")
 	freezeGit(t, other, "push", "origin", "trunk")
 	err := deployFreezeTrunk(repo, cfg)
@@ -227,8 +225,6 @@ func freezeTrunkFixture(t *testing.T) (*gitx.Repo, *config.Config, string) {
 	freezeGit(t, root, "init", "--bare", "-q", remote)
 	freezeGit(t, root, "--git-dir", remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
 	freezeGit(t, work, "init", "-q", "-b", "trunk")
-	freezeGit(t, work, "config", "user.name", "Test User")
-	freezeGit(t, work, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(work, "file"), []byte("base"), 0o600); err != nil {
 		t.Fatal(err)
 	}

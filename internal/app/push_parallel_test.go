@@ -24,8 +24,6 @@ func pushMeetingRemotes(t *testing.T, reject string) (*gitx.Repo, map[string]str
 	t.Helper()
 	root, meet := t.TempDir(), t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Synthetic Test")
-	gittest.Run(t, root, "config", "user.email", "synthetic@example.invalid")
 	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "base")
 	urls := map[string]string{}
 	for name, other := range map[string]string{"first": "second", "second": "first"} {
@@ -77,8 +75,6 @@ func TestPushSendsToAllRemotesAtOnce(t *testing.T) {
 func TestPushToOneRepositoryUnderTwoNames(t *testing.T) {
 	root, shared, other := t.TempDir(), t.TempDir(), t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Synthetic Test")
-	gittest.Run(t, root, "config", "user.email", "synthetic@example.invalid")
 	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "base")
 	for _, url := range []string{shared, other} {
 		gittest.Run(t, url, "init", "--bare", "-q")
@@ -111,8 +107,6 @@ func TestPushToOneRepositoryUnderTwoNames(t *testing.T) {
 func TestPushToARemoteThatNamesAURLTwice(t *testing.T) {
 	root, shared, other := t.TempDir(), t.TempDir(), t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "config", "user.name", "Synthetic Test")
-	gittest.Run(t, root, "config", "user.email", "synthetic@example.invalid")
 	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "base")
 	for name, url := range map[string]string{"first": shared, "second": other, "third": shared} {
 		gittest.Run(t, url, "init", "--bare", "-q")

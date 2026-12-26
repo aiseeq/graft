@@ -32,8 +32,6 @@ func releaseGateProject(t *testing.T, gate string) (string, string) {
 	remote := filepath.Join(t.TempDir(), "remote.git")
 	git := func(dir string, args ...string) string { return gittest.Run(t, dir, args...) }
 	git(root, "init", "-q", "-b", "main")
-	git(root, "config", "user.name", "Test")
-	git(root, "config", "user.email", "test@example.invalid")
 	configText := fmt.Sprintf("schema: 1\nversion: {mode: git-tag}\ngate:\n  - {sh: %q}\ngo_vet: {enabled: false, reason: empty fixture}\ngo_fmt: {enabled: false, reason: empty fixture}\n", gate)
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(configText), 0o644); err != nil {
 		t.Fatal(err)

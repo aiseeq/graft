@@ -763,7 +763,6 @@ func (tc keyWorkCase) repo(t *testing.T) (*workRepo, *deployRun) {
 }
 
 func TestKeyWorkOnTarget(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	for _, tc := range keyWorkCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -782,7 +781,6 @@ func plainWorkRepo(t *testing.T) (*workRepo, *deployRun) {
 }
 
 func TestKeyWorkOnTargetGivesTheReason(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	r, run := plainWorkRepo(t)
 	c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
 	r.revert(c)
@@ -848,7 +846,6 @@ func TestEstimateRefusesWhenTheWorkCannotBeRead(t *testing.T) {
 }
 
 func TestKeyWorkOnTargetRunsGitAsOftenOnALongHistory(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	runs := func(reverts int) int {
 		r, run := plainWorkRepo(t)
 		var keys []string
@@ -887,7 +884,6 @@ func TestKeyWorkOnTargetDoesNotKnowInAShallowClone(t *testing.T) {
 }
 
 func TestKeyWorkOnTargetTellsOfEachCommit(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	r, run := plainWorkRepo(t)
 	kept := r.lines(map[int]string{25: "b"}, "feat: PROJ-123 b")
 	c := r.lines(map[int]string{5: "a", 25: "b"}, "feat: PROJ-123 a")
