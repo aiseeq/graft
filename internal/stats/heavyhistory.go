@@ -8,11 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
 
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 const HeavyHistoryWindow = 14 * 24 * time.Hour
@@ -201,10 +202,10 @@ func pruneHeavyHistoryFiles(dir string, now time.Time) error {
 				continue
 			}
 			var cutoff time.Time
-			switch filepath.Ext(entry.Name()) {
-			case ".jsonl":
+			switch {
+			case strings.HasSuffix(entry.Name(), ".jsonl"):
 				cutoff = now.Add(-HeavyHistoryWindow)
-			case ".tmp":
+			case heavyHistoryTempName(entry.Name()):
 				cutoff = now.Add(-heavyHistoryPruneEvery)
 			default:
 				continue
@@ -224,6 +225,19 @@ func pruneHeavyHistoryFiles(dir string, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+func heavyHistoryTempName(name string) bool {
+	marker := strings.LastIndex(name, ".tmp-")
+	if marker < 1 || marker+len(".tmp-") == len(name) {
+		return false
+	}
+	for _, r := range name[marker+len(".tmp-"):] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func bytesLines(data []byte) [][]byte {

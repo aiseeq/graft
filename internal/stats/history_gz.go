@@ -14,6 +14,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 type historyKey struct {
@@ -269,37 +272,30 @@ func writeHistoryGZ(source *os.File, path string, key historyKey) {
 		warnHistory("encoding", path, err)
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".history-*.tmp")
-	if err != nil {
-		warnHistory("creating", path, err)
-		return
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	gz := gzip.NewWriter(tmp)
-	gz.Comment = string(encoded)
-	if _, err = source.Seek(0, io.SeekStart); err == nil {
-		_, err = io.Copy(gz, source)
-	}
-	if closeErr := gz.Close(); err == nil {
-		err = closeErr
-	}
-	if syncErr := tmp.Sync(); err == nil {
-		err = syncErr
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	after, statErr := historyStat(source)
-	if err == nil && statErr != nil {
-		err = statErr
-	}
-	if err == nil && !sameHistoryKey(before, after) {
-		err = errors.New("source changed while compressing")
-	}
-	if err == nil {
-		err = os.Rename(tmpPath, path)
-	}
+	err = atomicfile.WriteFuncSync(path, 0o600, func(w io.Writer) error {
+		gz := gzip.NewWriter(w)
+		gz.Comment = string(encoded)
+		if _, err := source.Seek(0, io.SeekStart); err != nil {
+			_ = gz.Close()
+			return err
+		}
+		_, copyErr := io.Copy(gz, source)
+		closeErr := gz.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		after, statErr := historyStat(source)
+		if statErr != nil {
+			return statErr
+		}
+		if !sameHistoryKey(before, after) {
+			return errors.New("source changed while compressing")
+		}
+		return nil
+	})
 	if err != nil {
 		warnHistory("writing", path, err)
 	}
@@ -307,6 +303,34 @@ func writeHistoryGZ(source *os.File, path string, key historyKey) {
 
 func warnHistory(action, path string, err error) {
 	fmt.Fprintf(os.Stderr, "graft: history gzip %s %s: %v\n", action, path, err)
+}
+
+func historyGZTempName(name string) bool {
+	marker := strings.LastIndex(name, ".gz.tmp-")
+	if marker < 2 || marker+len(".gz.tmp-") == len(name) {
+		return false
+	}
+	for _, r := range name[marker+len(".gz.tmp-"):] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return strings.HasPrefix(name, ".")
+}
+
+func removeOldHistoryGZTemp(dir string, e os.DirEntry) {
+	path := filepath.Join(dir, e.Name())
+	info, err := e.Info()
+	if err != nil {
+		warnHistory("inspecting", path, err)
+		return
+	}
+	if time.Since(info.ModTime()) < time.Hour {
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		warnHistory("removing", path, err)
+	}
 }
 
 // sweepHistoryGZ keeps derivatives only for currently existing stats/tests copies.
@@ -356,7 +380,14 @@ func sweepHistoryGZ(statsPath string) {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gz") || keep[e.Name()] {
+		if e.IsDir() {
+			continue
+		}
+		if historyGZTempName(e.Name()) {
+			removeOldHistoryGZTemp(dir, e)
+			continue
+		}
+		if !strings.HasSuffix(e.Name(), ".gz") || keep[e.Name()] {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {

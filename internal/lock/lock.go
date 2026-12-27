@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/gofrs/flock"
 
 	"github.com/aiseeq/graft/v2/internal/unreadlog"
@@ -648,18 +649,8 @@ func lastNumber(path string) (uint64, error) {
 var rejoinStateWrite = writeQueueFile
 
 func writeQueueFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
-	if err != nil {
-		return fmt.Errorf("creating a temporary queue file: %w", err)
-	}
-	temporary := f.Name()
-	_, writeErr := f.Write(data)
-	closeErr := f.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		return errors.Join(err, os.Remove(temporary))
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		return errors.Join(err, os.Remove(temporary))
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
+		return fmt.Errorf("writing queue file: %w", err)
 	}
 	return nil
 }
@@ -723,17 +714,18 @@ func cleanQueueState(path string, queue []queueEntry) {
 		}
 	}
 	const maxTempAge = time.Hour
-	temps, err := filepath.Glob(path + ".queue.*.lticket.state.tmp-*")
+	temps, err := filepath.Glob(filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".queue.*.lticket.state.tmp-*"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: listing temporary queue state for %s: %v\n", path, err)
 		return
 	}
 	for _, temporary := range temps {
-		i := strings.LastIndex(temporary, ".lticket.state.tmp-")
-		if i < 0 {
+		base := filepath.Base(temporary)
+		i := strings.LastIndex(base, ".lticket.state.tmp-")
+		if i < 1 {
 			continue
 		}
-		ticket := temporary[:i+len(".lticket")]
+		ticket := filepath.Join(filepath.Dir(path), base[1:i+len(".lticket")])
 		if !live[ticket] {
 			if err := os.Remove(temporary); err != nil && !errors.Is(err, os.ErrNotExist) {
 				fmt.Fprintf(os.Stderr, "graft: removing orphaned temporary queue state %s: %v\n", temporary, err)

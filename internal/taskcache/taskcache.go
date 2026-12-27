@@ -5,6 +5,7 @@ package taskcache
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,9 +13,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/fsx"
 )
 
@@ -131,20 +132,15 @@ func Store(dir, key string, e Entry) error {
 	if err != nil {
 		return fmt.Errorf("the pass of %s: %w", key, err)
 	}
-	tmp, err := os.CreateTemp(dir, key+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("the pass of %s: %w", key, err)
-	}
-	_, werr := tmp.Write(data)
-	if err := errors.Join(werr, tmp.Close()); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
 	name := key + ".json"
 	if e.Record != nil {
-		name = runName(e, tmp.Name())
+		var suffix [16]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return fmt.Errorf("the pass of %s: %w", key, err)
+		}
+		name = runName(e, hex.EncodeToString(suffix[:]))
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, name), data, 0o600); err != nil {
 		return fmt.Errorf("the pass of %s: %w", key, err)
 	}
 	// The runner may restore priority only after the complete record is
@@ -175,16 +171,8 @@ func Store(dir, key string, e Entry) error {
 }
 
 func storeLast(dir, name string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, strings.TrimSuffix(name, ".json")+"-*.tmp")
-	if err != nil {
-		return fmt.Errorf("creating the last-pass file: %w", err)
-	}
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+	if err := atomicfile.Write(filepath.Join(dir, name), data, 0o600); err != nil {
+		return fmt.Errorf("writing the last-pass file: %w", err)
 	}
 	return nil
 }

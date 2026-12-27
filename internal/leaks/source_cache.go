@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 // RuleInputs captures the declarations and terms read for a leak check.

@@ -2,6 +2,7 @@ package stats
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -991,32 +993,61 @@ func TestConcurrentGateIndexBuildersPublishValidIndex(t *testing.T) {
 	}
 }
 
-func TestStoreGateIndexPublishesByRenamingTemporaryFile(t *testing.T) {
-	dir := t.TempDir()
-	indexDir := filepath.Join(dir, "index")
+func TestStoreGateIndexReplacesCompleteIndex(t *testing.T) {
+	indexDir := filepath.Join(t.TempDir(), "index")
 	if err := os.Mkdir(indexDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	key := gateIndexKey{Source: "synthetic-source", Size: 7}
-	index := &gateFileIndex{Key: key, Runs: map[string][]int64{}, Projects: map[string][]int64{}}
-	called := false
-	previous := gateIndexRenameForCache
-	gateIndexRenameForCache = func(old, new string) error {
-		called = true
-		if filepath.Dir(old) != indexDir || filepath.Dir(new) != indexDir || !strings.HasPrefix(filepath.Base(old), ".gate-index-synthetic-source-") {
-			t.Errorf("index publication did not use a same-directory temporary file: %q -> %q", old, new)
-		}
-		if _, err := os.Stat(old); err != nil {
-			t.Errorf("temporary index is unavailable at publication: %v", err)
-		}
-		return os.Rename(old, new)
-	}
-	t.Cleanup(func() { gateIndexRenameForCache = previous })
-	if err := storeGateIndex(gateIndexPath(indexDir, key), index); err != nil {
+	path := gateIndexPath(indexDir, key)
+	previous := &gateFileIndex{Key: key, Runs: map[string][]int64{"old": {1}}, Projects: map[string][]int64{}}
+	if err := storeGateIndex(path, previous); err != nil {
 		t.Fatal(err)
 	}
-	if !called {
-		t.Fatal("index publication did not atomically rename a temporary file")
+	oldInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := &gateFileIndex{Key: key, Runs: map[string][]int64{"new": {2, 3}}, Projects: map[string][]int64{"project": {2}}}
+	if err := storeGateIndex(path, current); err != nil {
+		t.Fatal(err)
+	}
+	newInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(oldInfo, newInfo) {
+		t.Fatal("replacing the gate index kept the old inode")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeGateIndexEnvelope(data)
+	if err != nil || !reflect.DeepEqual(got.Key, key) {
+		t.Fatalf("replacement index could not be read: %v", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(got.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyData, err := io.ReadAll(zr)
+	if closeErr := zr.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := decodeGateIndexBody(bodyData)
+	if err != nil || !reflect.DeepEqual(body.Runs, current.Runs) || !reflect.DeepEqual(body.Projects, current.Projects) {
+		t.Fatalf("replacement index is incomplete: %+v, %v", body, err)
+	}
+	entries, err := os.ReadDir(indexDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("temporary index files remain: %v", entries)
 	}
 }
 

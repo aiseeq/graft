@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/gofrs/flock"
 
@@ -225,29 +226,8 @@ func NewBudget(dir string, d time.Duration) (string, error) {
 }
 
 func writeAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return fmt.Errorf("creating atomic file for %s: %w", path, err)
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if err := f.Chmod(0o644); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("setting permissions on atomic file for %s: %w", path, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
+	if err := atomicfile.WriteSync(path, data, 0o644); err != nil {
 		return fmt.Errorf("writing atomic file for %s: %w", path, err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("syncing atomic file for %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("closing atomic file for %s: %w", path, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("renaming atomic file to %s: %w", path, err)
 	}
 	return nil
 }

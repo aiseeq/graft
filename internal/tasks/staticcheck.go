@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/envx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -663,21 +664,8 @@ func readStaticcheckVersion(path string) (string, error) {
 }
 
 func writeStaticcheckVersion(path, version string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".staticcheck-version-*")
-	if err != nil {
-		return fmt.Errorf("creating temporary file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := io.WriteString(tmp, version+"\n"); err != nil {
-		_ = tmp.Close()
+	if err := atomicfile.Write(path, []byte(version+"\n"), 0o600); err != nil {
 		return fmt.Errorf("writing version: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("closing temporary file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("renaming temporary file: %w", err)
 	}
 	return nil
 }

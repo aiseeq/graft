@@ -30,8 +30,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/shellcmd"
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/deploy"
 	"github.com/aiseeq/graft/v2/internal/deploystate"
@@ -7661,34 +7661,14 @@ func shortRevision(rev string) string {
 	return rev
 }
 
-func installAtomic(dest string, data []byte, mode os.FileMode) (err error) {
-	dir := filepath.Dir(dest)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+func installAtomic(dest string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return fmt.Errorf("creating destination directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".graft-install-*")
-	if err != nil {
-		return fmt.Errorf("creating temporary file: %w", err)
+	if err := atomicfile.Write(dest, data, mode); err != nil {
+		return fmt.Errorf("replacing destination: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer func() {
-		if e := os.Remove(tmpName); e != nil && !errors.Is(e, os.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("removing temporary file: %w", e))
-		}
-	}()
-	if _, err = tmp.Write(data); err != nil {
-		return errors.Join(fmt.Errorf("writing temporary file: %w", err), tmp.Close())
-	}
-	if err = tmp.Chmod(mode); err != nil {
-		return errors.Join(fmt.Errorf("setting mode %s: %w", mode, err), tmp.Close())
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("closing temporary file: %w", err)
-	}
-	if err = os.Rename(tmpName, dest); err == nil {
-		return nil
-	}
-	return fmt.Errorf("replacing destination: %w", err)
+	return nil
 }
 
 // installFiles expands an install step's paths exactly as install does.

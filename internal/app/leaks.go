@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/leaks"
@@ -208,7 +208,7 @@ func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error)
 	}
 	defer func() { retErr = errors.Join(retErr, writeLock.Unlock()) }()
 	if err := atomicfile.Write(path, data, leakRulesCacheFileMode); err != nil {
-		return err
+		return fmt.Errorf("writing leak rules cache: %w", err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
