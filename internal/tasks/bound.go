@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
@@ -101,7 +103,7 @@ func (r *Runner) boundTask(t *config.Task, dir string, args []string) string {
 }
 
 // hostStepHere is boundStep, and for a step that is no go command or a go run,
-// whose program reads the tree, a path
+// whose program reads the tree and the environment, boundEnv and a path
 // of worktree.link that links out of the tree: on the host it leads nowhere
 // (node_modules linked from the main tree), while go finds its modules there.
 func (r *Runner) hostStepHere(s config.Step, dir string, args []string, t *config.Task) string {
@@ -110,6 +112,13 @@ func (r *Runner) hostStepHere(s config.Step, dir string, args []string, t *confi
 	}
 	if s.Task != "" || len(s.Argv) > 0 && filepath.Base(s.Argv[0]) == "go" && !goRuns(s.Argv) {
 		return ""
+	}
+	why, err := r.boundEnv(s, dir, args, t)
+	if err != nil {
+		return stepName(s) + ": " + err.Error()
+	}
+	if why != "" {
+		return why
 	}
 	targets, why, err := r.hostWorktreeLinks()
 	switch {
@@ -273,7 +282,7 @@ func goRuns(argv []string) bool {
 // namedGoRun reports whether argv is a go run of a package of go_run.remote in
 // every directory it may run in: another module may have the same path.
 func (r *Runner) namedGoRun(argv []string, dirs workDirs) bool {
-	if r.Config == nil || len(r.Config.GoRun.Remote) == 0 || dirs.unknown || len(dirs.dirs) == 0 || !goRuns(argv) {
+	if r.Config == nil || len(r.Config.GoRun.Remote) == 0 || dirs.unknown || dirs.missing || len(dirs.dirs) == 0 || !goRuns(argv) {
 		return false
 	}
 	at, chdir := proc.GoSubcommand(argv)
@@ -297,18 +306,51 @@ func (r *Runner) namedGoRun(argv []string, dirs workDirs) bool {
 // runsNamedGo reports whether argv, run in dir, has a program of go_run.remote
 // in it, or in a script it starts. Such a program reads the tree
 // as it likes, so it gets Git from its first run on: without it a check could
-// pass for want of a repository.
+// pass for want of a repository. A step that goes there by remote: true, though
+// graft has a reason to keep it, is not read to its end, and gets Git as well.
 func (r *Runner) runsNamedGo(argv []string, dir string) bool {
 	if r.Config == nil || len(r.Config.GoRun.Remote) == 0 {
 		return false
 	}
 	s := &scriptScan{r: r, seen: map[string]bool{}}
-	s.step(envs.QuoteArgs(argv), dir)
-	return s.namedGo
+	return s.step(envs.QuoteArgs(argv), dir) != "" || s.namedGo
 }
 
 // thisMachine is an address of the machine that reads it.
-var thisMachine = regexp.MustCompile(`(?i)\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b|\[::1\]`)
+var thisMachine = regexp.MustCompile(`(?i)\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b|\[::1\]|(?:^|\s)::1\b`)
+
+// commentLine is a line of a script that is a comment as a whole; after other
+// words a # may be part of an argument.
+var commentLine = regexp.MustCompile(`(?m)^\s*#.*$`)
+
+// boundEnv is why the environment of task t keeps step s here when the step runs
+// a program of go_run.remote.
+func (r *Runner) boundEnv(s config.Step, dir string, args []string, t *config.Task) (string, error) {
+	if len(r.Config.GoRun.Remote) == 0 || t == nil || len(t.Env) == 0 {
+		return "", nil
+	}
+	text := envs.QuoteArgs(expandArgs(s.Argv, args))
+	if s.Shell != "" {
+		var err error
+		if text, err = envs.ShellArgs(s.Shell, args, nil); err != nil {
+			return "", err
+		}
+	}
+	scan := &scriptScan{r: r, name: stepName(s), seen: map[string]bool{}}
+	if scan.step(text, dir); !scan.namedGo {
+		return "", nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(t.Env)) {
+		value, err := dotenv.Expand(t.Env[name], r.lookup)
+		if err != nil {
+			return "", err
+		}
+		if why := r.boundInputs("env "+name, value, workDirs{dirs: []string{dir}}); why != "" {
+			return why, nil
+		}
+	}
+	return "", nil
+}
 
 // boundInputs is why the text around a program of go_run.remote keeps it here:
 // an address of this machine, or a path up from the tree in a flag, a variable

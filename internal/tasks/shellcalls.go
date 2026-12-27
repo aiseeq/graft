@@ -34,14 +34,17 @@ type scriptScan struct {
 	seen        map[string]bool
 	currentDirs []workDirs
 	containers  bool
-	namedGo     bool // it runs a program of go_run.remote
+	namedGo     bool        // it runs a program of go_run.remote
+	texts       []shellText // what was read, for what the program of go_run.remote may need
 }
 
 // workDirs are the directories a command may run in: the step's and the ones
-// cd leads to. unknown: a cd leads where only the run knows.
+// cd leads to. unknown: a cd leads where only the run knows. missing: a cd leads
+// where nothing is yet.
 type workDirs struct {
 	dirs    []string
 	unknown bool
+	missing bool
 }
 
 // shellText is shell text to read: dirs and params are the directories it may
@@ -90,7 +93,16 @@ func (r *Runner) boundShell(name, text, dir string) string {
 
 // step reads the shell text of a step that runs in dir.
 func (s *scriptScan) step(text, dir string) string {
-	return s.readText(shellText{text: s.knownPaths(text, ""), dirs: workDirs{dirs: []string{dir}}})
+	if why := s.readText(shellText{text: s.knownPaths(text, ""), dirs: workDirs{dirs: []string{dir}}}); why != "" || !s.namedGo || s.containers {
+		return why
+	}
+	// Any of the texts may give the program its arguments or its environment.
+	for _, t := range s.texts {
+		if why := s.r.boundInputs(s.name, commentLine.ReplaceAllString(t.text, ""), t.dirs); why != "" {
+			return why
+		}
+	}
+	return ""
 }
 
 func (s *scriptScan) unread(t shellText, what, why string) string {
@@ -126,6 +138,7 @@ func (s *scriptScan) readText(t shellText) string {
 	if err != nil {
 		return s.refused(t, err)
 	}
+	s.texts = append(s.texts, t)
 	c := &callReader{scriptScan: s, shellText: t, scopes: scopes, tree: tree, assigns: newShellAssigns(tree, assigns), nested: nested != nil}
 	for i := range calls {
 		c.shifts = c.shifts || changesParams(&calls[i])
@@ -273,9 +286,6 @@ func (c *callReader) direct(call shellcmd.Call, program string, args []string) s
 	}
 	if base == "go" && c.r.namedGoRun(argv, dirs) {
 		c.namedGo = true
-		if why := c.r.boundInputs(c.name, shellComment.ReplaceAllString(c.text, "$1"), dirs); why != "" {
-			return c.in(why)
-		}
 	}
 	return ""
 }
@@ -918,7 +928,7 @@ func (c *callReader) place(path string, dirs workDirs) (string, workDirs) {
 }
 
 func (w workDirs) cd(dir string) workDirs {
-	moved := workDirs{dirs: slices.Clone(w.dirs), unknown: w.unknown && !filepath.IsAbs(dir)}
+	moved := workDirs{dirs: slices.Clone(w.dirs), unknown: w.unknown && !filepath.IsAbs(dir), missing: w.missing && !filepath.IsAbs(dir)}
 	for _, from := range w.dirs {
 		to := dir
 		if !filepath.IsAbs(to) {
@@ -927,6 +937,7 @@ func (w workDirs) cd(dir string) workDirs {
 		info, err := os.Stat(to)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			moved.missing = true
 		case err != nil:
 			moved.unknown = true
 		case info.IsDir() && !slices.Contains(moved.dirs, to):
