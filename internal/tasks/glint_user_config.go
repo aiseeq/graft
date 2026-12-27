@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/glintconf"
 	"github.com/aiseeq/graft/v2/internal/config"
 )
@@ -220,18 +221,7 @@ func addPCTrees(remote []string, dir string, paths []string) ([]string, error) {
 		if err := os.MkdirAll(listDir, 0o700); err != nil {
 			return remote, fmt.Errorf("writing %s list: %w", pcTreesEnv, err)
 		}
-		tmp, err := os.CreateTemp(listDir, ".paths-*")
-		if err != nil {
-			return remote, fmt.Errorf("writing %s list: %w", pcTreesEnv, err)
-		}
-		_, werr := tmp.WriteString(body)
-		cerr := tmp.Close()
-		if err := errors.Join(werr, cerr); err != nil {
-			_ = os.Remove(tmp.Name())
-			return remote, fmt.Errorf("writing %s list: %w", pcTreesEnv, err)
-		}
-		if err := os.Rename(tmp.Name(), file); err != nil {
-			_ = os.Remove(tmp.Name())
+		if err := atomicfile.Write(file, []byte(body), 0o600); err != nil {
 			return remote, fmt.Errorf("writing %s list: %w", pcTreesEnv, err)
 		}
 	}

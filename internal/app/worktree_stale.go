@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -308,7 +309,7 @@ func worktreeCatalogRoots(catalog string, required bool) ([]string, error) {
 		if _, err := os.Lstat(marker); err == nil {
 			repo, openErr := gitx.Open(path)
 			if openErr != nil {
-				if isDanglingWorktreeGitfile(path) {
+				if _, err := gitroot.Read(path); errors.Is(err, gitroot.ErrDanglingGitfile) {
 					return filepath.SkipDir
 				}
 				return fmt.Errorf("open repository marker %s: %w", marker, openErr)
@@ -327,24 +328,6 @@ func worktreeCatalogRoots(catalog string, required bool) ([]string, error) {
 	}
 	slices.Sort(roots)
 	return slices.Compact(roots), nil
-}
-
-func isDanglingWorktreeGitfile(root string) bool {
-	data, err := os.ReadFile(filepath.Join(root, ".git"))
-	if err != nil {
-		return false
-	}
-	line := strings.TrimSpace(string(data))
-	gitDir, ok := strings.CutPrefix(line, "gitdir:")
-	if !ok {
-		return false
-	}
-	gitDir = strings.TrimSpace(gitDir)
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(root, gitDir)
-	}
-	_, err = os.Stat(gitDir)
-	return errors.Is(err, os.ErrNotExist)
 }
 
 func staleFileCount(root string, threshold time.Duration) (int, time.Duration, error) {

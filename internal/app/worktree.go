@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lintcache"
@@ -1261,7 +1262,7 @@ func operationInProgress(operation string) string {
 // unbindGitFromCaller frees the git this command runs from where it was called:
 // a hook's GIT_DIR would answer for another tree.
 func unbindGitFromCaller() error {
-	drop, err := gitx.LocalEnvVars()
+	drop, err := gitroot.LocalEnvVars()
 	if err != nil {
 		return fmt.Errorf("listing git environment variables: %w", err)
 	}

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/jsonspan"
@@ -30,11 +31,10 @@ func Raise(ctx context.Context, repo *gitx.Repo, own func(string) bool, log io.W
 	if err != nil {
 		return fmt.Errorf("listing tracked files: %w", err)
 	}
-	drop, err := gitx.LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return fmt.Errorf("listing git environment variables: %w", err)
 	}
-	env := gitx.Without(os.Environ(), drop)
 	for name := range strings.SplitSeq(files, "\x00") {
 		if filepath.Base(name) != "package.json" || excludedPath(name) {
 			continue

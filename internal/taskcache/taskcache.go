@@ -5,6 +5,7 @@ package taskcache
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,14 +13,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/fsx"
 )
 
 // keep is how long a pass is kept.
 const keep = 30 * 24 * time.Hour
+
+// pruneMark is the file whose modification time is the last removal of old
+// entries.
+const pruneMark = ".pruned"
 
 // PartNames are the independently hashed components of a task cache key.
 var PartNames = []string{"tree", "definition", "inputs", "graft"}
@@ -48,8 +53,6 @@ type Entry struct {
 	SysS    float64   `json:"sys_s"`
 	// CoveredBy is the full task whose pass this is, kept for another task.
 	CoveredBy string `json:"covered_by,omitempty"`
-	// CoveringKey is the key of that pass.
-	CoveringKey string `json:"covering_key,omitempty"`
 	// Parts are hashes of the components of the key, used to explain a miss.
 	Parts map[string]string `json:"parts,omitempty"`
 }
@@ -119,7 +122,8 @@ func lastName(project, task string) string {
 	return "last-" + hex.EncodeToString(h[:]) + ".json"
 }
 
-// Store replaces a regular pass or appends a run, then prunes old entries.
+// Store replaces a regular pass or appends a run, and once a day removes old
+// entries.
 func Store(dir, key string, e Entry) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("the task cache: %w", err)
@@ -131,20 +135,15 @@ func Store(dir, key string, e Entry) error {
 	if err != nil {
 		return fmt.Errorf("the pass of %s: %w", key, err)
 	}
-	tmp, err := os.CreateTemp(dir, key+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("the pass of %s: %w", key, err)
-	}
-	_, werr := tmp.Write(data)
-	if err := errors.Join(werr, tmp.Close()); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
 	name := key + ".json"
 	if e.Record != nil {
-		name = runName(e, tmp.Name())
+		var suffix [16]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return fmt.Errorf("the pass of %s: %w", key, err)
+		}
+		name = runName(e, hex.EncodeToString(suffix[:]))
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, name), data, 0o600); err != nil {
 		return fmt.Errorf("the pass of %s: %w", key, err)
 	}
 	// The runner may restore priority only after the complete record is
@@ -171,20 +170,12 @@ func Store(dir, key string, e Entry) error {
 			return fmt.Errorf("the last pass of %s: %w", e.Task, err)
 		}
 	}
-	return prune(dir)
+	return fsx.Daily(filepath.Join(dir, pruneMark), time.Now(), func() error { return prune(dir) })
 }
 
 func storeLast(dir, name string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, strings.TrimSuffix(name, ".json")+"-*.tmp")
-	if err != nil {
-		return fmt.Errorf("creating the last-pass file: %w", err)
-	}
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+	if err := atomicfile.Write(filepath.Join(dir, name), data, 0o600); err != nil {
+		return fmt.Errorf("writing the last-pass file: %w", err)
 	}
 	return nil
 }

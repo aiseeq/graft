@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/envname"
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -53,11 +54,11 @@ func raise(ctx context.Context, repo *gitx.Repo, own func(string) bool, log io.W
 	if err != nil {
 		return fmt.Errorf("listing tracked files: %w", err)
 	}
-	drop, err := gitx.LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return fmt.Errorf("listing git environment variables: %w", err)
 	}
-	env := envWith(gitx.Without(os.Environ(), drop), "GOWORK", "off")
+	env = envWith(env, "GOWORK", "off")
 	for name := range strings.SplitSeq(files, "\x00") {
 		if filepath.Base(name) != "go.mod" || excluded(name) {
 			continue
@@ -84,11 +85,11 @@ func raiseForeign(ctx context.Context, repo *gitx.Repo, own func(string) bool, l
 	if err != nil {
 		return fmt.Errorf("listing tracked files: %w", err)
 	}
-	drop, err := gitx.LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return fmt.Errorf("listing git environment variables: %w", err)
 	}
-	env := envWith(gitx.Without(os.Environ(), drop), "GOWORK", "off")
+	env = envWith(env, "GOWORK", "off")
 	for name := range strings.SplitSeq(files, "\x00") {
 		if filepath.Base(name) != "go.mod" || excluded(name) {
 			continue
@@ -739,11 +740,7 @@ func envWithForOS(env []string, key, value, goos string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
-		same := envname.Same(goos, name, key)
-		if goos == runtime.GOOS {
-			same = gitx.SameEnvName(name, key)
-		}
-		if !same {
+		if !envname.Same(goos, name, key) {
 			out = append(out, entry)
 		}
 	}

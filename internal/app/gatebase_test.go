@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -20,11 +21,11 @@ func gateBaseRepo(t *testing.T) (*gitx.Repo, string) {
 		t.Helper()
 		c := exec.Command("git", args...)
 		c.Dir = root
-		drop, err := gitx.LocalEnvVars()
+		env, err := gitroot.CleanLocalEnv(os.Environ())
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.Env = gitx.Without(os.Environ(), drop)
+		c.Env = env
 		b, err := c.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, b)

@@ -198,6 +198,21 @@ func TestCacheCoveredByInputsOfQuick(t *testing.T) {
 	}
 }
 
+// TestCacheCoveredByFailureOnChangedInputs: full that changed the inputs while
+// it ran failed on what it left, so no earlier pass counts there.
+func TestCacheCoveredByFailureOnChangedInputs(t *testing.T) {
+	p := newRecordProject(t, strings.Replace(coveredByTasks, "[true]", "{sh: 'test ! -e .git/broken-full || { echo one > in; exit 1; }'}", 1))
+	p.write("in", "one\n")
+	p.run("full", false, nil)
+	wantCovered(t, p, true, nil)
+	p.write("in", "two\n")
+	p.write(".git/broken-full", "")
+	if out, err := coveredByRun(t, p, "full", nil, nil); err == nil {
+		t.Fatalf("full passed:\n%s", out)
+	}
+	wantCovered(t, p, false, nil)
+}
+
 // TestCacheCoveredByGateBase: full judges no change against the base of the
 // gate, so a quick task that does is never covered.
 func TestCacheCoveredByGateBase(t *testing.T) {
@@ -207,8 +222,8 @@ func TestCacheCoveredByGateBase(t *testing.T) {
 	wantCovered(t, p, false, base)
 }
 
-// TestCacheCoveredByFullOfNow: the pass of full has to count still, on this
-// tree and with what only full depends on.
+// TestCacheCoveredByFullOfNow: the pass of full counts until full fails with
+// the same inputs of quick, whatever only full depends on.
 func TestCacheCoveredByFullOfNow(t *testing.T) {
 	t.Run("full failed since", func(t *testing.T) {
 		for _, tests := range []string{"", "    tests: go\n"} {
@@ -231,7 +246,7 @@ func TestCacheCoveredByFullOfNow(t *testing.T) {
 		p.run("full", false, nil)
 		wantCovered(t, p, true, nil)
 		t.Setenv("ONLY", "")
-		wantCovered(t, p, false, nil)
+		wantCovered(t, p, true, nil)
 	})
 	t.Run("pass of full with other inputs of both", func(t *testing.T) {
 		p := newRecordProject(t, strings.Replace(strings.Replace(coveredByTasks, "cache: {}", "cache: {env: [ONLY]}", 1),
@@ -243,6 +258,18 @@ func TestCacheCoveredByFullOfNow(t *testing.T) {
 			wantCovered(t, p, true, nil)
 		}
 		t.Setenv("QUICK_INPUT", "1")
+		wantCovered(t, p, true, nil)
+		t.Setenv("QUICK_INPUT", "3")
+		wantCovered(t, p, false, nil)
+	})
+	t.Run("full failed with another input of its own", func(t *testing.T) {
+		p := newRecordProject(t, strings.Replace(coveredByTasks, "cache: {}\n    run: [[true]]", "cache: {env: [ONLY]}\n    run: [{sh: 'test \"$ONLY\" = a'}]", 1))
+		t.Setenv("ONLY", "a")
+		p.run("full", false, nil)
+		t.Setenv("ONLY", "b")
+		if out, err := coveredByRun(t, p, "full", nil, nil); err == nil {
+			t.Fatalf("full passed:\n%s", out)
+		}
 		wantCovered(t, p, false, nil)
 	})
 	t.Run("full reads the base of the gate", func(t *testing.T) {

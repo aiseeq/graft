@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/akit/v2/gitroot"
 )
 
 func TestPerRunEnvNameCaseByOS(t *testing.T) {
@@ -128,7 +128,7 @@ func TestCacheMissesOnChildInputs(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("no go command")
 	}
-	local, err := gitx.LocalEnvVars()
+	local, err := gitroot.LocalEnvVars()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestCacheMissesOnChildInputs(t *testing.T) {
 	}
 	// Values no earlier run cached a result for.
 	u := hex.EncodeToString(b)
-	base := gitx.Without(os.Environ(), append(local, "GOFLAGS", "EMAIL", "SSH_AUTH_SOCK", "GIT_CEILING_DIRECTORIES", "INVOCATION_ID", "CLAUDE_PID"))
+	base := gitroot.Without(os.Environ(), append(local, "GOFLAGS", "EMAIL", "SSH_AUTH_SOCK", "GIT_CEILING_DIRECTORIES", "INVOCATION_ID", "CLAUDE_PID"))
 	// GOFLAGS set, so neither the caller's -count=1 nor the go env file's
 	// flags reach the runs.
 	base = append(base, childEnv+"=1", "GOFLAGS=-modcacherw=false", "EMAIL=a-"+u+"@example.org", "SSH_AUTH_SOCK=/nonexistent/a-"+u)

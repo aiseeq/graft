@@ -15,6 +15,7 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -670,11 +671,10 @@ func worktreeSyncGoModDownloadAndTidy(ctx context.Context, dir string, reports [
 	if err != nil {
 		return fmt.Errorf("looking up go: %w", err)
 	}
-	drop, err := gitx.LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return fmt.Errorf("listing git environment variables: %w", err)
 	}
-	env := gitx.Without(os.Environ(), drop)
 	env = append(env, "GOWORK=off")
 	for _, item := range reports {
 		out, stderr, err := execx.Run(ctx, dir, goPath, env, "mod", "download", item.path+"@"+item.version)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -400,23 +401,8 @@ func storeGatePass(dir, key string, p gatePassEntry) error {
 	if err != nil {
 		return fmt.Errorf("encoding gate pass: %w", err)
 	}
-	f, err := os.CreateTemp(dir, key+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("creating temporary gate pass: %w", err)
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err = f.Write(b); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return fmt.Errorf("writing temporary gate pass: %w", err)
-	}
-	if err := os.Rename(name, filepath.Join(dir, key+".json")); err != nil {
-		return fmt.Errorf("installing gate pass: %w", err)
+	if err := atomicfile.WriteSync(filepath.Join(dir, key+".json"), b, 0o600); err != nil {
+		return fmt.Errorf("writing gate pass: %w", err)
 	}
 	return nil
 }

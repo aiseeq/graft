@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
@@ -393,7 +394,7 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 // calling hook's repository or index. Git will provide the right local vars
 // when it invokes hooks for this repository.
 func isolateMergeGitEnvironment() (func() error, error) {
-	names, err := gitx.LocalEnvVars()
+	names, err := gitroot.LocalEnvVars()
 	if err != nil {
 		return nil, fmt.Errorf("listing local git environment variables: %w", err)
 	}

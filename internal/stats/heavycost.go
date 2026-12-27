@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 // What a heavy run took, in core seconds, is kept to order the queue by

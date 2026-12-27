@@ -126,16 +126,8 @@ func (r *Runner) lookupTaskPass(ctx context.Context, dir, name string, args []st
 	if err != nil || !hit || !slices.Contains(t.Cache.CoveredBy, cover.CoveredBy) {
 		return e, false, "", err
 	}
-	// The pass of the full task has to count still: a later run of it may have
-	// failed, or an input only it reads may have changed.
-	full, err := r.cacheKey(ctx, cover.CoveredBy, nil)
-	if err != nil || full.id != cover.CoveringKey {
-		return e, false, "", err
-	}
-	_, hit, err = r.lookupPass(ctx, dir, cover.CoveredBy, full.id)
-	if err != nil || !hit {
-		return e, false, "", err
-	}
+	// An input only the full task has may have changed since: a pass of the
+	// quick task itself would outlive that too.
 	file, err := r.spoilingSource(name)
 	if err != nil || file != "" {
 		return e, false, "", err
@@ -272,10 +264,6 @@ func (r *Runner) keepCovered(ctx context.Context, name string, before coverage) 
 	if err != nil {
 		return err
 	}
-	full, err := r.cacheKey(ctx, name, nil)
-	if err != nil {
-		return err
-	}
 	after := r.coverageOf(ctx, name, true)
 	for _, quick := range slices.Sorted(maps.Keys(before.covered)) {
 		key := before.covered[quick]
@@ -294,7 +282,7 @@ func (r *Runner) keepCovered(ctx context.Context, name string, before coverage) 
 			continue
 		}
 		e := r.cacheEntry(quick)
-		e.CoveredBy, e.CoveringKey = name, full.id
+		e.CoveredBy = name
 		if err := taskcache.Store(dir, coverOf(key), e); err != nil {
 			return err
 		}
@@ -303,16 +291,24 @@ func (r *Runner) keepCovered(ctx context.Context, name string, before coverage) 
 }
 
 // keepFailure keeps that the tasks with covered_by a run belongs to failed, in
-// whole or in a part its arguments chose, as they were before and after it.
+// whole or in a part its arguments chose, as they were before and after it. For
+// the tasks the run would have covered, no earlier pass of a full task counts.
 func (r *Runner) keepFailure(ctx context.Context, name string, before coverage) error {
-	if len(before.own) == 0 {
+	if len(before.own) == 0 && len(before.covered) == 0 {
 		return nil
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {
 		return err
 	}
-	after := r.coverageOf(ctx, name, false)
+	after := r.coverageOf(ctx, name, before.whole)
+	for _, keys := range []map[string]string{before.covered, after.covered} {
+		for _, key := range keys {
+			if err := taskcache.Forget(dir, coverOf(key)); err != nil {
+				return err
+			}
+		}
+	}
 	for _, keys := range []map[string]string{before.own, after.own} {
 		for quick, key := range keys {
 			if err := taskcache.Store(dir, ownFailure(key), r.cacheEntry(quick)); err != nil {

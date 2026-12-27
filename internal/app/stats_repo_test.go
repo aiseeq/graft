@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,10 +14,72 @@ import (
 func statsRepoFixture(t *testing.T, root string) string {
 	t.Helper()
 	common := filepath.Join(root, ".git")
-	if err := os.MkdirAll(common, 0o755); err != nil {
+	writeGitDir(t, common)
+	return common
+}
+
+// writeGitDir makes the least gitroot takes for a Git directory.
+func writeGitDir(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return common
+}
+
+func writeGitFile(t *testing.T, root, content string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitCommonDir(t *testing.T) {
+	base := t.TempDir()
+	main := filepath.Join(base, "main")
+	common := statsRepoFixture(t, main)
+	inside := filepath.Join(main, "inside")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(base, "linked")
+	admin := filepath.Join(common, "worktrees", "linked")
+	writeGitDir(t, admin)
+	if err := os.WriteFile(filepath.Join(admin, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeGitFile(t, linked, "gitdir: "+admin+"\n")
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(main, link); err != nil {
+		t.Fatal(err)
+	}
+	dangling, broken := filepath.Join(base, "dangling"), filepath.Join(base, "broken")
+	writeGitFile(t, dangling, "gitdir: "+filepath.Join(base, "gone")+"\n")
+	writeGitFile(t, broken, "gitdir\n")
+	want, err := filepath.EvalSymlinks(common)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{main, linked, link} {
+		if got, err := gitCommonDir(root); err != nil || got != want {
+			t.Errorf("gitCommonDir(%s) = %q, %v; want %q", root, got, err, want)
+		}
+	}
+	for _, root := range []string{"", base, inside, dangling, filepath.Join(base, "gone")} {
+		if got, err := gitCommonDir(root); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("gitCommonDir(%q) = %q, %v; want os.ErrNotExist", root, got, err)
+		}
+	}
+	if got, err := gitCommonDir(broken); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Errorf("gitCommonDir of a broken .git file = %q, %v", got, err)
+	}
 }
 
 func statsTask(project, run, profile, repo string) stats.Record {

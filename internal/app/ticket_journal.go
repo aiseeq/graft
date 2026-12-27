@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/taskstate"
 
 	"github.com/aiseeq/graft/v2/internal/execx"
@@ -201,9 +202,9 @@ func loadTicketJournals(ctx context.Context, repo *gitx.Repo, args ...string) (j
 	if err != nil || tk == "" {
 		return nil, false, err
 	}
-	env, err := journalEnv()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("the environment of tk: %w", err)
 	}
 	out, said, err := runTicketCommand(ctx, root, env, tk, append([]string{"ls", "--json", "--root", root}, args...)...)
 	if err != nil {
@@ -349,6 +350,10 @@ func ticketJournalRoot(repo *gitx.Repo) (string, bool, error) {
 }
 
 func hasSeparateGitDirCheckout(commonDir string) (bool, error) {
+	commonDir, err := filepath.EvalSymlinks(commonDir)
+	if err != nil {
+		return false, fmt.Errorf("resolving the git directory: %w", err)
+	}
 	metadataParent := filepath.Dir(commonDir)
 	searchDir := filepath.Dir(metadataParent)
 	entries, err := os.ReadDir(searchDir)
@@ -371,20 +376,16 @@ func hasSeparateGitDirCheckout(commonDir string) (bool, error) {
 		if !gitInfo.Mode().IsRegular() {
 			continue
 		}
-		gitFile, err := os.ReadFile(gitPath)
+		marker, err := os.Open(gitPath)
 		if err != nil {
 			return false, fmt.Errorf("reading %s: %w", gitPath, err)
 		}
-		line := strings.TrimSpace(string(gitFile))
-		target, ok := strings.CutPrefix(line, "gitdir:")
-		if !ok {
-			continue
+		if err := marker.Close(); err != nil {
+			return false, fmt.Errorf("closing %s: %w", gitPath, err)
 		}
-		target = strings.TrimSpace(target)
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(candidate, target)
-		}
-		if filepath.Clean(target) == filepath.Clean(commonDir) {
+		// A neighbour whose .git file is broken or leads to a directory that is
+		// gone or closed is no checkout of this repository.
+		if neighbour, err := gitroot.Read(candidate); err == nil && neighbour.GitDir == commonDir {
 			return true, nil
 		}
 	}
@@ -460,14 +461,6 @@ func journalTKPath() (string, error) {
 		return "", fmt.Errorf("finding tk: %w", err)
 	}
 	return tk, nil
-}
-
-func journalEnv() ([]string, error) {
-	drop, err := gitx.LocalEnvVars()
-	if err != nil {
-		return nil, err
-	}
-	return gitx.Without(os.Environ(), drop), nil
 }
 
 func parseJournalTickets(data []byte) ([]journalTicket, error) {

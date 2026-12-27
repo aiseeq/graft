@@ -963,7 +963,7 @@ func TestGateIndexCleanupPreservesLookalikeForeignFiles(t *testing.T) {
 	}
 }
 
-func TestGateIndexCleanupRemovesPreviousVersionAndExactTempNames(t *testing.T) {
+func TestSweepGateIndexTemps(t *testing.T) {
 	dir := t.TempDir()
 	source := "journal-source"
 	key := gateIndexKey{Source: source}
@@ -979,26 +979,22 @@ func TestGateIndexCleanupRemovesPreviousVersionAndExactTempNames(t *testing.T) {
 	if err := os.WriteFile(old, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	temp, err := os.CreateTemp(dir, ".gate-index-"+source+"-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tempName := temp.Name()
-	if err := temp.Close(); err != nil {
+	tempName := filepath.Join(dir, "."+source+"-1-2.gidx.tmp-123")
+	if err := os.WriteFile(tempName, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	oldTime := time.Now().Add(-48 * time.Hour)
 	if err := os.Chtimes(tempName, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
-	lookalike := filepath.Join(dir, ".gate-index-"+source+"-abcdefghijkl")
+	lookalike := filepath.Join(dir, "."+source+"-1-2.gidx.tmp-abc")
 	if err := os.WriteFile(lookalike, []byte("foreign"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(lookalike, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
-	longNumeric := filepath.Join(dir, ".gate-index-"+source+"-123456789012")
+	longNumeric := filepath.Join(dir, "."+source+"-not-hex.gidx.tmp-123")
 	if err := os.WriteFile(longNumeric, []byte("foreign"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/message"
@@ -487,6 +489,57 @@ func TestTicketJournalCommitFromWorktreeUsesMainCheckout(t *testing.T) {
 	}
 }
 
+func TestHasSeparateGitDirCheckout(t *testing.T) {
+	newMain := func(t *testing.T) (base, common string) {
+		t.Helper()
+		base = t.TempDir()
+		common = filepath.Join(base, "main", ".git")
+		writeGitDir(t, common)
+		return base, common
+	}
+	want := func(t *testing.T, common string, want bool) {
+		t.Helper()
+		if got, err := hasSeparateGitDirCheckout(common); err != nil || got != want {
+			t.Fatalf("hasSeparateGitDirCheckout = %t, %v; want %t", got, err, want)
+		}
+	}
+	t.Run("neighbours that are no checkout", func(t *testing.T) {
+		base, common := newMain(t)
+		writeGitFile(t, filepath.Join(base, "a-broken"), "gitdir\n")
+		writeGitFile(t, filepath.Join(base, "b-dangling"), "gitdir: "+filepath.Join(base, "gone")+"\n")
+		admin := filepath.Join(common, "worktrees", "linked")
+		writeGitDir(t, admin)
+		if err := os.WriteFile(filepath.Join(admin, "commondir"), []byte("../..\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeGitFile(t, filepath.Join(base, "c-linked"), "gitdir: "+admin+"\n")
+		want(t, common, false)
+		writeGitFile(t, filepath.Join(base, "z-separate"), "gitdir: ../main/.git\n")
+		want(t, common, true)
+	})
+	t.Run("closed git directory of a neighbour", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a closed directory")
+		}
+		base, common := newMain(t)
+		closed := filepath.Join(t.TempDir(), "closed")
+		writeGitDir(t, filepath.Join(closed, "git"))
+		writeGitFile(t, filepath.Join(base, "neighbour"), "gitdir: "+filepath.Join(closed, "git")+"\n")
+		if err := os.Chmod(closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(closed, 0o755); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := os.Stat(filepath.Join(closed, "git")); !errors.Is(err, os.ErrPermission) {
+			t.Skip("the mode of a directory does not close it here")
+		}
+		want(t, common, false)
+	})
+}
+
 func TestTicketJournalSeparateGitDirSkipsJournal(t *testing.T) {
 	tk, err := exec.LookPath("tk")
 	if err != nil {
@@ -889,7 +942,7 @@ func isolatedRealTKEnv(t *testing.T, root string) ([]string, error) {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", gitconfig)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	return journalEnv()
+	return gitroot.CleanLocalEnv(os.Environ())
 }
 
 func assertWithinTempRoot(root, path string) error {

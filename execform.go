@@ -329,21 +329,22 @@ func noSubcommandClass(program string) bool {
 // shellScript returns the script of sh -c or bash -c, with the shell's own
 // options before it (-e, -l, -o pipefail, --login) taken off.
 func shellScript(words []string) (string, bool) {
-	if len(words) == 0 {
+	i, ok := shellScriptAt(words)
+	if !ok {
 		return "", false
 	}
-	source, _, script := shellcmd.ShellScript(filepath.Base(words[0]), words[1:])
-	return script, source == shellcmd.ScriptText
+	return words[i], true
 }
 
 // shellScriptAt is where shellScript's script is in words; the shell's $0
-// and the script's arguments follow it.
+// and the script's own arguments follow it.
 func shellScriptAt(words []string) (int, bool) {
-	if len(words) == 0 {
+	if len(words) == 0 || !shellcmd.IsShell(filepath.Base(words[0])) {
 		return 0, false
 	}
-	source, index, _ := shellcmd.ShellScript(filepath.Base(words[0]), words[1:])
-	if source != shellcmd.ScriptText {
+	source, index, script := shellcmd.ShellScript(filepath.Base(words[0]), words[1:])
+	// fish holds the script in one word with its option.
+	if source != shellcmd.ScriptText || words[index+1] != script {
 		return 0, false
 	}
 	return index + 1, true
@@ -355,7 +356,8 @@ func stripCommandPrefixes(words []string) []string {
 		words = words[1:]
 	}
 	start, _ := shellcmd.Unwrap(words)
-	if start > 0 && start < len(words) && execNoop[filepath.Base(words[start])] {
+	// A lock is taken for its own sake when nothing works under it.
+	if start < len(words) && filepath.Base(words[0]) == "flock" && execNoop[filepath.Base(words[start])] {
 		return words
 	}
 	return words[start:]
