@@ -198,6 +198,21 @@ func TestCacheCoveredByInputsOfQuick(t *testing.T) {
 	}
 }
 
+// TestCacheCoveredByFailureOnChangedInputs: full that changed the inputs while
+// it ran failed on what it left, so no earlier pass counts there.
+func TestCacheCoveredByFailureOnChangedInputs(t *testing.T) {
+	p := newRecordProject(t, strings.Replace(coveredByTasks, "[true]", "{sh: 'test ! -e .git/broken-full || { echo one > in; exit 1; }'}", 1))
+	p.write("in", "one\n")
+	p.run("full", false, nil)
+	wantCovered(t, p, true, nil)
+	p.write("in", "two\n")
+	p.write(".git/broken-full", "")
+	if out, err := coveredByRun(t, p, "full", nil, nil); err == nil {
+		t.Fatalf("full passed:\n%s", out)
+	}
+	wantCovered(t, p, false, nil)
+}
+
 // TestCacheCoveredByGateBase: full judges no change against the base of the
 // gate, so a quick task that does is never covered.
 func TestCacheCoveredByGateBase(t *testing.T) {

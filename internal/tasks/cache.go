@@ -301,12 +301,14 @@ func (r *Runner) keepFailure(ctx context.Context, name string, before coverage) 
 	if err != nil {
 		return err
 	}
-	for _, key := range before.covered {
-		if err := taskcache.Forget(dir, coverOf(key)); err != nil {
-			return err
+	after := r.coverageOf(ctx, name, before.whole)
+	for _, keys := range []map[string]string{before.covered, after.covered} {
+		for _, key := range keys {
+			if err := taskcache.Forget(dir, coverOf(key)); err != nil {
+				return err
+			}
 		}
 	}
-	after := r.coverageOf(ctx, name, false)
 	for _, keys := range []map[string]string{before.own, after.own} {
 		for quick, key := range keys {
 			if err := taskcache.Store(dir, ownFailure(key), r.cacheEntry(quick)); err != nil {
