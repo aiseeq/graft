@@ -198,7 +198,7 @@ func (r *Runner) goChecksOnHost(ctx context.Context, group []gateStep, number, t
 			}
 			g.git = g.git || r.hostGitMemory[r.hostWroteKey(gs.step, gs.task)] != ""
 		} else {
-			g.git = g.git || r.shouldRunGit(words, gs.task)
+			g.git = g.git || r.shouldRunGit(words, r.taskDir(gs.task), gs.task)
 		}
 		// "./": cd reads a bare - as the previous directory.
 		g.dirs = append(g.dirs, "./"+filepath.ToSlash(dir), strings.Join(words, " "))

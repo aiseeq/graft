@@ -35,16 +35,26 @@ import (
 
 var gitWord = regexp.MustCompile(`(?i)\bgit\b`)
 
-func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
+// shouldRunGit reports whether argv, a command of t run in dir, goes with Git
+// metadata.
+func (r *Runner) shouldRunGit(argv []string, dir string, t *config.Task) bool {
 	if r.NoTree || r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 || r.hostHasGit() {
 		return false
 	}
 	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
 		return true
 	}
-	if r.runsNamedProgram(argv) {
+	// graft cannot read either for git, and the arguments differ from run to
+	// run, so the memory of a run without Git would never know it.
+	if len(argv) > 0 && r.listedProgram(argv[0]) || r.runsNamedGo(argv, dir) {
 		return true
 	}
+	return r.hostGitRemembered(argv, t)
+}
+
+// hostGitRemembered reports whether argv, a command of t, needed Git metadata
+// on the host before.
+func (r *Runner) hostGitRemembered(argv []string, t *config.Task) bool {
 	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
 	legacyStep := step
 	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
@@ -64,26 +74,6 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	}
 	legacy := r.stepTextHostWroteMemoryKey(legacyStep, r.hostWroteTaskName(t))
 	return r.hostGitMemory[key] != "" || r.hostGitMemory[legacy] != ""
-}
-
-// runsNamedProgram reports whether argv is a program of remote_heavy.programs
-// or has a go run of go_run.remote in it. graft cannot read either for git, and
-// the arguments differ from run to run, so the memory of a run without Git
-// would never know it.
-func (r *Runner) runsNamedProgram(argv []string) bool {
-	if len(argv) > 0 && r.listedProgram(argv[0]) {
-		return true
-	}
-	if r.Config == nil || len(r.Config.GoRun.Remote) == 0 {
-		return false
-	}
-	words := strings.FieldsFunc(strings.Join(argv, " "), shellDelimiter)
-	for i := 2; i < len(words); i++ {
-		if words[i-1] == "run" && filepath.Base(words[i-2]) == "go" && slices.Contains(r.Config.GoRun.Remote, words[i]) {
-			return true
-		}
-	}
-	return false
 }
 
 // HeavyEnv set to "local" keeps this graft's heavy work here unless its
@@ -1178,7 +1168,7 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 // cancelled step is asked to stop first: killed, run could not clear the
 // host.
 func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, vars map[string]string, threads string) *exec.Cmd {
-	command, gitMetadata := r.hostRun(cmd.Args, t)
+	command, gitMetadata := r.hostRun(cmd.Args, cmd.Dir, t)
 	key := r.workerKey()
 	flagged := envByFlag(command, vars)
 	statusPath, _, statusErr := newRemoteStatusPath(command)
@@ -1271,15 +1261,15 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	return remote
 }
 
-// hostRun is the command that runs argv on the host, run_git for a step that
+// hostRun is the command that runs argv of dir on the host, run_git for a step that
 // needs git there, and whether the host gets the Git metadata.
-func (r *Runner) hostRun(argv []string, t *config.Task) (command []string, gitMetadata bool) {
+func (r *Runner) hostRun(argv []string, dir string, t *config.Task) (command []string, gitMetadata bool) {
 	var runGit bool
 	if r.goChecks != nil {
 		// Asked of each check: their directories may be named git.
 		runGit = r.goChecks.git || r.retryingHostGit
 	} else {
-		runGit = r.shouldRunGit(argv, t)
+		runGit = r.shouldRunGit(argv, dir, t)
 	}
 	if runGit {
 		return r.remoteHeavy.RunGit, true

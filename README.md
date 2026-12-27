@@ -590,7 +590,9 @@ text and the scripts it starts, and keeps it here when it:
 - redirects output to a file, or uses `tee` with one. A target in a variable
   (`> "$log"`), or in a directory only the run knows, does not count;
 - runs a program with `go run`, which may need this machine. Exception: a
-  package of `go_run.remote` in `.graft.yaml`;
+  package of `go_run.remote` in `.graft.yaml`, unless the command also names
+  `localhost` or a path up out of the tree in a flag, a variable or a
+  redirection;
 - writes files: `go build`, `go install`, `go generate`, `go mod`,
   `go get`, `go fix` without `-diff`, `gofmt -w`, `goimports -w`, or `go test`
   and `go vet` with an output flag (`-o`, `-c`, `-coverprofile` and other
@@ -657,10 +659,11 @@ step here.
 `remote_heavy` graft looks for steps that need it:
 
 - `run_git` is a second command that carries Git metadata. Steps that mention
-  `git` or `.git`, and what `programs` and `go_run.remote` name, use it; a step that turns out to need Git is repeated once
-  with it and remembered for the repository for 15 days. After one `go test`
-  under `graft exec` needed Git, all of them in that repository use `run_git`.
-  In a tree without a Git repository the step runs here.
+  `git` or `.git`, and those that run what `programs` or `go_run.remote` name,
+  use it; a step that turns out to need Git is repeated once with it and
+  remembered for the repository for 15 days. After one `go test` under
+  `graft exec` needed Git, all of them in that repository use `run_git`. In a
+  tree without a Git repository the step runs here.
 - Without `run_git`, such steps stay here. If git on the host fails because
   there is no repository, the step runs here and stays here for 15 days.
 - With `git: true`, `run` always carries the metadata and none of this applies.
@@ -1182,7 +1185,9 @@ go_fix:                         # go fix -diff ./...; a new Go release brings ne
 go_run:
   remote: [./cmd/check]         # default none; `go run ./cmd/check` may go to the remote_heavy host: the
                                 # program reads only its arguments, the work tree and Git, and starts nothing
-                                # of this machine. The step carries Git metadata. Named as the command names it
+                                # of this machine. The path is from the root, `.` for the package there: for
+                                # ./tools/cmd/x run `go -C tools run ./cmd/x`. The step carries Git metadata.
+                                # After a cd, or with a go flag before the package, the step stays here
 staticcheck:                    # SA* checks on changed lines; needs staticcheck in PATH
   enabled: false                # default false
 

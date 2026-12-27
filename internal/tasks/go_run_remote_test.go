@@ -1,46 +1,106 @@
 package tasks
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 )
 
-// TestGoRunRemote: a program of go_run.remote goes to the host, with Git from
-// the first run on; any other keeps the step here, as does a word of the
-// command that needs this machine.
-func TestGoRunRemote(t *testing.T) {
+func goRunRunner(t *testing.T) *Runner {
+	t.Helper()
 	r := shellFormRunner(t)
-	r.Config.GoRun.Remote = []string{"./cmd/check"}
+	r.Config.GoRun.Remote = []string{"./cmd/check", "./sub/cmd/tool", "."}
 	r.remoteHeavy.RunGit = []string{"rungit"}
+	writeTestFile(t, filepath.Join(r.Root, "Makefile"), "check:\n\tgo run ./cmd/check -v\n")
+	writeTestFile(t, filepath.Join(r.Root, "other.mk"), "check:\n\tgo run ./cmd/check -v\nother:\n\tgo run ./cmd/other\n")
+	writeTestFile(t, filepath.Join(r.Root, "check.sh"), "#!/bin/sh\ngo run ./cmd/check \"$@\"\n")
+	return r
+}
+
+// TestGoRunRemote: a program of go_run.remote goes to the host, with Git from
+// the first run on, whatever starts it; any other keeps the step here, as does
+// a word of the command that needs this machine.
+func TestGoRunRemote(t *testing.T) {
+	r := goRunRunner(t)
 	for text, want := range map[string]string{
-		"go run ./cmd/check -v":                                "",
+		"go run ./cmd/check -v": "",
+		"go run ./cmd/check/":   "",
+		"go run .":              "",
 		"go vet ./...; go run ./cmd/check; echo \"code $?\"":   "",
 		"for c in 'go run ./cmd/check'; do $c || exit 1; done": "",
-		"go run ./cmd/other":                                   "runs go run",
-		"go run ./cmd/check && go run ./cmd/other":             "runs go run",
-		"go run ./cmd/check/sub":                               "runs go run",
-		"go run -exec ./cmd/check ./cmd/other":                 "runs go run",
-		"go run ./cmd/check /srv/data/x":                       "/srv/data/x, outside the work tree",
-		"go run ./cmd/check ~/x":                               "home directory",
-		"go run ./cmd/check > out.txt":                         "out.txt",
-		"go run ./cmd/check; docker ps":                        "runs docker",
-		"go run ./cmd/check; go build -o x ./cmd/x":            "go build writes files",
+		"make check":                                                  "",
+		"bash check.sh a":                                             "",
+		"./check.sh":                                                  "",
+		"GO=go; $GO run ./cmd/check":                                  "",
+		"P=./cmd/check; go run $P":                                    "",
+		"bash -c 'go run $1' _ ./cmd/check":                           "",
+		"go run ./cmd/check>/dev/null":                                "",
+		"go run \\\n  ./cmd/check":                                    "",
+		"go -C sub run ./cmd/tool":                                    "",
+		"go run ./cmd/other":                                          "runs go run",
+		"make -f other.mk check":                                      "runs go run",
+		"go run ./cmd/check && go run ./cmd/other":                    "runs go run",
+		"go run ./cmd/check/sub":                                      "runs go run",
+		"go run -exec ./cmd/check ./cmd/other":                        "runs go run",
+		"go run -race ./cmd/check":                                    "no flag before it",
+		"go -C sub run ./cmd/check":                                   "runs go run",
+		"cd sub && go run ./cmd/check":                                "runs go run",
+		"cd \"$X\" && go run ./cmd/check":                             "runs go run",
+		"env -C sub go run ./cmd/check":                               "runs go run",
+		"go run ./cmd/check /srv/data/x":                              "/srv/data/x, outside the work tree",
+		"go run ./cmd/check ~/x":                                      "home directory",
+		"go run ./cmd/check -config=../shared.yaml":                   "../shared.yaml, outside the work tree",
+		"go run ./cmd/check cmd/../../x":                              "cmd/../../x, outside the work tree",
+		"go run ./cmd/check < ../x":                                   "../x, outside the work tree",
+		"CONFIG=../x go run ./cmd/check":                              "../x, outside the work tree",
+		"go run ./cmd/check -dsn postgres://localhost:5432/db":        "localhost, a service of this machine",
+		"DATABASE_URL=postgres://127.0.0.1:5432/x go run ./cmd/check": "127.0.0.1, a service of this machine",
+		"go run ./cmd/check > out.txt":                                "writes out.txt where it runs",
+		"go run ./cmd/check; docker ps":                               "runs docker",
+		"go run ./cmd/check; go build -o x ./cmd/x":                   "go build writes files",
 	} {
 		step := config.Step{Argv: []string{"bash", "-c", text}}
 		got := r.boundStep(step, r.Root, nil)
 		if want == "" && got != "" || !strings.Contains(got, want) {
 			t.Errorf("%s: bound %q, want %q", text, got, want)
 		}
-		if git := r.shouldRunGit(step.Argv, nil); want == "" && !git {
+		if git := r.shouldRunGit(step.Argv, r.Root, nil); want == "" && !git {
 			t.Errorf("%s: goes without Git", text)
 		}
 	}
-	if argv := []string{"go", "run", "./cmd/check", "-v"}; r.boundStep(config.Step{Argv: argv}, r.Root, nil) != "" || !r.shouldRunGit(argv, nil) {
+	if argv := []string{"go", "run", "./cmd/check", "-v"}; r.boundStep(config.Step{Argv: argv}, r.Root, nil) != "" || !r.shouldRunGit(argv, r.Root, nil) {
 		t.Errorf("%v: stays here or goes without Git", argv)
 	}
-	if argv := []string{"go", "vet", "./cmd/check"}; r.shouldRunGit(argv, nil) {
-		t.Errorf("%v: goes with Git", argv)
+	for _, argv := range [][]string{{"go", "vet", "./cmd/check"}, {"bash", "-c", "echo 'go run ./cmd/check'"}, {"bash", "-c", "go vet ./... # go run ./cmd/check"}} {
+		if r.shouldRunGit(argv, r.Root, nil) {
+			t.Errorf("%v: goes with Git", argv)
+		}
+	}
+}
+
+// TestGoRunRemoteInSubdirectory: a program is named by its path from the root,
+// not by the word of the command.
+func TestGoRunRemoteInSubdirectory(t *testing.T) {
+	r := goRunRunner(t)
+	sub := filepath.Join(r.Root, "sub")
+	tool := []string{"go", "run", "./cmd/tool"}
+	if got := r.boundStep(config.Step{Argv: tool}, sub, nil); got != "" || !r.shouldRunGit(tool, sub, nil) {
+		t.Errorf("%v in sub: bound %q or goes without Git", tool, got)
+	}
+	check := []string{"go", "run", "./cmd/check"}
+	if got := r.boundStep(config.Step{Argv: check}, sub, nil); !strings.Contains(got, "runs go run") {
+		t.Errorf("%v in sub: bound %q", check, got)
+	}
+}
+
+// TestGoRunRemoteWithoutGit: with nothing to carry Git the program stays here,
+// where it finds the repository.
+func TestGoRunRemoteWithoutGit(t *testing.T) {
+	r := goRunRunner(t)
+	r.remoteHeavy.RunGit = nil
+	if got := r.boundStep(config.Step{Argv: []string{"go", "run", "./cmd/check"}}, r.Root, nil); !strings.Contains(got, "has no .git") {
+		t.Errorf("bound %q", got)
 	}
 }

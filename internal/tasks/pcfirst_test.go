@@ -183,7 +183,7 @@ func TestBoundWorkStaysHere(t *testing.T) {
 		"docker":        {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"docker", "compose", "up"}}}}, why: `"docker compose up" runs docker: containers run on this machine`},
 		"docker in sh":  {task: &config.Task{Heavy: true, Run: []config.Step{{Shell: "docker ps && echo ok", Source: "docker ps && echo ok"}}}, why: `"docker ps && echo ok" runs docker: containers run on this machine`},
 		"service":       {task: &config.Task{Heavy: true, Run: []config.Step{{ServiceAction: "restart"}}}, why: "service steps run on this machine"},
-		"build":         {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"go", "run", "./cmd/build"}}}}, why: `"go run ./cmd/build" runs go run, whose program may need this machine; go_run.remote names those that do not`},
+		"build":         {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"go", "run", "./cmd/build"}}}}, why: `"go run ./cmd/build" runs go run, whose program may need this machine; go_run.remote names those that do not, by the path from the root, with no flag before it`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
@@ -548,7 +548,7 @@ func TestBoundStepListedProgram(t *testing.T) {
 		t.Errorf("the same copy on the host: %q, want it to go", got)
 	}
 	r := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA", RunGit: []string{"run-git"}, Programs: []string{"hometool"}}}
-	if !r.shouldRunGit(step.Argv, nil) {
+	if !r.shouldRunGit(step.Argv, r.Root, nil) {
 		t.Error("a listed program does not use run_git: it would run twice when it needs Git")
 	}
 	if got := bound("other"); !strings.Contains(got, "under the home directory the host hides") {
@@ -587,6 +587,12 @@ func TestLinkOutKeepsNonGoStepsHere(t *testing.T) {
 	npm := &config.Task{Run: []config.Step{{Argv: []string{"npm", "test"}}}}
 	if got := r.boundTask(npm, root, nil); !strings.Contains(got, "node_modules: target is not the matching path") {
 		t.Errorf("npm test: %q, want it here for node_modules", got)
+	}
+	cfg.GoRun.Remote = []string{"./cmd/check"}
+	r.remoteHeavy.RunGit = []string{"rungit"}
+	program := &config.Task{Run: []config.Step{{Argv: []string{"go", "run", "./cmd/check"}}}}
+	if got := r.boundTask(program, root, nil); !strings.Contains(got, "node_modules: target is not the matching path") {
+		t.Errorf("go run of a listed program: %q, want it here for node_modules", got)
 	}
 	gotest := &config.Task{Run: []config.Step{{Argv: []string{"go", "test", "./..."}}}}
 	if got := r.boundTask(gotest, root, nil); got != "" {
