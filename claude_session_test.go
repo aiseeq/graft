@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"runtime"
@@ -67,6 +68,8 @@ func deadClaudeSession(pid int) (string, error) {
 // where the new environment lies only later, when it lays out the new stack
 // (create_elf_tables): until then environ reads empty. A non-empty environ
 // is the whole new one, since its end is set once, after every variable.
+// Earlier in exec the kernel refuses the read (EACCES) for some microseconds,
+// longer for a process descheduled there.
 // So the read waits for that event: environ is non-empty and, when cmd was
 // given a CLAUDE_PID, names it. The deadline only bounds a child that never
 // gets there.
@@ -98,7 +101,7 @@ func laidOutEnviron(pid int, withSession bool) ([]string, error) {
 	defer ticker.Stop()
 	for {
 		data, err := os.ReadFile(path)
-		if err != nil {
+		if err != nil && (!errors.Is(err, fs.ErrPermission) || time.Now().After(deadline)) {
 			return nil, fmt.Errorf("reading environ of process %d: %w", pid, err)
 		}
 		env := strings.Split(string(data), "\x00")
@@ -178,5 +181,46 @@ func TestDeadClaudeSessionTellsAMadeUpSession(t *testing.T) {
 				t.Errorf("dead %q, error %v; want dead %v, error %v", why, err, c.dead, c.err)
 			}
 		})
+	}
+}
+
+// TestLaidOutEnvironWaitsForAccess: a process that closed itself to others
+// opens to them with exec, and its environment is read after that.
+func TestLaidOutEnvironWaitsForAccess(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	const closed = `import ctypes, os, sys
+ctypes.CDLL(None).prctl(4, 0)
+print(flush=True)
+sys.stdin.readline()
+os.execvp("sleep", ["sleep", "30"])`
+	cmd := exec.Command("python3", "-c", closed)
+	cmd.Env = append(os.Environ(), "CLAUDE_PID="+testClaudePID)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopTestChild(cmd)
+		_ = cmd.Wait()
+	})
+	if _, err := out.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/environ"); !errors.Is(err, fs.ErrPermission) {
+		t.Skipf("a closed process is readable here: %v", err)
+	}
+	release := time.AfterFunc(50*time.Millisecond, func() { _, _ = in.Write([]byte("\n")) })
+	defer release.Stop()
+	if got, err := claudePIDOf(cmd); err != nil || got != testClaudePID {
+		t.Errorf("CLAUDE_PID = %q, %v; want %s", got, err, testClaudePID)
 	}
 }
