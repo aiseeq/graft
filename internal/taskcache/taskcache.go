@@ -21,6 +21,10 @@ import (
 // keep is how long a pass is kept.
 const keep = 30 * 24 * time.Hour
 
+// pruneMark is the file whose modification time is the last removal of old
+// entries.
+const pruneMark = ".pruned"
+
 // PartNames are the independently hashed components of a task cache key.
 var PartNames = []string{"tree", "definition", "inputs", "graft"}
 
@@ -117,7 +121,8 @@ func lastName(project, task string) string {
 	return "last-" + hex.EncodeToString(h[:]) + ".json"
 }
 
-// Store replaces a regular pass or appends a run, then prunes old entries.
+// Store replaces a regular pass or appends a run, and once a day removes old
+// entries.
 func Store(dir, key string, e Entry) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("the task cache: %w", err)
@@ -169,7 +174,7 @@ func Store(dir, key string, e Entry) error {
 			return fmt.Errorf("the last pass of %s: %w", e.Task, err)
 		}
 	}
-	return prune(dir)
+	return fsx.Daily(filepath.Join(dir, pruneMark), time.Now(), func() error { return prune(dir) })
 }
 
 func storeLast(dir, name string, data []byte) error {

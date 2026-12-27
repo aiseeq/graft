@@ -13,6 +13,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
+	"github.com/aiseeq/graft/v2/internal/fsx"
 )
 
 const HeavyHistoryWindow = 14 * 24 * time.Hour
@@ -91,7 +92,9 @@ func AppendHeavySample(statsPath, kind, key string, sample HeavySample) error {
 	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return fmt.Errorf("writing heavy history: %w", err)
 	}
-	return pruneHeavyHistoryDaily(historyRoot, sample.Time)
+	return fsx.Daily(filepath.Join(historyRoot, heavyHistoryPruneMark), sample.Time, func() error {
+		return pruneHeavyHistoryFiles(historyRoot, sample.Time)
+	})
 }
 
 // LocalHeavySamples keeps the runs on this machine: a run on the
@@ -162,29 +165,6 @@ func readHeavySamples(path string) ([]HeavySample, error) {
 // time is the last sweep of expired files.
 const heavyHistoryPruneMark = ".pruned"
 
-// heavyHistoryPruneEvery spaces the sweeps: a file expires after fourteen days,
-// so a sweep a day keeps the directory bounded without listing it on every run.
-const heavyHistoryPruneEvery = 24 * time.Hour
-
-// pruneHeavyHistoryDaily sweeps the history files at most once a day; the
-// caller holds the history lock.
-func pruneHeavyHistoryDaily(root string, now time.Time) error {
-	mark := filepath.Join(root, heavyHistoryPruneMark)
-	if info, err := os.Stat(mark); err == nil && now.Sub(info.ModTime()) < heavyHistoryPruneEvery && !info.ModTime().After(now) {
-		return nil
-	}
-	if err := pruneHeavyHistoryFiles(root, now); err != nil {
-		return err
-	}
-	if err := os.WriteFile(mark, nil, 0o600); err != nil {
-		return fmt.Errorf("marking the heavy history sweep: %w", err)
-	}
-	if err := os.Chtimes(mark, now, now); err != nil {
-		return fmt.Errorf("marking the heavy history sweep: %w", err)
-	}
-	return nil
-}
-
 // pruneHeavyHistoryFiles removes history files untouched for the whole window
 // and temporary files a writer left behind more than a day ago.
 func pruneHeavyHistoryFiles(dir string, now time.Time) error {
@@ -205,7 +185,7 @@ func pruneHeavyHistoryFiles(dir string, now time.Time) error {
 			case ".jsonl":
 				cutoff = now.Add(-HeavyHistoryWindow)
 			case ".tmp":
-				cutoff = now.Add(-heavyHistoryPruneEvery)
+				cutoff = now.Add(-fsx.Day)
 			default:
 				continue
 			}
