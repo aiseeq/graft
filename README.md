@@ -694,6 +694,10 @@ stay here**, `TMPDIR` too: `FLAG=1 graft exec --heavy -- go test ./...` does not
 see `FLAG`. Pass one with `--env FLAG` (repeatable), or keep the run here with
 `--local`. With `threads` set, graft's `GOFLAGS` replaces the host's own.
 
+A step on this machine gets the caller's whole environment, with `GOCACHE` and
+`GOMODCACHE` from `go env`: a test that sets another `HOME` and builds a program
+uses the same Go caches. A task whose `env` moves a cache keeps its choice.
+
 Passed values are visible in `ps` on the host. A word with `{env}` in `run`,
 such as `--env={env}` for `worker pc`, passes them by name instead.
 

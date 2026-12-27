@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestLocalStepGetsGoCaches(t *testing.T) {
@@ -206,5 +207,25 @@ func TestLocalStepWithoutGo(t *testing.T) {
 	got := (&Runner{base: slices.Clone(env)}).withGoCaches(context.Background(), t.TempDir(), env, nil)
 	if len(got) != len(env) {
 		t.Fatalf("without go, env changed: %q", got)
+	}
+}
+
+// TestLocalStepGoStarterLeft: a go that is a script may leave its child with
+// the pipe open; the step does not wait for that child.
+func TestLocalStepGoStarterLeft(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\nsleep 20 &\nsleep 20\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o700); err != nil { //nolint:gosec // a stub of go must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	env := os.Environ()
+	started := time.Now()
+	got := (&Runner{base: slices.Clone(env)}).withGoCaches(context.Background(), t.TempDir(), []string{"PATH=" + bin}, nil)
+	if took := time.Since(started); took > 10*time.Second {
+		t.Errorf("asking go took %s", took)
+	}
+	if len(got) != 1 {
+		t.Errorf("without an answer of go, env changed: %q", got)
 	}
 }

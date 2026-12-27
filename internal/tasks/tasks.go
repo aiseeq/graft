@@ -6124,10 +6124,7 @@ func (r *Runner) withGoCaches(ctx context.Context, dir string, env, own []string
 		r.goCachesRead = true
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "go", "env", "GOCACHE", "GOMODCACHE")
-		cmd.Dir, cmd.Env = dir, asksGo(r.base)
-		out, err := cmd.Output()
-		if err == nil {
+		if out, err := goEnvOutput(ctx, dir, r.base, "GOCACHE", "GOMODCACHE"); err == nil {
 			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 			if len(lines) == 2 {
 				r.goCache, r.goModCache = strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
