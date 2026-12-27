@@ -396,14 +396,14 @@ func TestNoTreeHostGitMarkerRetriesHereAndGitTreeUsesRunGit(t *testing.T) {
 			}
 			retried, err := r.retryHostGit(step.Source, errHostWrote, r.snapshotFrameResults(), func() error {
 				if noTree {
-					if r.frames[0].remote || r.shouldRunGit(step.Argv, nil) {
+					if r.frames[0].remote || r.shouldRunGit(step.Argv, r.Root, nil) {
 						t.Fatal("tree without Git retry stayed remote or selected run_git")
 					}
 					cmd := exec.Command("sh", "-c", `printf 'here\n' >> "$MARKERS"`)
 					cmd.Env = append(os.Environ(), "MARKERS="+markers)
 					return cmd.Run()
 				}
-				if !r.frames[0].remote || !r.shouldRunGit(step.Argv, nil) {
+				if !r.frames[0].remote || !r.shouldRunGit(step.Argv, r.Root, nil) {
 					t.Fatal("Git tree retry did not select run_git remotely")
 				}
 				cmd := exec.Command("sh", "-c", `a=gi; b=t; "$a$b" status --short`)

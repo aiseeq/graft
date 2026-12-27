@@ -100,14 +100,15 @@ func (r *Runner) boundTask(t *config.Task, dir string, args []string) string {
 	return ""
 }
 
-// hostStepHere is boundStep, and for a step that is no go command, a path
+// hostStepHere is boundStep, and for a step that is no go command or a go run,
+// whose program reads the tree, a path
 // of worktree.link that links out of the tree: on the host it leads nowhere
 // (node_modules linked from the main tree), while go finds its modules there.
 func (r *Runner) hostStepHere(s config.Step, dir string, args []string, t *config.Task) string {
 	if why := r.boundStep(s, dir, args); why != "" {
 		return why
 	}
-	if s.Task != "" || len(s.Argv) > 0 && filepath.Base(s.Argv[0]) == "go" {
+	if s.Task != "" || len(s.Argv) > 0 && filepath.Base(s.Argv[0]) == "go" && !goRuns(s.Argv) {
 		return ""
 	}
 	targets, why, err := r.hostWorktreeLinks()
@@ -185,7 +186,7 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 	if why := r.machineCommandReason(base); why != "" {
 		return name + " runs " + base + ": " + why
 	}
-	if why, known := r.boundTool(name, argv); known {
+	if why, known := r.boundTool(name, argv, workDirs{dirs: []string{dir}}); known {
 		return why
 	}
 	path, err := lookStep(argv[0], dir)
@@ -214,12 +215,12 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 }
 
 // boundTool is why a go command, a formatter or a glint check keeps the step
-// here; known is false for any other command.
-func (r *Runner) boundTool(name string, argv []string) (why string, known bool) {
+// here; known is false for any other command. It runs in one of dirs.
+func (r *Runner) boundTool(name string, argv []string, dirs workDirs) (why string, known bool) {
 	base := filepath.Base(argv[0])
 	switch {
 	case base == "go":
-		return r.boundGo(name, argv), true
+		return r.boundGo(name, argv, dirs), true
 	case base == "gofmt" || base == "goimports":
 		if slices.Contains(argv[1:], "-w") {
 			return name + " rewrites files where it runs", true
@@ -238,7 +239,7 @@ func (r *Runner) boundTool(name string, argv []string) (why string, known bool) 
 }
 
 // boundGo is why a go command writes files this machine needs.
-func (r *Runner) boundGo(name string, argv []string) string {
+func (r *Runner) boundGo(name string, argv []string, dirs workDirs) string {
 	subAt, _ := proc.GoSubcommand(argv)
 	if subAt < 0 {
 		return ""
@@ -246,10 +247,13 @@ func (r *Runner) boundGo(name string, argv []string) string {
 	sub, args := argv[subAt], argv[subAt+1:]
 	toNull := buildsToNull(args)
 	switch {
-	case sub == "run" && len(args) > 0 && r.Config != nil && slices.Contains(r.Config.GoRun.Remote, args[0]):
+	case sub == "run" && r.namedGoRun(argv, dirs):
+		if why := r.machineCommandReason("git"); why != "" {
+			return name + " runs go run: " + why
+		}
 		return ""
 	case sub == "run":
-		return name + " runs go run, whose program may need this machine; go_run.remote names those that do not"
+		return name + " runs go run, whose program may need this machine; go_run.remote names those that do not, by the path from the root, with no flag before it"
 	case sub == "test" && toNull && slices.Contains(args, "-c"), sub == "build" && (toNull || discardsBuild(argv[1:])), sub == "fix" && printsFixDiff(args):
 		return ""
 	case (sub == "test" || sub == "vet") && !goCheckNoOutput(append([]string{"go"}, argv[1:]...), nil):
@@ -258,6 +262,72 @@ func (r *Runner) boundGo(name string, argv []string) string {
 		return ""
 	}
 	return name + ": go " + sub + " writes files where it runs, and the host's are not brought back"
+}
+
+// goRuns reports whether argv is a go run.
+func goRuns(argv []string) bool {
+	at, _ := proc.GoSubcommand(argv)
+	return at > 0 && filepath.Base(argv[0]) == "go" && argv[at] == "run"
+}
+
+// namedGoRun reports whether argv is a go run of a package of go_run.remote in
+// every directory it may run in: another module may have the same path.
+func (r *Runner) namedGoRun(argv []string, dirs workDirs) bool {
+	if r.Config == nil || len(r.Config.GoRun.Remote) == 0 || dirs.unknown || len(dirs.dirs) == 0 || !goRuns(argv) {
+		return false
+	}
+	at, chdir := proc.GoSubcommand(argv)
+	if at+1 >= len(argv) || !strings.HasPrefix(argv[at+1], ".") || unknownWord(argv[at+1]) || unknownWord(chdir) || strings.HasPrefix(chdir, pwdMark) {
+		return false
+	}
+	for _, dir := range dirs.dirs {
+		if filepath.IsAbs(chdir) {
+			dir = chdir
+		} else {
+			dir = filepath.Join(dir, chdir)
+		}
+		pkg, err := filepath.Rel(r.Root, filepath.Join(dir, argv[at+1]))
+		if err != nil || !slices.ContainsFunc(r.Config.GoRun.Remote, func(named string) bool { return filepath.Clean(filepath.FromSlash(named)) == pkg }) {
+			return false
+		}
+	}
+	return true
+}
+
+// runsNamedGo reports whether argv, run in dir, has a program of go_run.remote
+// in it, or in a script it starts. Such a program reads the tree
+// as it likes, so it gets Git from its first run on: without it a check could
+// pass for want of a repository.
+func (r *Runner) runsNamedGo(argv []string, dir string) bool {
+	if r.Config == nil || len(r.Config.GoRun.Remote) == 0 {
+		return false
+	}
+	s := &scriptScan{r: r, seen: map[string]bool{}}
+	s.step(envs.QuoteArgs(argv), dir)
+	return s.namedGo
+}
+
+// thisMachine is an address of the machine that reads it.
+var thisMachine = regexp.MustCompile(`(?i)\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b|\[::1\]`)
+
+// boundInputs is why the text around a program of go_run.remote keeps it here:
+// an address of this machine, or a path up from the tree in a flag, a variable
+// or a redirection. Of any other command graft knows what it may need.
+func (r *Runner) boundInputs(name, text string, dirs workDirs) string {
+	if address := thisMachine.FindString(text); address != "" {
+		return name + " names " + address + ", a service of this machine"
+	}
+	for word := range strings.FieldsFuncSeq(text, func(c rune) bool { return shellDelimiter(c) || strings.ContainsRune("=<>,:", c) }) {
+		if !strings.HasPrefix(filepath.Clean(word), "..") {
+			continue
+		}
+		for _, dir := range dirs.dirs {
+			if outsideTree(r.Root, filepath.Join(dir, word)) != "" {
+				return name + " names " + word + ", outside the work tree, which the host does not have"
+			}
+		}
+	}
+	return ""
 }
 
 // printsFixDiff reports whether go fix only prints its diff: -diff is its one

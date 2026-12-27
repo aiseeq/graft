@@ -296,16 +296,19 @@ type GoFix struct {
 
 // GoRun says which programs of the project need nothing of this machine.
 type GoRun struct {
-	// Remote are packages, named as go run gets them, that read only the work
-	// tree and its Git repository: go run of one may go to the host of
+	// Remote are packages, named by their path from the work tree root, that
+	// read only the work tree and its Git repository: go run of one may go to the host of
 	// remote_heavy.
 	Remote []string `yaml:"remote"`
 }
 
+// goRunPackage is a package path go run takes, with no character of the shell.
+var goRunPackage = regexp.MustCompile(`^\./[\w./+~-]+$`)
+
 func (g GoRun) validate() error {
 	for i, pkg := range g.Remote {
-		if !strings.HasPrefix(pkg, "./") || "./"+path.Clean(pkg) != pkg || strings.HasPrefix(path.Clean(pkg), "..") || strings.ContainsAny(pkg, " \t\n'\"$`*") || strings.Contains(pkg, "...") {
-			return fmt.Errorf("go_run.remote: want one package of the work tree as ./path, got %q", pkg)
+		if pkg != "." && (!goRunPackage.MatchString(pkg) || "./"+path.Clean(pkg) != pkg || pkg == "./." || strings.HasSuffix(pkg, ".go") || strings.Contains(pkg, "..")) {
+			return fmt.Errorf("go_run.remote: want one package of the work tree, ./path or . for the root, got %q", pkg)
 		}
 		if slices.Contains(g.Remote[:i], pkg) {
 			return fmt.Errorf("go_run.remote: %q is named twice", pkg)

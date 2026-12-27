@@ -34,6 +34,7 @@ type scriptScan struct {
 	seen        map[string]bool
 	currentDirs []workDirs
 	containers  bool
+	namedGo     bool // it runs a program of go_run.remote
 }
 
 // workDirs are the directories a command may run in: the step's and the ones
@@ -266,8 +267,15 @@ func (c *callReader) direct(call shellcmd.Call, program string, args []string) s
 		}
 		argv = append(argv, arg)
 	}
-	if why, _ := c.r.boundTool(c.name, argv); why != "" {
+	dirs := c.dirsAt(call.Offset)
+	if why, _ := c.r.boundTool(c.name, argv, dirs); why != "" {
 		return c.in(why)
+	}
+	if base == "go" && c.r.namedGoRun(argv, dirs) {
+		c.namedGo = true
+		if why := c.r.boundInputs(c.name, shellComment.ReplaceAllString(c.text, "$1"), dirs); why != "" {
+			return c.in(why)
+		}
 	}
 	return ""
 }
