@@ -38,6 +38,9 @@ test_db:
   database: graft
   user: graft
   password: graft
+  # The defaults of graft and smaller buffers: these databases hold a few MB,
+  # and the 128 MB of PostgreSQL stay in swap between the runs.
+  settings: [fsync=off, synchronous_commit=off, full_page_writes=off, jit=off, shared_buffers=32MB]
   dsn_var: GRAFT_TEST_PG_DSN
 
 tools:
