@@ -6120,17 +6120,7 @@ func (r *Runner) withGoCaches(ctx context.Context, dir string, env, own []string
 	if !needGoCache && !needGoModCache {
 		return env
 	}
-	if !r.goCachesRead {
-		r.goCachesRead = true
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if out, err := goEnvOutput(ctx, dir, r.base, "GOCACHE", "GOMODCACHE"); err == nil {
-			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-			if len(lines) == 2 {
-				r.goCache, r.goModCache = strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
-			}
-		}
-	}
+	r.readGoCaches(ctx, dir)
 	if needGoCache && r.goCache != "" {
 		env = append(env, "GOCACHE="+r.goCache)
 	}
@@ -6138,6 +6128,27 @@ func (r *Runner) withGoCaches(ctx context.Context, dir string, env, own []string
 		env = append(env, "GOMODCACHE="+r.goModCache)
 	}
 	return env
+}
+
+// readGoCaches asks go for its cache locations, once. A machine without go is
+// no failure.
+func (r *Runner) readGoCaches(ctx context.Context, dir string) {
+	if r.goCachesRead {
+		return
+	}
+	r.goCachesRead = true
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := goEnvOutput(ctx, dir, r.base, "GOCACHE", "GOMODCACHE")
+	if err != nil {
+		if !errors.Is(err, exec.ErrNotFound) {
+			fmt.Fprintf(r.Stderr, "graft: the steps here do not get Go's cache locations: %v\n", err)
+		}
+		return
+	}
+	if lines := strings.Split(strings.TrimSpace(string(out)), "\n"); len(lines) == 2 {
+		r.goCache, r.goModCache = strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
+	}
 }
 
 // lookLintCache finds the work tree's golangci-lint cache, once.
