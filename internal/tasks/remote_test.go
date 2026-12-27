@@ -333,8 +333,8 @@ func TestTailCaptureReason(t *testing.T) {
 func TestTailCaptureBoundsBytes(t *testing.T) {
 	var capture tailCapture
 	_, _ = capture.Write([]byte("discarded-prefix\n" + strings.Repeat("x", 70<<10) + "\nlast line\n"))
-	if len(capture.data) > 64<<10 || strings.Contains(string(capture.data), "discarded-prefix") || !strings.Contains(string(capture.data), "last line") {
-		t.Fatalf("tail retains %d bytes or the wrong end of the output", len(capture.data))
+	if len(capture.tail()) > tailLimit || strings.Contains(string(capture.tail()), "discarded-prefix") || !strings.Contains(string(capture.tail()), "last line") {
+		t.Fatalf("tail retains %d bytes or the wrong end of the output", len(capture.tail()))
 	}
 }
 
@@ -667,4 +667,26 @@ func TestRemoteQueueFirstMerge(t *testing.T) {
 	t.Setenv(loadgate.EnvPriority, "")
 	enableRush()
 	check("--queue-first=rush proj-123")
+}
+
+// TestTailCaptureKeepsOneBuffer: whatever the sizes of the writes, the tail is
+// the end of the output, and a long output is kept without a new buffer for
+// every write.
+func TestTailCaptureKeepsOneBuffer(t *testing.T) {
+	var all []byte
+	capture := &tailCapture{}
+	for i, size := range []int{1, 700, tailLimit - 1, tailLimit, 3 * tailLimit, 0, 5, tailLimit + 1, 32 << 10, 32 << 10, 32 << 10, 32 << 10, 32 << 10, 9} {
+		chunk := bytes.Repeat([]byte{byte('a' + i)}, size)
+		all = append(all, chunk...)
+		if n, err := capture.Write(chunk); n != size || err != nil {
+			t.Fatalf("Write of %d bytes = %d, %v", size, n, err)
+		}
+		if want := all[max(0, len(all)-tailLimit):]; !bytes.Equal(capture.tail(), want) {
+			t.Fatalf("after write %d of %d bytes the tail is not the end of the output", i, size)
+		}
+	}
+	chunk := make([]byte, 32<<10)
+	if allocs := testing.AllocsPerRun(100, func() { _, _ = capture.Write(chunk) }); allocs != 0 {
+		t.Errorf("%v allocations per write of a long output, want none", allocs)
+	}
 }

@@ -5705,8 +5705,12 @@ func (o *stepOutput) finish(ctx context.Context) error {
 	return err
 }
 
+// tailLimit is how much of the output a failure message looks at.
+const tailLimit = 64 << 10
+
 // tailCapture stores only the latest output bytes, so verbose steps use
-// bounded memory while their reason is collected.
+// bounded memory while their reason is collected. data is one buffer of up to
+// twice tailLimit: it is moved, not allocated anew, once per tailLimit written.
 type tailCapture struct {
 	mu   sync.Mutex
 	data []byte
@@ -5721,12 +5725,16 @@ func (c *tailCapture) Reason() string { return c.reason() }
 func (c *tailCapture) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.data = append(c.data, p...)
-	if len(c.data) > 64<<10 {
-		c.data = append([]byte(nil), c.data[len(c.data)-(64<<10):]...)
+	last := p[max(0, len(p)-tailLimit):]
+	if len(c.data)+len(last) > 2*tailLimit {
+		c.data = c.data[:copy(c.data, c.tail())]
 	}
+	c.data = append(c.data, last...)
 	return len(p), nil
 }
+
+// tail is the output kept; the caller holds mu.
+func (c *tailCapture) tail() []byte { return c.data[max(0, len(c.data)-tailLimit):] }
 
 func (c *tailCapture) reset() {
 	c.mu.Lock()
@@ -5737,7 +5745,7 @@ func (c *tailCapture) reset() {
 func (c *tailCapture) reason() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	text := string(c.data)
+	text := string(c.tail())
 	lines := strings.Split(strings.TrimRight(text, "\r\n"), "\n")
 	if len(lines) > 10 {
 		lines = lines[len(lines)-10:]

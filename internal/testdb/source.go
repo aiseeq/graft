@@ -305,7 +305,9 @@ func (d *DB) dropStale(ctx context.Context, conn *pgx.Conn, source string, comme
 	}
 	// Hash other trees only if their contents can affect a decision.
 	worktrees := sync.OnceValue(func() map[string]bool {
-		if len(d.LiveSources) == 0 {
+		// A list without our own source is of another repository: a graft
+		// started by its step inherits the variable.
+		if !slices.Contains(d.LiveSources, d.Source) {
 			return WorktreeSources(d.Cfg, d.Root, d.Log)
 		}
 		live := map[string]bool{}

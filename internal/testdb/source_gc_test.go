@@ -231,7 +231,10 @@ func TestMigrationSetWorktrees(t *testing.T) {
 	sent, dropped := cfg.SourceName("eeeeeeee"), cfg.SourceName("ffffffff")
 	gc.createSet(t, sent, 7*time.Hour)
 	gc.createSet(t, dropped, 7*time.Hour)
-	gc.db.LiveSources = []string{unused, sent}
+	gc.db.LiveSources = []string{unused, sent} // without the source of this run: of another repository
+	gc.run(t)
+	gc.checkSet(t, dropped, true)
+	gc.db.LiveSources = []string{unused, sent, gc.db.Source}
 	gc.run(t)
 	gc.db.LiveSources = nil
 	gc.checkSet(t, unused, true)
