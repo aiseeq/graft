@@ -2276,7 +2276,8 @@ then share the container: a migration of one does not break the tests of
 another. graft drops a set, with its template and copies, at the next `up`:
 
 - after 7 days without use, or after 6 hours if graft can read the migrations
-  of every work tree and none has this set;
+  of every work tree and none has this set. A step on a `remote_heavy` host gets
+  the list of sets from the work trees of this machine;
 - at once, if its "graft used" timestamp is missing or unreadable;
 - never while a connection is open or the owner of a copy is alive.
 

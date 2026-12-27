@@ -242,6 +242,7 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 	}
 	if outside != nil {
 		db.Cfg, db.Outside = outside, true
+		db.LiveSources = strings.FieldsFunc(os.Getenv(tasks.TestDBSourcesEnv), func(r rune) bool { return r == ',' })
 	}
 	up := func() error { return a.testDBUp(ctx, root, cfg, db, syncEnv) }
 	if outside == nil {

@@ -227,6 +227,18 @@ func TestMigrationSetWorktrees(t *testing.T) {
 	gc.checkSet(t, unused, true)
 	gc.checkSet(t, expired, false)
 
+	// The sources of the trees on the machine the copy came from do.
+	sent, dropped := cfg.SourceName("eeeeeeee"), cfg.SourceName("ffffffff")
+	gc.createSet(t, sent, 7*time.Hour)
+	gc.createSet(t, dropped, 7*time.Hour)
+	gc.db.LiveSources = []string{unused, sent}
+	gc.run(t)
+	gc.db.LiveSources = nil
+	gc.checkSet(t, unused, true)
+	gc.checkSet(t, sent, true)
+	gc.checkSet(t, dropped, false)
+	gc.checkSet(t, recent, true)
+
 	gittest.Run(t, root, "init", "-q")
 	gittest.Run(t, root, "commit", "--allow-empty", "-m", "PROJ-123")
 	other := filepath.Join(t.TempDir(), "projectA linked")

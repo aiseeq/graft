@@ -7,12 +7,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/testdb"
 )
 
 // hostPort is the port the stand-in ssh of remote_heavy.test_db says the
@@ -189,6 +192,53 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 				t.Errorf("the server's progress or the host graft's root and origin missing:\n%s", stderr.String())
 			}
 		})
+	}
+}
+
+// TestHostTestDBGetsWorktreeSources: the copy of the tree on the host has no
+// git, so the step takes along the migration sets of every work tree here, and
+// none when a tree does not say which set it uses.
+func TestHostTestDBGetsWorktreeSources(t *testing.T) {
+	p := newPCFirst(t)
+	testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", hostUp)
+	cfg := testDBConfig()
+	cfg.TestDB.Database, cfg.TestDB.Migrations = "projecta_test_source", "migrations"
+	linked := filepath.Join(t.TempDir(), "linked")
+	gittest.Run(t, p.root, "init", "-q")
+	gittest.Run(t, p.root, "commit", "--allow-empty", "-m", "PROJ-123")
+	gittest.Run(t, p.root, "worktree", "add", "--detach", linked)
+	var want []string
+	for _, tree := range []string{p.root, linked} {
+		if err := os.Mkdir(filepath.Join(tree, "migrations"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(tree, "migrations", "1.sql"), "-- "+tree)
+		source, err := testdb.SourceFor(cfg.TestDB, tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, source)
+	}
+	slices.Sort(want)
+	run := func() string {
+		t.Helper()
+		if err := os.RemoveAll(p.calls); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if err := p.runner(cfg, &stdout, &stderr).Run(context.Background(), "itest", nil); err != nil {
+			t.Fatalf("%v\n%s", err, stderr.String())
+		}
+		return p.sent(t)
+	}
+	if sent := run(); !strings.Contains(sent, TestDBSourcesEnv+"="+strings.Join(want, ",")+" ") {
+		t.Errorf("sent %q, want the sources %v", sent, want)
+	}
+	if err := os.RemoveAll(filepath.Join(linked, "migrations")); err != nil {
+		t.Fatal(err)
+	}
+	if sent := run(); strings.Contains(sent, TestDBSourcesEnv) {
+		t.Errorf("sent %q, want no sources when a tree has no migrations", sent)
 	}
 }
 

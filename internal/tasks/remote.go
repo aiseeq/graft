@@ -911,6 +911,11 @@ const TestDBPortEnv = "GRAFT_TESTDB_PORT"
 // TestDBSocketEnv carries a host socket directory to a test_db step.
 const TestDBSocketEnv = "GRAFT_TESTDB_SOCKET"
 
+// TestDBSourcesEnv carries to a test_db step on remote_heavy's host the source
+// databases of the work trees here, separated by commas: the copy of the tree
+// there has no git to ask which migration sets are still in use.
+const TestDBSourcesEnv = "GRAFT_TESTDB_SOURCES"
+
 // TestDBDSNEnv repeats to a step the DSN graft itself gives it in dsn_var,
 // after the name of the container. A graft under the step that finds the same
 // DSN in both knows that no person and no CI set it, and brings up and migrates
@@ -928,6 +933,9 @@ type hostDB struct {
 	port   int
 	socket string
 	down   string
+	// sources is the value of TestDBSourcesEnv once sourcesRead.
+	sources     string
+	sourcesRead bool
 }
 
 // hostTestDBDown brings the test database server of a test_db task up on
@@ -1372,8 +1380,24 @@ func (r *Runner) hostTaskEnv(cmd *exec.Cmd, t *config.Task, vars map[string]stri
 		if r.hostDB.socket != "" {
 			words = append(words, TestDBSocketEnv+"="+r.hostDB.socket)
 		}
+		if sources := r.hostDBSources(); sources != "" {
+			words = append(words, TestDBSourcesEnv+"="+sources)
+		}
 	}
 	return words
+}
+
+// hostDBSources is the value of TestDBSourcesEnv, "" when the work trees here
+// do not say which sets they use. The trees are read once per run.
+func (r *Runner) hostDBSources() string {
+	if r.Config.TestDB == nil {
+		return ""
+	}
+	if !r.hostDB.sourcesRead {
+		live := testdb.WorktreeSources(r.Config.TestDB, r.Root, r.Stderr)
+		r.hostDB.sources, r.hostDB.sourcesRead = strings.Join(slices.Sorted(maps.Keys(live)), ","), true
+	}
+	return r.hostDB.sources
 }
 
 // hostGlintInputs are the user configuration a glint step reads and the

@@ -33,6 +33,9 @@ type DB struct {
 	Source string
 	// Root is the work tree whose repository shares migration sets.
 	Root string
+	// LiveSources are the sources of the work trees when Root is a copy of one
+	// on another machine, where git lists no others. Empty, git is asked.
+	LiveSources []string
 	// Outside says the server was brought up outside this process's
 	// sandbox (remote_heavy.test_db): docker is not asked about it, the
 	// server is asked on the DSN, as when docker may not start here.

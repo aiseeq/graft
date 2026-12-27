@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -303,7 +304,16 @@ func (d *DB) dropStale(ctx context.Context, conn *pgx.Conn, source string, comme
 		return err
 	}
 	// Hash other trees only if their contents can affect a decision.
-	worktrees := sync.OnceValue(d.worktreeSources)
+	worktrees := sync.OnceValue(func() map[string]bool {
+		if len(d.LiveSources) == 0 {
+			return WorktreeSources(d.Cfg, d.Root, d.Log)
+		}
+		live := map[string]bool{}
+		for _, src := range d.LiveSources {
+			live[src] = true
+		}
+		return live
+	})
 	for _, src := range slices.Sorted(maps.Keys(sets)) {
 		names := sets[src]
 		orphans, owned := orphanCopies(names, held)
@@ -439,43 +449,44 @@ func (d *DB) dropIdle(ctx context.Context, conn *pgx.Conn, names, targets []stri
 	return true, nil
 }
 
-// worktreeSources returns nil when we cannot tell which sets are still in
-// use. In that case every set keeps the full staleAfter lifetime.
-func (d *DB) worktreeSources() map[string]bool {
-	if d.Cfg.Migrations == "" || d.Root == "" {
+// WorktreeSources are the sources of the work trees of the repository at root.
+// It returns nil when we cannot tell which sets are still in use. In that case
+// every set keeps the full staleAfter lifetime.
+func WorktreeSources(cfg *config.TestDB, root string, log io.Writer) map[string]bool {
+	if cfg.Migrations == "" || root == "" {
 		return nil
 	}
 	const skip = "graft: skipping early cleanup of migration sets: %v\n"
-	out, err := gitx.InOtherStrict(d.Root, "worktree", "list", "--porcelain", "-z")
+	out, err := gitx.InOtherStrict(root, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		fmt.Fprintf(d.Log, skip, err)
+		fmt.Fprintf(log, skip, err)
 		return nil
 	}
 	sources := map[string]bool{}
 	for field := range strings.SplitSeq(out, "\x00") {
-		root, ok := strings.CutPrefix(field, "worktree ")
+		tree, ok := strings.CutPrefix(field, "worktree ")
 		if !ok {
 			continue
 		}
 		// git lists a tree whose directory was deleted until it is pruned.
-		if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(tree); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		// Another branch may use a different path or be switching branches.
-		// WalkDir in SourceFor would also skip a symlink at the root.
-		path := filepath.Join(root, filepath.FromSlash(d.Cfg.Migrations))
+		// WalkDir in SourceFor would also skip a symlink at its root.
+		path := filepath.Join(tree, filepath.FromSlash(cfg.Migrations))
 		dir, err := os.Lstat(path)
 		if err != nil {
-			fmt.Fprintf(d.Log, skip, err)
+			fmt.Fprintf(log, skip, err)
 			return nil
 		}
 		if !dir.IsDir() {
-			fmt.Fprintf(d.Log, skip, path+" is not a migrations directory")
+			fmt.Fprintf(log, skip, path+" is not a migrations directory")
 			return nil
 		}
-		src, err := SourceFor(d.Cfg, root)
+		src, err := SourceFor(cfg, tree)
 		if err != nil {
-			fmt.Fprintf(d.Log, skip, err)
+			fmt.Fprintf(log, skip, err)
 			return nil
 		}
 		sources[src] = true

@@ -32,7 +32,7 @@ func RunVariables() []string {
 		HeavyByEnv, HeavyOriginEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecChainEnv, childWaitEnv,
 		ThreadsEnv, placementEnv, costEnv, rerunWatchEnv,
 		MarkerEnv, VersionEnv, MessageFileEnv, GateBaseEnv, config.TestReportEnv,
-		TreeRootEnv, TestDBPortEnv, TestDBSocketEnv, TestDBDSNEnv,
+		TreeRootEnv, TestDBPortEnv, TestDBSocketEnv, TestDBSourcesEnv, TestDBDSNEnv,
 		hostTmpdirEnv, tmpdirPassedEnv, remoteHostEnv,
 	}
 }
