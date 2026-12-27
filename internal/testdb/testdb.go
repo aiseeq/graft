@@ -200,6 +200,11 @@ func (d *DB) wantArgs() []string {
 	return args
 }
 
+// walReserve goes before the configured settings, which win, of a new
+// container: by default the server keeps 80 MB of spent WAL files, on tmpfs in
+// memory. It is no drift that an older container runs without it.
+var walReserve = []string{"-c", "min_wal_size=32MB"}
+
 // socketBind is the bind mount of the socket directory; z relabels it for
 // SELinux, and docker ignores it without.
 func (d *DB) socketBind() string {
@@ -236,7 +241,7 @@ func (d *DB) Drift(s State) string {
 	if len(got) > 0 && got[0] == "postgres" {
 		got = got[1:]
 	}
-	if !slices.Equal(got, d.wantArgs()) {
+	if want := d.wantArgs(); !slices.Equal(got, want) && !slices.Equal(got, slices.Concat(walReserve, want)) {
 		drift = append(drift, "settings ("+strings.Join(s.Cmd, " ")+")")
 	}
 	if !d.tmpfsMatches(s.Tmpfs) {
@@ -413,7 +418,7 @@ func (d *DB) runArgs(tmpfsVolumes []string) []string {
 		args = append(args, "--tmpfs", v+":"+d.tmpfsOptions())
 	}
 	args = append(args, d.Cfg.Image)
-	return append(args, d.wantArgs()...)
+	return slices.Concat(args, walReserve, d.wantArgs())
 }
 
 // imageVolumes are the volumes the image declares: where it keeps its data

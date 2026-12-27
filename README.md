@@ -2270,6 +2270,9 @@ change of `settings`, `tmpfs`, `port` or `socket` graft warns that the container
 is older than the config; `graft testdb recreate` applies it, and the data is
 lost.
 
+graft starts a new server with `min_wal_size=32MB`, so that it keeps less spent
+WAL than the 80 MB of PostgreSQL. The same setting in `settings` wins.
+
 **`migrations`.** Each set of migration files gets a database of its own:
 `app_test_source` becomes `app_test_<hash>_source`. Branches and work trees can
 then share the container: a migration of one does not break the tests of

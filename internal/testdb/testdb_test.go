@@ -38,7 +38,7 @@ func TestDrift(t *testing.T) {
 	if got := d.Drift(State{}); got != "" {
 		t.Errorf("a missing container has not drifted: %s", got)
 	}
-	for _, cmd := range [][]string{{"postgres", "-c", "fsync=off"}, {"-c", "fsync=off"}} {
+	for _, cmd := range [][]string{{"postgres", "-c", "fsync=off"}, {"-c", "fsync=off"}, {"-c", "min_wal_size=32MB", "-c", "fsync=off"}} {
 		if got := d.Drift(State{Exists: true, Cmd: cmd}); got != "" {
 			t.Errorf("same settings %q reported as drift: %s", cmd, got)
 		}
@@ -78,7 +78,7 @@ func TestRunArgs(t *testing.T) {
 	cfg := &config.TestDB{Image: "postgres:18-alpine", Container: "app-test-pg", Port: 55432, Settings: []string{"fsync=off"}}
 	want := []string{"run", "-d", "--name", "app-test-pg", "--restart", "unless-stopped",
 		"-e", "POSTGRES_USER", "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB", "-e", "POSTGRES_INITDB_ARGS",
-		"-p", "127.0.0.1:55432:5432", "postgres:18-alpine", "-c", "fsync=off"}
+		"-p", "127.0.0.1:55432:5432", "postgres:18-alpine", "-c", "min_wal_size=32MB", "-c", "fsync=off"}
 	if got := (&DB{Cfg: cfg}).runArgs(nil); !slices.Equal(got, want) {
 		t.Errorf("on disk:\n got %q\nwant %q", got, want)
 	}
@@ -161,7 +161,7 @@ func TestRunArgsSocket(t *testing.T) {
 	want := []string{"run", "-d", "--name", "app-test-pg", "--restart", "unless-stopped",
 		"-e", "POSTGRES_USER", "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB", "-e", "POSTGRES_INITDB_ARGS",
 		"--network", "none", "-v", "/c/graft/testdb/app-test-pg:/run/graft-testdb:z", "postgres:18-alpine",
-		"-c", "fsync=off", "-c", "unix_socket_directories=/var/run/postgresql,/run/graft-testdb"}
+		"-c", "min_wal_size=32MB", "-c", "fsync=off", "-c", "unix_socket_directories=/var/run/postgresql,/run/graft-testdb"}
 	if got := (&DB{Cfg: cfg}).runArgs(nil); !slices.Equal(got, want) {
 		t.Errorf("\n got %q\nwant %q", got, want)
 	}
