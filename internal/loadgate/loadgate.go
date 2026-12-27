@@ -22,13 +22,14 @@ import (
 
 	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/filelock"
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/pressure"
+	"github.com/aiseeq/akit/v2/waitmem"
 
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
-	"github.com/aiseeq/graft/v2/internal/waitmem"
 )
 
 const unlimitedPriorityBudget = time.Duration(1 << 62)
@@ -1555,7 +1556,7 @@ func newMachine(l userconfig.MachineLoad, log io.Writer, name, kind string) *mac
 		proc = dir
 	}
 	limits, limitsErr := pressure.UserLimits()
-	return &machine{proc: proc, bootNow: bootNow, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, readLimits: pressure.UserLimits, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), readSlices: func() ([]iosched.SliceMemory, error) { return iosched.HeavySlices(os.Getenv(ProcEnv)) }, waits: Waits{}, admissionStart: time.Now()}
+	return &machine{proc: proc, bootNow: bootNow, sampleSleep: pause.For, l: l, limits: limits, limitsErr: limitsErr, readLimits: pressure.UserLimits, log: log, name: name, kind: kind, now: time.Now, sleep: pause.For, meter: pressureMeterFactory(proc), readSlices: func() ([]iosched.SliceMemory, error) { return iosched.HeavySlices(os.Getenv(ProcEnv)) }, waits: Waits{}, admissionStart: time.Now()}
 }
 
 // refreshLimits takes the limits as they are now: a task may wait for hours,
@@ -1844,17 +1845,6 @@ func (m *machine) skipLoadAvg(admissionWaits bool) {
 		reason = "admission waits for this measure"
 	}
 	fmt.Fprintf(m.log, "graft: %s: %v; %s\n", m.name, pressure.ErrNoLoadAvg, reason)
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }
 
 // ended is the context's error, or DeadlineExceeded once its deadline has

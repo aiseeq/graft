@@ -23,9 +23,9 @@ import (
 
 	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/filelock"
+	"github.com/aiseeq/akit/v2/waitmem"
 
 	"github.com/aiseeq/graft/v2/internal/unreadlog"
-	"github.com/aiseeq/graft/v2/internal/waitmem"
 )
 
 // retryDelay is how often a waiting process retries the lock.

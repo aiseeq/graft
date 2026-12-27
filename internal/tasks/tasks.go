@@ -34,6 +34,7 @@ import (
 	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/waitmem"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/deploy"
 	"github.com/aiseeq/graft/v2/internal/deploystate"
@@ -53,7 +54,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/testreport"
 	"github.com/aiseeq/graft/v2/internal/tools"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
-	"github.com/aiseeq/graft/v2/internal/waitmem"
 	"golang.org/x/term"
 )
 
