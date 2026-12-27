@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -97,5 +98,24 @@ func TestHostServer(t *testing.T) {
 	t.Setenv(tasks.TestDBPortEnv, "")
 	if got, err := hostServer(cfg); got != nil || err != nil {
 		t.Errorf("without the port: %+v, %v, want the configured server", got, err)
+	}
+}
+
+// TestStepTestDBTakesSentSources: only a step on remote_heavy's host takes the
+// sources of the work trees from the machine that sent it.
+func TestStepTestDBTakesSentSources(t *testing.T) {
+	cfg := &config.Config{TestDB: &config.TestDB{Image: "postgres:16-alpine", Container: "projecta-test", Port: 5432, Database: "projecta_test", User: "projecta"}}
+	a := &App{Stderr: io.Discard}
+	t.Setenv(tasks.TestDBSocketEnv, "")
+	t.Setenv(tasks.TestDBPortEnv, "54321")
+	t.Setenv(tasks.TestDBSourcesEnv, "source_a,source_b")
+	t.Setenv(tasks.HeavyOriginEnv, "host")
+	db, err := a.stepTestDB(cfg, "source_a", t.TempDir())
+	if err != nil || !db.Outside || !slices.Equal(db.LiveSources, []string{"source_a", "source_b"}) {
+		t.Fatalf("on the host: outside=%v sources=%q, %v", db.Outside, db.LiveSources, err)
+	}
+	t.Setenv(tasks.HeavyOriginEnv, "")
+	if db, err = a.stepTestDB(cfg, "source_a", t.TempDir()); err != nil || db.Outside || db.LiveSources != nil {
+		t.Fatalf("on this machine: outside=%v sources=%q, %v", db.Outside, db.LiveSources, err)
 	}
 }

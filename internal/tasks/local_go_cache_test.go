@@ -237,3 +237,31 @@ func TestLocalStepGoStarterLeft(t *testing.T) {
 		t.Errorf("no word of the failed question: %q", said.String())
 	}
 }
+
+// TestLocalRunHandsGoCaches: a step of a task and graft exec both get the
+// cache locations, and a task's own env stays.
+func TestLocalRunHandsGoCaches(t *testing.T) {
+	for _, name := range []string{"GOCACHE", "GOMODCACHE"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const show = `echo "caches=${GOCACHE-none}:${GOMODCACHE-none}"`
+	r, _, said := awaitsRunner(t, "  show:\n    run: [{sh: '"+show+"'}]\n  own:\n    env: {GOCACHE: 'off', GOMODCACHE: /custom/modules}\n    run: [{sh: '"+show+"'}]\n")
+	out, err := exec.Command("go", "env", "GOCACHE", "GOMODCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "caches=" + strings.Join(strings.Fields(string(out)), ":")
+	check := func(what, want string, err error) {
+		t.Helper()
+		if err != nil || !strings.Contains(said.String(), want+"\n") {
+			t.Errorf("%s: %v, want %s in:\n%s", what, err, want, said)
+		}
+		said.Reset()
+	}
+	check("task", want, r.Run(t.Context(), "show", nil))
+	check("task with its own", "caches=off:/custom/modules", r.Run(t.Context(), "own", nil))
+	check("exec", want, r.Exec(t.Context(), r.Root, []string{"sh", "-c", show}, false, false))
+}

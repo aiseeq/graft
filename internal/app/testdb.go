@@ -233,19 +233,13 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 		}
 		return tasks.TestDB{DSN: dsn, Given: true}, nil
 	}
-	db := testdb.New(cfg.TestDB, a.Stderr, source, root)
-	db.HoldInterval = cfg.Lock.Timeout
-	syncEnv := os.Getenv(tasks.HeavyOriginEnv) != "host"
-	outside, err := hostServer(cfg.TestDB)
+	db, err := a.stepTestDB(cfg, source, root)
 	if err != nil {
 		return tasks.TestDB{}, err
 	}
-	if outside != nil {
-		db.Cfg, db.Outside = outside, true
-		db.LiveSources = strings.FieldsFunc(os.Getenv(tasks.TestDBSourcesEnv), func(r rune) bool { return r == ',' })
-	}
+	syncEnv := os.Getenv(tasks.HeavyOriginEnv) != "host"
 	up := func() error { return a.testDBUp(ctx, root, cfg, db, syncEnv) }
-	if outside == nil {
+	if !db.Outside {
 		err = a.withTestDBLock(ctx, cfg, up)
 	} else {
 		err = up()
@@ -259,6 +253,20 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 		got.CgroupErr = nil
 	}
 	return got, nil
+}
+
+// stepTestDB is the test database of a step: on remote_heavy's host the server
+// brought up for it, with the sources of the work trees it was sent from.
+func (a *App) stepTestDB(cfg *config.Config, source, root string) (*testdb.DB, error) {
+	db := testdb.New(cfg.TestDB, a.Stderr, source, root)
+	db.HoldInterval = cfg.Lock.Timeout
+	outside, err := hostServer(cfg.TestDB)
+	if err != nil || outside == nil {
+		return db, err
+	}
+	db.Cfg, db.Outside = outside, true
+	db.LiveSources = strings.FieldsFunc(os.Getenv(tasks.TestDBSourcesEnv), func(r rune) bool { return r == ',' })
+	return db, nil
 }
 
 // hostServer is the test_db section of a step on remote_heavy's host whose

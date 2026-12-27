@@ -681,6 +681,9 @@ func TestTailCaptureKeepsOneBuffer(t *testing.T) {
 		if n, err := capture.Write(chunk); n != size || err != nil {
 			t.Fatalf("Write of %d bytes = %d, %v", size, n, err)
 		}
+		if len(capture.data) > 2*tailLimit {
+			t.Fatalf("after write %d the buffer holds %d bytes, want %d at most", i, len(capture.data), 2*tailLimit)
+		}
 		if want := all[max(0, len(all)-tailLimit):]; !bytes.Equal(capture.tail(), want) {
 			t.Fatalf("after write %d of %d bytes the tail is not the end of the output", i, size)
 		}
