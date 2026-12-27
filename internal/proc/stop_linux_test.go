@@ -17,6 +17,8 @@ import (
 
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"golang.org/x/sys/unix"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // stoppable is a command with $1 the directory dir that StopOnCancel ends
@@ -118,7 +120,7 @@ func TestStopReachesProcessWithoutMainThread(t *testing.T) {
 	t.Setenv(headlessEnv, "1")
 	cmd, cancel := stoppable(t, true, 200*time.Millisecond, os.Args[0], "-test.run=^$")
 	start(t, cmd)
-	waitFile(t, path)
+	testutil.WaitFile(t, path)
 	pids, err := descendants(cmd.Process.Pid)
 	if err != nil || len(pids) != 2 {
 		t.Fatalf("the step runs as %v, %v, want two processes", pids, err)
@@ -148,7 +150,7 @@ func TestStopOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cmd, cancel, path := stubborn(t, reaped, grace)
 			start(t, cmd)
-			waitFile(t, path)
+			testutil.WaitFile(t, path)
 			cancel()
 			began := time.Now()
 			if sig := signalOf(t, cmd.Wait()); sig != syscall.SIGKILL {
@@ -157,7 +159,7 @@ func TestStopOrder(t *testing.T) {
 			if took := time.Since(began); took < 2*grace {
 				t.Errorf("the command had %v, want both graces of %v", took, grace)
 			}
-			if got := waitFile(t, path); got != "ready\ninterrupt\nterminated" {
+			if got := testutil.WaitFile(t, path); got != "ready\ninterrupt\nterminated" {
 				t.Errorf("signals %q, want SIGINT, then SIGTERM", got)
 			}
 		})
@@ -177,9 +179,9 @@ func TestStopAfterTerminalInterrupt(t *testing.T) {
 	}
 	signals := func(want string) {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); waitFile(t, path) != want; time.Sleep(20 * time.Millisecond) {
+		for deadline := time.Now().Add(5 * time.Second); testutil.WaitFile(t, path) != want; time.Sleep(20 * time.Millisecond) {
 			if time.Now().After(deadline) {
-				t.Fatalf("signals %q, want %q", waitFile(t, path), want)
+				t.Fatalf("signals %q, want %q", testutil.WaitFile(t, path), want)
 			}
 		}
 	}
@@ -303,12 +305,12 @@ func TestNestedStepsAreLeftToTheirGraft(t *testing.T) {
 	// Seen from another process the reaper has a parent of its own.
 	outer, _ := stoppable(t, true, time.Second, "sh", "-c", `GRAFT_TEST_NESTED="$1" "$2" -test.run='^TestNestedStop$'; :`, "sh", dir, os.Args[0])
 	start(t, outer)
-	waitFile(t, filepath.Join(dir, "inner"))
+	testutil.WaitFile(t, filepath.Join(dir, "inner"))
 	if err := akitproc.SignalCmd(outer, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	_ = outer.Wait()
-	if got := waitFile(t, filepath.Join(dir, "inner")); got != "ready" {
+	if got := testutil.WaitFile(t, filepath.Join(dir, "inner")); got != "ready" {
 		t.Errorf("the nested step got %q from the outer stop", got)
 	}
 }
@@ -557,7 +559,7 @@ func TestStopIsSilentAboutUnreadableProcess(t *testing.T) {
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	start(t, cmd)
-	waitFile(t, path)
+	testutil.WaitFile(t, path)
 	cancel()
 	_ = cmd.Wait()
 	if stderr.String() != "" {

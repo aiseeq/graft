@@ -15,6 +15,8 @@ import (
 
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"golang.org/x/sys/unix"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // TestStopOnCancelKillsTheTreeAfterGrace: a command that ignores SIGTERM is
@@ -128,12 +130,12 @@ while :; do sleep 0.02; done`, "sh", dir)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waitFile(t, filepath.Join(dir, "ready"))
+	testutil.WaitFile(t, filepath.Join(dir, "ready"))
 	cancel()
 	if err := cmd.Wait(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cooperative command: got %v, want context cancellation", err)
 	}
-	if got := waitFile(t, filepath.Join(dir, "term")); got != "term" {
+	if got := testutil.WaitFile(t, filepath.Join(dir, "term")); got != "term" {
 		t.Fatalf("signal marker = %q, want term", got)
 	}
 	select {

@@ -17,6 +17,8 @@ import (
 
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"golang.org/x/sys/unix"
+
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
@@ -38,21 +40,9 @@ func reaped(t *testing.T, dir, script string) *exec.Cmd {
 	return cmd
 }
 
-// waitFile returns the trimmed content of path once it is not empty.
-func waitFile(t *testing.T, path string) string {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-			return strings.TrimSpace(string(data))
-		}
-	}
-	t.Fatalf("%s stays empty", path)
-	return ""
-}
-
 func pidIn(t *testing.T, path string) int {
 	t.Helper()
-	pid, err := strconv.Atoi(waitFile(t, path))
+	pid, err := strconv.Atoi(testutil.WaitFile(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +109,7 @@ while [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done`)
 		t.Fatal(err)
 	}
 	err := cmd.Wait()
-	if got := waitFile(t, filepath.Join(dir, "ppid")); got != strconv.Itoa(cmd.Process.Pid) {
+	if got := testutil.WaitFile(t, filepath.Join(dir, "ppid")); got != strconv.Itoa(cmd.Process.Pid) {
 		t.Fatalf("the orphan's parent is %s, not the reaper %d", got, cmd.Process.Pid)
 	}
 	if sig := signalOf(t, err); sig != syscall.SIGTERM {
@@ -184,10 +174,10 @@ echo done > "$1/command-done"`)
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitFile(t, filepath.Join(dir, "term")); got != "term" {
+	if got := testutil.WaitFile(t, filepath.Join(dir, "term")); got != "term" {
 		t.Fatalf("orphan signal marker = %q", got)
 	}
-	if got := waitFile(t, filepath.Join(dir, "command-done")); got != "done" {
+	if got := testutil.WaitFile(t, filepath.Join(dir, "command-done")); got != "done" {
 		t.Fatalf("command marker = %q", got)
 	}
 }
@@ -248,7 +238,7 @@ func TestReapPassesSIGTERMNotSIGINT(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waitFile(t, filepath.Join(dir, "ready"))
+	testutil.WaitFile(t, filepath.Join(dir, "ready"))
 	// A SIGINT passed on would reach the command before the SIGTERM after it.
 	if err := akitproc.SignalCmd(cmd, syscall.SIGINT); err != nil {
 		t.Fatal(err)
@@ -259,7 +249,7 @@ func TestReapPassesSIGTERMNotSIGINT(t *testing.T) {
 	if err := cmd.Wait(); err == nil || err.(*exec.ExitError).ExitCode() != recorderExit {
 		t.Fatalf("want the exit %d of the command's SIGTERM, got %v", recorderExit, err)
 	}
-	if got := waitFile(t, filepath.Join(dir, "got")); got != "terminated" {
+	if got := testutil.WaitFile(t, filepath.Join(dir, "got")); got != "terminated" {
 		t.Fatalf("the command got %q, want only terminated", got)
 	}
 }
@@ -408,7 +398,7 @@ func TestReapKeepsIgnoredSignals(t *testing.T) {
 	if err := reaped(t, dir, `grep '^SigIgn:' /proc/self/status > "$1/ign"`).Wait(); err != nil {
 		t.Fatal(err)
 	}
-	field := strings.Fields(waitFile(t, filepath.Join(dir, "ign")))
+	field := strings.Fields(testutil.WaitFile(t, filepath.Join(dir, "ign")))
 	mask, err := strconv.ParseUint(field[len(field)-1], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -507,14 +497,14 @@ env >"$1/env"; mv "$1/fds.tmp" "$1/fds"; echo $$ >"$1/pid"; exec sleep 30`, "sh"
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
 	}
-	fds := waitFile(t, filepath.Join(dir, "fds"))
+	fds := testutil.WaitFile(t, filepath.Join(dir, "fds"))
 	if !strings.Contains(fds, filepath.Join(dir, "passed")) {
 		t.Errorf("the descriptor passed in ExtraFiles does not reach the command; its descriptors:\n%s", fds)
 	}
 	if strings.Contains(fds, filepath.Join(dir, "held")) {
 		t.Errorf("the command gets the reaper's descriptor; its descriptors:\n%s", fds)
 	}
-	if env := waitFile(t, filepath.Join(dir, "env")); strings.Contains(env, reapHoldEnv) || !strings.Contains(env, "PROJECTA_PROBE=inherited") {
+	if env := testutil.WaitFile(t, filepath.Join(dir, "env")); strings.Contains(env, reapHoldEnv) || !strings.Contains(env, "PROJECTA_PROBE=inherited") {
 		t.Errorf("the command gets %s or not graft's environment:\n%s", reapHoldEnv, env)
 	}
 	probe := open("held")

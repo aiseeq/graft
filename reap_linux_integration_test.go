@@ -17,6 +17,7 @@ import (
 
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // orphanScripts leave an orphan that writes its parent's command line to
@@ -30,19 +31,6 @@ while [ ! -s "$out" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
 `,
 	"parent.sh": `tr '\0' ' ' < /proc/$PPID/cmdline > "$1.tmp" && mv "$1.tmp" "$1"
 `,
-}
-
-// orphanParent is the command line of the orphan's parent that orphan.sh
-// wrote to out.
-func orphanParent(t *testing.T, out string) string {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if data, err := os.ReadFile(out); err == nil && len(data) > 0 {
-			return strings.TrimSpace(string(data))
-		}
-	}
-	t.Fatalf("the orphan wrote no parent to %s", out)
-	return ""
 }
 
 // TestOrphansOfCommandsStayWithGraft: the orphan a task step, graft exec
@@ -75,7 +63,7 @@ tasks:
 			if got, code := f.graft("", args...); code != 0 {
 				t.Fatalf("exit %d\n%s", code, got)
 			}
-			if parent := orphanParent(t, out); !strings.HasPrefix(parent, c.parent) {
+			if parent := testutil.WaitFile(t, out); !strings.HasPrefix(parent, c.parent) {
 				t.Errorf("the orphan's parent is %q, want %q…", parent, c.parent)
 			}
 		})
@@ -102,7 +90,7 @@ tasks:
     run: [[sh, step.sh, '`+dir+`']]
 `)
 	cmd, out := f.start(f.work, "step")
-	orphan, err := strconv.Atoi(orphanParent(t, filepath.Join(dir, "orphan")))
+	orphan, err := strconv.Atoi(testutil.WaitFile(t, filepath.Join(dir, "orphan")))
 	if err != nil {
 		t.Fatal(err)
 	}
