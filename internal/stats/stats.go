@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 // MaxSize is the size at which the file is moved to its newest old copy
@@ -613,7 +613,7 @@ func appendRecord(path string, v any, maxSize int64) (lineErr, memErr error) {
 	if err != nil {
 		return appendLine(path, v, maxSize), fmt.Errorf("locking the host memory index: %w", err)
 	}
-	defer lock.Unlock()
+	defer filelock.Unlock(lock)
 	// Persist the memory first, so a crash after the journal append cannot
 	// leave an initialized index missing the new rule.
 	if err := appendHostMemory(path, rec); err != nil {
@@ -657,18 +657,15 @@ func rotate(path string, maxSize int64) error {
 	if err != nil || !full {
 		return err
 	}
-	fl := flock.New(path + ".lock")
-	locked, err := fl.TryLock()
-	if err != nil {
-		return fmt.Errorf("locking %s: %w", fl.Path(), err)
+	fl, err := filelock.TryLock(path+".lock", filelock.Exclusive)
+	if err != nil && !errors.Is(err, filelock.ErrBusy) {
+		return fmt.Errorf("locking %s: %w", path+".lock", err)
 	}
-	if !locked {
+	if errors.Is(err, filelock.ErrBusy) {
 		return nil // another graft is rotating; append to whichever file is there
 	}
 	err = rotateUnderLock(path, maxSize)
-	if cerr := fl.Close(); cerr != nil {
-		err = errors.Join(err, fmt.Errorf("unlocking %s: %w", fl.Path(), cerr))
-	}
+	filelock.Unlock(fl)
 	return err
 }
 

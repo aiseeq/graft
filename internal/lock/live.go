@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/graft/v2/internal/fsx"
-	"github.com/gofrs/flock"
 )
 
 // liveAttempts bounds how often createLive tries a new name when a reader
@@ -25,7 +25,7 @@ var beforeLock = func(string) {}
 // shared, and gone reports a file no process holds. A lock, unlike a pid,
 // means the same to a process in another PID namespace, a sandbox sharing
 // the directory, and dies with its owner.
-func createLive(dir, pattern string, data []byte) (*flock.Flock, string, error) {
+func createLive(dir, pattern string, data []byte) (*os.File, string, error) {
 	for range liveAttempts {
 		f, err := os.CreateTemp(dir, pattern)
 		if err != nil {
@@ -37,8 +37,7 @@ func createLive(dir, pattern string, data []byte) (*flock.Flock, string, error) 
 			return nil, "", errors.Join(err, fsx.Remove(name))
 		}
 		beforeLock(name)
-		fl := flock.New(name, flock.SetFlag(os.O_RDONLY))
-		ok, err := fl.TryRLock()
+		fl, err := os.OpenFile(name, os.O_RDONLY, 0)
 		if errors.Is(err, os.ErrNotExist) {
 			// A reader took it for dead before it was opened again.
 			continue
@@ -46,21 +45,25 @@ func createLive(dir, pattern string, data []byte) (*flock.Flock, string, error) 
 		if err != nil {
 			return nil, "", errors.Join(fmt.Errorf("locking %s: %w", name, err), fsx.Remove(name))
 		}
-		if !ok {
+		err = filelock.TryLockFile(fl, filelock.Shared)
+		if errors.Is(err, filelock.ErrBusy) {
+			_ = fl.Close()
 			// A reader holds it, about to remove it as dead.
 			continue
 		}
+		if err != nil {
+			return nil, "", errors.Join(fmt.Errorf("locking %s: %w", name, err), fl.Close(), fsx.Remove(name))
+		}
 		held, err := fl.Stat()
 		if err != nil {
-			return nil, "", errors.Join(err, fl.Unlock(), fsx.Remove(name))
+			filelock.Unlock(fl)
+			return nil, "", errors.Join(err, fsx.Remove(name))
 		}
 		if now, err := os.Stat(name); err == nil && os.SameFile(held, now) {
 			return fl, name, nil
 		}
 		// A reader took it for dead before the lock was taken.
-		if err := fl.Unlock(); err != nil {
-			return nil, "", fmt.Errorf("unlocking %s: %w", name, err)
-		}
+		filelock.Unlock(fl)
 	}
 	return nil, "", fmt.Errorf("could not keep a live file %s in %s: readers took it for dead %d times", pattern, dir, liveAttempts)
 }
@@ -147,8 +150,9 @@ func liveData(dir, glob string, validateJSON bool) ([]LiveFile, error) {
 }
 
 // releaseLive gives a live file up and removes it.
-func releaseLive(fl *flock.Flock, name string) error {
-	return errors.Join(fl.Unlock(), removeDead(name))
+func releaseLive(fl *os.File, name string) error {
+	filelock.Unlock(fl)
+	return removeDead(name)
 }
 
 // gone removes the live file at name when no process holds it and reports
@@ -161,22 +165,26 @@ func gone(name string) (bool, error) {
 // is removed already. dead, when not nil, is called for a file nobody holds
 // while the probe's lock keeps an owner off it.
 func probe(name string, dead func() error) (bool, error) {
-	fl := flock.New(name, flock.SetFlag(os.O_RDONLY))
-	ok, err := fl.TryLock()
+	fl, err := os.OpenFile(name, os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return true, fl.Close()
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("probing %s: %w", filepath.Base(name), err)
+	}
+	err = filelock.TryLockFile(fl, filelock.Exclusive)
+	if errors.Is(err, filelock.ErrBusy) {
+		return false, fl.Close()
 	}
 	if err != nil {
 		return false, errors.Join(fmt.Errorf("probing %s: %w", filepath.Base(name), err), fl.Close())
-	}
-	if !ok {
-		return false, fl.Close()
 	}
 	if dead != nil {
 		// The lock still held, an owner that locks the file next finds no file.
 		err = dead()
 	}
-	return true, errors.Join(err, fl.Unlock())
+	filelock.Unlock(fl)
+	return true, err
 }
 
 // removeDead removes a live file no process holds.

@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/leaks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
-	"github.com/gofrs/flock"
 )
 
 // leakSettings returns the user's leak settings; ok is false when the user
@@ -100,7 +100,7 @@ func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fingerprint leak corpus: %w", err)
 	}
-	_ = writeLeakRulesCache(key+"-corpus-"+corpusKey, version, rules) //nolint:ignored-error // This optional cache only avoids rebuilding leak rules.
+	_ = writeLeakRulesCache(context.Background(), key+"-corpus-"+corpusKey, version, rules) //nolint:context-first,ignored-error // The cache is optional and this API has no caller context.
 	return rules, nil
 }
 
@@ -185,7 +185,7 @@ func readLeakRulesCache(key, version string) (*leaks.Rules, error) {
 	return leaks.UnmarshalCache(cached.Rules)
 }
 
-func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error) {
+func writeLeakRulesCache(ctx context.Context, key, version string, rules *leaks.Rules) (retErr error) {
 	path, err := leakRulesCachePath(key, version)
 	if err != nil {
 		return err
@@ -202,11 +202,11 @@ func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error)
 	if err := os.MkdirAll(dir, leakRulesCacheDirMode); err != nil {
 		return fmt.Errorf("creating leak rules cache directory: %w", err)
 	}
-	writeLock := flock.New(filepath.Join(dir, ".write.lock"))
-	if err := writeLock.Lock(); err != nil {
+	writeLock, err := filelock.Lock(ctx, filepath.Join(dir, ".write.lock"), filelock.Exclusive)
+	if err != nil {
 		return fmt.Errorf("locking leak rules cache: %w", err)
 	}
-	defer func() { retErr = errors.Join(retErr, writeLock.Unlock()) }()
+	defer filelock.Unlock(writeLock)
 	if err := atomicfile.Write(path, data, leakRulesCacheFileMode); err != nil {
 		return fmt.Errorf("writing leak rules cache: %w", err)
 	}

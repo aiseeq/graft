@@ -47,6 +47,23 @@ func TestAcquireWaitsForHolder(t *testing.T) {
 	}
 }
 
+func TestFileLockWaitsForPlainFlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "graft.lock")
+	release := externalLockHolder(t, path, Exclusive, "plain-flock")
+	defer release()
+
+	var log testutil.SyncBuffer
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	_, err := AcquireMode(ctx, path, Exclusive, 20*time.Millisecond, "waiter", &log)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquire error = %v; want deadline exceeded", err)
+	}
+	if got := log.String(); !strings.Contains(got, "waiting for the write lock") || !strings.Contains(got, "still waiting") {
+		t.Fatalf("wait messages = %q", got)
+	}
+}
+
 func TestAcquireWaiterFileLifecycle(t *testing.T) {
 	for _, mode := range []Mode{Shared, Exclusive} {
 		name := "shared"
@@ -1130,7 +1147,7 @@ func (lines logLines) Write(p []byte) (int, error) {
 func TestPriorityTicketsSortBeforeOrdinaryTickets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	type ticket struct {
-		owner  *flock.Flock
+		owner  *os.File
 		path   string
 		holder string
 	}
@@ -2073,7 +2090,7 @@ func TestRefuseAncestorHolderRechecksAfterProbe(t *testing.T) {
 	}
 	defer func() { _ = releaseLive(noteLock, note) }()
 	replacementText := fmt.Sprintf("other runner (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start+1, ns, time.Now().Format(time.RFC3339))
-	var replacementLock *flock.Flock
+	var replacementLock *os.File
 	var replacement string
 	err = refuseAncestorHolderWith(path, Exclusive, func() error {
 		if err := releaseLive(noteLock, note); err != nil {

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/pressure"
 	"golang.org/x/sys/unix"
 
@@ -222,8 +223,8 @@ func openRushHeld() (*os.File, error) {
 		if err != nil {
 			return nil, fmt.Errorf("opening the rush wait marker: %w", err)
 		}
-		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-			if closeErr := file.Close(); closeErr != nil || !errors.Is(err, unix.EWOULDBLOCK) {
+		if err := filelock.TryLockFile(file, filelock.Exclusive); err != nil {
+			if closeErr := file.Close(); closeErr != nil || !errors.Is(err, filelock.ErrBusy) {
 				return nil, errors.Join(err, closeErr)
 			}
 			// A reader can be probing the file for a stale lock.
@@ -302,8 +303,8 @@ func readRushHeld(name string) (hold RushHold, retErr error) {
 	}
 	defer func() { retErr = errors.Join(retErr, file.Close()) }()
 	// Shared, so that two readers do not take each other for the owner.
-	err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
-	if err != nil && !errors.Is(err, unix.EWOULDBLOCK) {
+	err = filelock.TryLockFile(file, filelock.Shared)
+	if err != nil && !errors.Is(err, filelock.ErrBusy) {
 		return hold, fmt.Errorf("probing %s: %w", filepath.Base(name), err)
 	}
 	alive := err != nil

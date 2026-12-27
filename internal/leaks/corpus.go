@@ -18,7 +18,7 @@ import (
 	"sync"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
-	"github.com/gofrs/flock"
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 // Corpus is the vocabulary of public Go code: the identifiers of the Go
@@ -62,22 +62,12 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 	}
 	// Only one process adds words, or the last to write would lose those of
 	// the others. The rest scan for themselves and leave the index alone.
-	var locked bool
-	if len(todo) > 0 {
-		if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-			return nil, fmt.Errorf("creating the leak index directory: %w", err)
-		}
-		lock := flock.New(filepath.Join(cacheDir, corpusLockFile))
-		if locked, err = lock.TryLock(); err != nil {
-			return nil, fmt.Errorf("locking the leak index: %w", err)
-		}
-		if locked {
-			defer lock.Unlock()
-			// Another process may have indexed them before the lock.
-			if done, todo, err = unindexed(cacheDir, roots); err != nil {
-				return nil, err
-			}
-		}
+	locked, lock, done, todo, err := lockCorpusIndex(cacheDir, roots, done, todo)
+	if err != nil {
+		return nil, err
+	}
+	if lock != nil {
+		defer filelock.Unlock(lock)
 	}
 	if len(todo) == 0 {
 		foldedData, err := loadFoldedWords(cacheDir)
@@ -122,6 +112,29 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 		return nil, err
 	}
 	return &Corpus{foldedData: foldedData}, nil
+}
+
+func lockCorpusIndex(cacheDir string, roots []corpusRoot, done []string, todo []corpusRoot) (bool, *os.File, []string, []corpusRoot, error) {
+	if len(todo) == 0 {
+		return false, nil, done, todo, nil
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return false, nil, nil, nil, fmt.Errorf("creating the leak index directory: %w", err)
+	}
+	lock, err := filelock.TryLock(filepath.Join(cacheDir, corpusLockFile), filelock.Exclusive)
+	if errors.Is(err, filelock.ErrBusy) {
+		return false, nil, done, todo, nil
+	}
+	if err != nil {
+		return false, nil, nil, nil, fmt.Errorf("locking the leak index: %w", err)
+	}
+	// Another process may have indexed them before the lock.
+	done, todo, err = unindexed(cacheDir, roots)
+	if err != nil {
+		filelock.Unlock(lock)
+		return false, nil, nil, nil, err
+	}
+	return true, lock, done, todo, nil
 }
 
 // unindexed lists the module directories the index has and the roots it lacks.

@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/pressure"
-	"github.com/gofrs/flock"
 
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -157,7 +157,7 @@ type Priority struct {
 	For    string
 	Budget string
 	// Tests can refuse a budget lock or write while a task retains its debt.
-	takeBudgetLock  *func(context.Context, *flock.Flock) error
+	takeBudgetLock  *func(context.Context, string) (*os.File, error)
 	writeBudgetFile *func(string, []byte) error
 	// Unlimited gives one admission queue priority without a shared wait
 	// budget. Permission to pass CPU limits is separate.
@@ -408,11 +408,11 @@ func (m *machine) updateBudget(ctx context.Context, p *Priority) (left time.Dura
 	if p.takeBudgetLock != nil {
 		takeLock = *p.takeBudgetLock
 	}
-	fl := flock.New(p.Budget + ".lock")
-	if err := takeLock(ctx, fl); err != nil {
+	fl, err := takeLock(ctx, p.Budget+".lock")
+	if err != nil {
 		return 0, fmt.Errorf("locking the budget for waiting %s: %w", p.Budget, err)
 	}
-	defer func() { err = errors.Join(err, fl.Unlock()) }()
+	defer filelock.Unlock(fl)
 	state, err := readBudgetState(p.Budget)
 	if err != nil {
 		return 0, err
@@ -439,27 +439,30 @@ func (m *machine) updateBudget(ctx context.Context, p *Priority) (left time.Dura
 	return time.Duration(state.Remaining), nil
 }
 
-func lockBudget(ctx context.Context, fl *flock.Flock) error {
-	return lockBudgetWithTry(ctx, fl, fl.TryLock)
+func lockBudget(ctx context.Context, path string) (*os.File, error) {
+	return lockBudgetWithTry(ctx, path, func(path string) (*os.File, error) { return filelock.TryLock(path, filelock.Exclusive) })
 }
 
-func lockBudgetWithTry(ctx context.Context, fl *flock.Flock, tryLock func() (bool, error)) error {
-	return lockBudgetWithTryFor(ctx, fl, guardWait, tryLock)
+func lockBudgetWithTry(ctx context.Context, path string, tryLock func(string) (*os.File, error)) (*os.File, error) {
+	return lockBudgetWithTryFor(ctx, path, guardWait, tryLock)
 }
 
-func lockBudgetWithTryFor(ctx context.Context, fl *flock.Flock, wait time.Duration, tryLock func() (bool, error)) error {
+func lockBudgetWithTryFor(ctx context.Context, path string, wait time.Duration, tryLock func(string) (*os.File, error)) (*os.File, error) {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		ok, err := tryLock()
+		file, err := tryLock(path)
+		if errors.Is(err, filelock.ErrBusy) {
+			file, err = nil, nil
+		}
 		if err != nil {
-			return fmt.Errorf("locking the budget for waiting %s: %w", fl.Path(), err)
+			return nil, fmt.Errorf("locking the budget for waiting %s: %w", path, err)
 		}
-		if ok {
-			return nil
+		if file != nil {
+			return file, nil
 		}
 		timer := time.NewTimer(5 * time.Millisecond)
 		select {
@@ -470,7 +473,7 @@ func lockBudgetWithTryFor(ctx context.Context, fl *flock.Flock, wait time.Durati
 				default:
 				}
 			}
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-timer.C:
 		}
 	}

@@ -31,6 +31,7 @@ import (
 	"unicode"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -52,7 +53,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/testreport"
 	"github.com/aiseeq/graft/v2/internal/tools"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
-	"github.com/gofrs/flock"
 	"golang.org/x/term"
 )
 
@@ -1277,11 +1277,11 @@ func recordHostCopy(host, path, sum string) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return fmt.Errorf("creating host copy registry: %w", err)
 	}
-	fl := flock.New(file + ".lock")
-	if err := fl.Lock(); err != nil {
+	fl, err := filelock.Lock(context.Background(), file+".lock", filelock.Exclusive) //nolint:context-first // The registry API has no caller context.
+	if err != nil {
 		return fmt.Errorf("locking host copy registry: %w", err)
 	}
-	defer fl.Unlock()
+	defer filelock.Unlock(fl)
 	copies := map[string]map[string]string{}
 	data, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

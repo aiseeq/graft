@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/gofrs/flock"
 )
 
 // Ticket is a place in the queue of a FIFO lock that outlives one hold of
@@ -25,7 +23,7 @@ type Ticket struct {
 	holder    string
 	text      []byte
 	place     place
-	fl        *flock.Flock
+	fl        *os.File
 	name      string
 	report    queueWaitReporter
 	once      sync.Once

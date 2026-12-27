@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/pressure"
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -888,22 +889,21 @@ func TestPrioritySpendBudgetLockHonorsCancellation(t *testing.T) {
 		t.Fatalf("take budget lock = %v, %v", ok, err)
 	}
 	t.Cleanup(func() { _ = guard.Unlock() })
-	contender := flock.New(path)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	attempted := make(chan struct{})
 	done := make(chan error, 1)
 	started := time.Now()
 	go func() {
-		done <- lockBudgetWithTry(ctx, guard, func() (bool, error) {
-			ok, err := contender.TryLock()
+		_, err := lockBudgetWithTry(ctx, path, func(path string) (*os.File, error) {
 			select {
 			case <-attempted:
 			default:
 				close(attempted)
 			}
-			return ok, err
+			return filelock.TryLock(path, filelock.Exclusive)
 		})
+		done <- err
 	}()
 	select {
 	case <-attempted:
@@ -935,20 +935,19 @@ func TestPrioritySpendBudgetLockHasDeadlineWithoutCancellation(t *testing.T) {
 		t.Fatalf("take budget lock = %v, %v", ok, err)
 	}
 	t.Cleanup(func() { _ = guard.Unlock() })
-	contender := flock.New(path)
 	attempted := make(chan struct{})
 	started := time.Now()
 	done := make(chan error, 1)
 	go func() {
-		done <- lockBudgetWithTry(context.Background(), guard, func() (bool, error) {
-			ok, err := contender.TryLock()
+		_, err := lockBudgetWithTry(context.Background(), path, func(path string) (*os.File, error) {
 			select {
 			case <-attempted:
 			default:
 				close(attempted)
 			}
-			return ok, err
+			return filelock.TryLock(path, filelock.Exclusive)
 		})
+		done <- err
 	}()
 	select {
 	case <-attempted:

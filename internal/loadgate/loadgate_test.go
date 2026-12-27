@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/gofrs/flock"
 
@@ -1291,6 +1292,23 @@ func TestBudgetIntervalArithmeticSaturates(t *testing.T) {
 	}
 }
 
+func TestBudgetLockWaitsForPlainFlock(t *testing.T) {
+	budget := newBudget(t, time.Minute)
+	path := budget + ".lock"
+	plain := flock.New(path)
+	if ok, err := plain.TryLock(); err != nil || !ok {
+		t.Fatalf("plain flock lock = %v, %v", ok, err)
+	}
+	defer plain.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	_, err := lockBudgetWithTryFor(ctx, path, time.Second, func(path string) (*os.File, error) { return filelock.TryLock(path, filelock.Exclusive) })
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("budget lock error = %v; want deadline exceeded", err)
+	}
+}
+
 func TestBudgetParallelExhaustion(t *testing.T) {
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 3*time.Minute)}
 	base := time.Unix(1_800_000_000, 0)
@@ -1324,15 +1342,15 @@ func TestBudgetConcurrentSpendsKeepEveryWait(t *testing.T) {
 		var wg sync.WaitGroup
 		var attempts atomic.Int32
 		var retries atomic.Int32
-		takeBudgetLock := func(ctx context.Context, fl *flock.Flock) error {
+		takeBudgetLock := func(ctx context.Context, path string) (*os.File, error) {
 			// Every fourth spend waits out a short, synthetic lock deadline.
 			// Other spends take the real file lock.
 			if attempts.Add(1)%4 == 0 {
-				return lockBudgetWithTryFor(ctx, fl, time.Millisecond, func() (bool, error) {
-					return false, nil
+				return lockBudgetWithTryFor(ctx, path, time.Millisecond, func(string) (*os.File, error) {
+					return nil, filelock.ErrBusy
 				})
 			}
-			return lockBudget(ctx, fl)
+			return lockBudget(ctx, path)
 		}
 		p.takeBudgetLock = &takeBudgetLock
 		for i := 1; i <= tasks; i++ {

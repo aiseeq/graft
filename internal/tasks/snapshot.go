@@ -15,9 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/gitroot"
-	"github.com/gofrs/flock"
-	"golang.org/x/sys/unix"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -420,7 +419,7 @@ func cloneHeadWithGit(ctx context.Context, repo *gitx.Repo, head string, runGit 
 		}
 		return errors.Join(errs...)
 	}
-	if err := unix.Flock(int(owner.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := filelock.TryLockFile(owner, filelock.Exclusive); err != nil {
 		return "", nil, nil, errors.Join(fmt.Errorf("locking %s: %w", owner.Name(), err), remove())
 	}
 	root = filepath.Join(parent, filepath.Base(repo.Root))
@@ -501,16 +500,16 @@ func sweepClones(stderr io.Writer) {
 		if time.Since(info.ModTime()) < cloneOwnerGrace {
 			continue
 		}
-		owner := flock.New(path)
-		locked, err := owner.TryLock()
-		if err != nil {
+		owner, err := filelock.TryLockExisting(path, filelock.Exclusive)
+		if err != nil && !errors.Is(err, filelock.ErrBusy) {
 			warn(dir, err)
 			continue
 		}
-		if !locked {
+		if errors.Is(err, filelock.ErrBusy) {
 			continue // its graft lives
 		}
-		if err := errors.Join(os.RemoveAll(dir), owner.Unlock()); err != nil {
+		err = errors.Join(os.RemoveAll(dir), owner.Close())
+		if err != nil {
 			warn(dir, err)
 		}
 	}
