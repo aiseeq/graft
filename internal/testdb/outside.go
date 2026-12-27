@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/aiseeq/akit/v2/pause"
+
 	"github.com/aiseeq/graft/v2/internal/config"
 )
 
@@ -120,10 +122,8 @@ func (d *DB) Hold(ctx context.Context, interval time.Duration) (*pgx.Conn, error
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, err), closeErr)
 		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, ctx.Err())
-		case <-time.After(seatRetry):
+		if err := pause.For(ctx, seatRetry); err != nil {
+			return nil, fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, err)
 		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 )
 
@@ -594,7 +595,7 @@ func (c *Client) readGet(ctx context.Context, path string, want int) ([]byte, er
 	readCtx, cancel := context.WithTimeout(ctx, readRetryBudget)
 	defer cancel()
 	deadline, _ := readCtx.Deadline()
-	pause := readRetryPause
+	backoff := readRetryPause
 	var previous error
 	for {
 		data, wait, err := c.once(readCtx, http.MethodGet, path, nil, want)
@@ -611,7 +612,7 @@ func (c *Client) readGet(ctx context.Context, path string, want int) ([]byte, er
 		if wait < 0 {
 			return nil, err
 		}
-		wait = max(wait, pause)
+		wait = max(wait, backoff)
 		// A pause that would end past the budget or the caller's deadline is
 		// not started: the caller gets Jira's answer, not its own timeout.
 		if time.Now().Add(wait).After(deadline) {
@@ -620,14 +621,10 @@ func (c *Client) readGet(ctx context.Context, path string, want int) ([]byte, er
 		if apiErr := (*APIError)(nil); errors.As(err, &apiErr) || previous == nil {
 			previous = err
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-readCtx.Done():
-			timer.Stop()
+		if pauseErr := pause.For(readCtx, wait); pauseErr != nil {
 			return nil, errors.Join(err, ctx.Err())
-		case <-timer.C:
 		}
-		pause = min(pause*2, readRetryPauseMax)
+		backoff = min(backoff*2, readRetryPauseMax)
 	}
 }
 

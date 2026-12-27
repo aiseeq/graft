@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
@@ -251,12 +252,8 @@ func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, wait
 			fmt.Fprintf(stderr, "graft: confirmed; waiting for install to finish replacing %s\n", names)
 			shown = names
 		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if pause.For(ctx, 20*time.Millisecond) != nil {
 			return ctx.Err()
-		case <-timer.C:
 		}
 	}
 }
@@ -404,13 +401,9 @@ func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer,
 			fmt.Fprintf(stderr, "graft: install: still waiting for deploy: %s, waited %s\n", names, time.Since(waitStart).Round(time.Millisecond))
 			nextMessage = time.Now().Add(interval)
 		}
-		pause := min(time.Until(nextMessage), 100*time.Millisecond)
-		timer := time.NewTimer(pause)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		pauseFor := min(time.Until(nextMessage), 100*time.Millisecond)
+		if pause.For(ctx, pauseFor) != nil {
 			return nil, ctx.Err()
-		case <-timer.C:
 		}
 	}
 }

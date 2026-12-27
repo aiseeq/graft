@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"golang.org/x/term"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -512,10 +513,8 @@ func confirmFingerprint(ctx context.Context, subject, command string, limits fin
 			}
 			fmt.Fprintf(log, "graft: the fingerprint reader looks busy (attempt %d)%s, asking again every %s (Ctrl-C to stop; run %s in a terminal to type the password)\n", n, reason, limits.busyPause, command)
 		}
-		select {
-		case <-ctx.Done():
+		if pause.For(ctx, limits.busyPause) != nil {
 			return ctx.Err()
-		case <-time.After(limits.busyPause):
 		}
 	}
 }

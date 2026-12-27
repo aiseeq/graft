@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gocache"
@@ -274,14 +275,10 @@ func waitForTrimBatch(ctx context.Context, maxWait time.Duration, poll func() ti
 			charge(blockedBy)
 			return false, waits, nil
 		}
-		timer := time.NewTimer(min(poll(), time.Until(deadline)))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			charge(blockedBy)
+		pauseErr := pause.For(ctx, min(poll(), time.Until(deadline)))
+		charge(blockedBy)
+		if pauseErr != nil {
 			return false, waits, ctx.Err()
-		case <-timer.C:
-			charge(blockedBy)
 		}
 	}
 }

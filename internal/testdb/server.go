@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/aiseeq/akit/v2/pause"
+
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
@@ -52,10 +54,8 @@ func (d *DB) openDatabase(ctx context.Context, database string) (*pgx.Conn, erro
 			fmt.Fprintf(d.Log, "graft: %s takes no connection now (%s), waiting, waited %s\n", d.Cfg.Container, refusal.Message, now.Sub(start).Round(time.Millisecond))
 			next = now.Add(interval)
 		}
-		select {
-		case <-ctx.Done():
-			return nil, errors.Join(ctx.Err(), err)
-		case <-time.After(busyRetry):
+		if pauseErr := pause.For(ctx, busyRetry); pauseErr != nil {
+			return nil, errors.Join(pauseErr, err)
 		}
 	}
 }

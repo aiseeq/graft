@@ -466,17 +466,8 @@ func lockBudgetWithTryFor(ctx context.Context, path string, wait time.Duration, 
 		if file != nil {
 			return file, nil
 		}
-		timer := time.NewTimer(5 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
+		if pause.For(ctx, 5*time.Millisecond) != nil {
 			return nil, ctx.Err()
-		case <-timer.C:
 		}
 	}
 }

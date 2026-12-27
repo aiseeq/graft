@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/execx"
@@ -257,12 +258,8 @@ func waitReleased(ctx context.Context, addr string) (bool, error) {
 		if remaining <= 0 {
 			return false, nil
 		}
-		timer := time.NewTimer(min(remaining, 100*time.Millisecond))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if pause.For(ctx, min(remaining, 100*time.Millisecond)) != nil {
 			return false, ctx.Err()
-		case <-timer.C:
 		}
 	}
 }
