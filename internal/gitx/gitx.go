@@ -12,14 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/aiseeq/akit/v2/gitroot"
-
-	"github.com/aiseeq/graft/v2/internal/envname"
 )
 
 // commitHashRe matches a word that can be a commit hash, short as git prints it or full.
@@ -311,23 +308,23 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // InOther runs git in dir, a work tree other than the one a hook may run in,
 // with stdin fed from input: without the variables git sets for the hook
-// (LocalEnvVars), which would bind it to the hook's repository and index.
+// (gitroot.LocalEnvVars), which would bind it to the hook's repository and index.
 func InOther(dir string, input io.Reader, args ...string) (string, error) {
-	drop, err := LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return "", fmt.Errorf("listing git environment variables: %w", err)
 	}
-	return runEnviron(dir, Without(os.Environ(), drop), input, args...)
+	return runEnviron(dir, env, input, args...)
 }
 
 // InOtherStrict is InOther for a command that warns and exits 0 when it could
 // not read all it was asked to, as git ls-files does: a warning is an error.
 func InOtherStrict(dir string, args ...string) (string, error) {
-	drop, err := LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return "", fmt.Errorf("listing git environment variables: %w", err)
 	}
-	stdout, stderr, err := runCaptured(dir, Without(os.Environ(), drop), nil, args...)
+	stdout, stderr, err := runCaptured(dir, env, nil, args...)
 	if err != nil {
 		return stdout, err
 	}
@@ -627,55 +624,6 @@ func (r *Repo) RemotesContaining(rev string) ([]string, error) {
 		}
 	}
 	return found, nil
-}
-
-// LocalEnvVars lists the variables git sets for hooks that bind a process to
-// this repository (GIT_DIR, GIT_INDEX_FILE, ...). Child processes that may run
-// git against other repositories must not inherit them. The list is a constant
-// of the git binary: a process asks for it once, and again only after a failure.
-func LocalEnvVars() ([]string, error) {
-	localEnvVars.Lock()
-	defer localEnvVars.Unlock()
-	if !localEnvVars.asked {
-		out, err := run("", nil, nil, "rev-parse", "--local-env-vars")
-		if err != nil {
-			return nil, err
-		}
-		localEnvVars.names, localEnvVars.asked = splitLines(out), true
-	}
-	return slices.Clone(localEnvVars.names), nil
-}
-
-var localEnvVars struct {
-	sync.Mutex
-	asked bool
-	names []string
-}
-
-// SameEnvName reports whether a and b name one environment variable.
-func SameEnvName(a, b string) bool {
-	return envname.SameEnvName(a, b)
-}
-
-// Without is environ but the variables named in drop (SameEnvName).
-func Without(environ, drop []string) []string {
-	return without(environ, drop, runtime.GOOS)
-}
-
-func without(environ, drop []string, goos string) []string {
-	var kept []string
-	for _, kv := range environ {
-		name, _, _ := strings.Cut(kv, "=")
-		if !slices.ContainsFunc(drop, func(d string) bool {
-			if goos == runtime.GOOS {
-				return SameEnvName(d, name)
-			}
-			return envname.Same(goos, d, name)
-		}) {
-			kept = append(kept, kv)
-		}
-	}
-	return kept
 }
 
 // ShowFile returns the content of path at rev.

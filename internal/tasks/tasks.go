@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -689,11 +690,11 @@ func (r *Runner) checkLexOutputs(ctx context.Context, codices map[string]bool) e
 		cmd.Dir, cmd.Stdin = r.Root, strings.NewReader("")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		gitVars, envErr := gitx.LocalEnvVars()
+		env, envErr := gitroot.CleanLocalEnv(os.Environ())
 		if envErr != nil {
 			return fmt.Errorf("listing git environment variables: %w", envErr)
 		}
-		cmd.Env = gitx.Without(os.Environ(), gitVars)
+		cmd.Env = env
 		stepUse, runErr := r.measureUnrecorded(ctx, cmd, LexOutputsSource)
 		if cmd.Process != nil {
 			parts = append(parts, stepUse)
@@ -6031,7 +6032,7 @@ func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string,
 		if err != nil {
 			return nil, nil, err
 		}
-		r.base = gitx.Without(base, []string{loadgate.RootEnv})
+		r.base = gitroot.Without(base, []string{loadgate.RootEnv})
 	}
 	env = slices.Clone(r.base)
 	// The runner can pass its first rush entry or admission after a light
@@ -6069,7 +6070,7 @@ func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string,
 			return env, own, nil
 		}
 	}
-	env = gitx.Without(env, []string{lintcache.Env})
+	env = gitroot.Without(env, []string{lintcache.Env})
 	r.lookLintCache()
 	if r.lintCacheErr != nil {
 		return env, own, nil
@@ -6157,11 +6158,7 @@ func lookupEnv(env []string, name string) (string, bool) {
 func lookupEnvForOS(env []string, name, goos string) (string, bool) {
 	for i := len(env) - 1; i >= 0; i-- {
 		k, v, _ := strings.Cut(env[i], "=")
-		same := envname.Same(goos, k, name)
-		if goos == runtime.GOOS {
-			same = gitx.SameEnvName(k, name)
-		}
-		if same {
+		if envname.Same(goos, k, name) {
 			return v, true
 		}
 	}
@@ -6262,7 +6259,7 @@ func KeyValues(l *dotenv.Lookup, keys []config.DotEnvKey) ([]string, error) {
 // a step started from a hook must not have its own git calls, or those of the
 // tests it runs, silently redirected to this repository's index.
 func BaseEnv() ([]string, error) {
-	gitVars, err := gitx.LocalEnvVars()
+	gitVars, err := gitroot.LocalEnvVars()
 	if err != nil {
 		return nil, fmt.Errorf("listing git environment variables: %w", err)
 	}
@@ -6270,7 +6267,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(commandChain(os.Environ()), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitroot.Without(commandChain(os.Environ()), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.

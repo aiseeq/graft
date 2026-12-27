@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/gitroot"
 )
 
 // baseSettings are in every test config: no automatic maintenance and an author,
@@ -86,9 +88,9 @@ func Run(t testing.TB, dir string, args ...string) string {
 // IsolateTestProcess removes Git's repository-local and injected config from
 // a test process before its raw git commands run.
 func IsolateTestProcess() error {
-	vars, err := localEnvVars()
+	vars, err := gitroot.LocalEnvVars()
 	if err != nil {
-		return err
+		return fmt.Errorf("the environment of git in tests: %w", err)
 	}
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
@@ -112,9 +114,9 @@ func IsolateTestProcess() error {
 }
 
 func isolatedEnv() ([]string, error) {
-	vars, err := localEnvVars()
+	vars, err := gitroot.LocalEnvVars()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the environment of git in tests: %w", err)
 	}
 	var env []string
 	for _, entry := range os.Environ() {
@@ -128,26 +130,6 @@ func isolatedEnv() ([]string, error) {
 		return nil, err
 	}
 	return append(env, "GIT_CONFIG_GLOBAL="+config, "GIT_CONFIG_NOSYSTEM=1"), nil
-}
-
-// localEnvVars asks git once per process: the list is a constant of its binary,
-// and Run needs it for every command.
-var localEnvVars = sync.OnceValues(readLocalEnvVars)
-
-func readLocalEnvVars() ([]string, error) {
-	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return []string{
-				"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-				"GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
-				"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
-				"GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
-			}, nil
-		}
-		return nil, fmt.Errorf("list git local environment variables: %w", err)
-	}
-	return strings.Fields(string(out)), nil
 }
 
 func isGitTestConfig(name string) bool {
