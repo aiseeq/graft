@@ -249,8 +249,8 @@ func (r *Runner) sameChoice(a, b string) bool {
 	// Several choices may have one plain task.
 	plains := func(task string) []string {
 		all := []string{task}
-		for name, t := range r.Config.Tasks {
-			if t != nil && t.WithArgs != "" && (name == task || t.WithArgs == task) {
+		for _, name := range slices.Sorted(maps.Keys(r.Config.Tasks)) {
+			if t := r.Config.Tasks[name]; t != nil && t.WithArgs != "" && (name == task || t.WithArgs == task) {
 				all = append(all, t.Plain)
 			}
 		}
