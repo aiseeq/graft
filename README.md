@@ -681,11 +681,11 @@ have the same configuration, or the step runs here. It also stays here with
 the tree, a glint configuration above it or linked from outside it, a Markdown
 file or link that leads out of it, or a `worktree.link` directory that cannot go
 along, even in a task with `remote: true`. A configuration that `extends` a file
-outside the tree is not noticed: glint on the host fails to read it. graft takes
-the links from `glint md-links`; if that command fails, as in a glint before
-1.87.0, a tree with Markdown files keeps the step here. A glint started from a
-shell or a nested graft is not checked: with `remote: true` that is yours to
-keep here.
+outside the tree is not noticed: glint on the host fails if it has no such file,
+and may give another result if it has a different one. graft takes the links
+from `glint md-links`; if that command fails, as in a glint before 1.87.0, a
+tree with Markdown files keeps the step here. A glint started from a shell or a
+nested graft is not checked: with `remote: true` that is yours to keep here.
 
 **A jest report** (`tests: jest`) comes back with the step. If it is missing or
 damaged, the step runs here again.

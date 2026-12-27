@@ -101,11 +101,14 @@ func glintWorkOff(env func(string) string, configDir string) (off bool, why stri
 var glintConfigNames = []string{".glint.yaml", "glint.yaml"}
 
 // glintConfigOutside is why the configuration of glint is not in the host copy:
-// the one at the root is a link out of the tree, or there is none and glint
+// the one at the root is a link out of the copy, or there is none and glint
 // takes the nearest one above it.
 func glintConfigOutside(root *os.Root, path string) string {
 	for _, name := range glintConfigNames {
 		if _, err := root.Stat(name); err == nil {
+			if err := glintResolvedInput(path, name); err != nil {
+				return "cannot inspect glint configuration: " + err.Error()
+			}
 			return ""
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return "cannot inspect glint configuration: " + err.Error()
@@ -189,9 +192,12 @@ func (r *Runner) glintMarkdown(root *os.Root, t *config.Task) string {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			return nil
 		}
-		// A document can itself be a link out of the tree; root refuses it.
+		// A document can itself be a link out of the copy.
 		if _, err := root.Stat(path); err != nil {
 			return fmt.Errorf("cannot inspect Markdown file: %w", err)
+		}
+		if err := glintResolvedInput(r.Root, path); err != nil {
+			return fmt.Errorf("cannot inspect Markdown file %s: %w", path, err)
 		}
 		documents = true
 		return nil
@@ -274,7 +280,7 @@ func (r *Runner) glintLinkedFile(root *os.Root, dir, target string) error {
 	if _, err := root.Stat(dest); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
 	}
-	if err := glintResolvedMarkdownTarget(r.Root, dest); err != nil {
+	if err := glintResolvedInput(r.Root, dest); err != nil {
 		return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
 	}
 	return nil
@@ -289,15 +295,15 @@ func glintOmittedPath(path string) bool {
 	return false
 }
 
-// A link can name an omitted directory through another link even when its
-// textual destination is inside the tree.
-func glintResolvedMarkdownTarget(root, path string) error {
+// glintResolvedInput checks where path leads: through a link it can end in an
+// omitted directory, or outside, even when its own name is inside the tree.
+func glintResolvedInput(root, path string) error {
 	real, err := filepath.EvalSymlinks(filepath.Join(root, path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("resolving Markdown target: %w", err)
+		return fmt.Errorf("resolving glint input: %w", err)
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -305,7 +311,7 @@ func glintResolvedMarkdownTarget(root, path string) error {
 	}
 	rel, err := filepath.Rel(realRoot, real)
 	if err != nil {
-		return fmt.Errorf("relativizing Markdown target: %w", err)
+		return fmt.Errorf("relativizing glint input: %w", err)
 	}
 	if !filepath.IsLocal(rel) || glintOmittedPath(rel) {
 		return fmt.Errorf("target is outside the host copy")

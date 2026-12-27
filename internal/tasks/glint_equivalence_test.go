@@ -243,6 +243,29 @@ func TestGlintLinksOfAnOmittedDocumentDoNotCount(t *testing.T) {
 	}
 }
 
+// The host copy has no .git, out and pc-out directories: a file that is a link
+// into one of them is not there.
+func TestGlintInputLinkedToAnOmittedDirectoryStaysHere(t *testing.T) {
+	tool := filepath.Join(t.TempDir(), "glint")
+	writeTestFile(t, tool, "#!/bin/sh\necho '[]'\n")
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOWORK", "off")
+	task := &config.Task{Env: map[string]string{"XDG_CONFIG_HOME": t.TempDir()}, Run: []config.Step{{Argv: []string{tool, "check", "."}}}}
+	for _, link := range []string{".glint.yaml", "glint.yaml", "NOTES.md"} {
+		for dir, local := range map[string]bool{"out": true, "pc-out": true, ".git": true, "shared": false} {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, ".git/info/exclude"), "")
+			writeTestFile(t, filepath.Join(root, dir, "target"), "")
+			if err := os.Symlink(filepath.Join(dir, "target"), filepath.Join(root, link)); err != nil {
+				t.Fatal(err)
+			}
+			if why := (&Runner{Root: root}).glintExternalInputs(task); (why != "") != local {
+				t.Errorf("%s linked into %s: %q, want the step to stay here: %v", link, dir, why, local)
+			}
+		}
+	}
+}
+
 func TestGlintHostInputMarkerChunks(t *testing.T) {
 	var output bytes.Buffer
 	w := &hostWrites{dst: &output, detectGlint: true}
