@@ -2,7 +2,6 @@
 package gittest
 
 import (
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/gitroot"
 )
 
@@ -31,34 +31,19 @@ func WriteGlobalConfig(path, body string) error {
 		return fmt.Errorf("create git config directory: %w", err)
 	}
 	content := baseSettings + body
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := atomicfile.Write(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write git config: %w", err)
 	}
 	return nil
 }
 
 func isolatedConfig() (string, error) {
-	// One fixed file per temporary directory, so test processes leave nothing
-	// behind; each writes it whole under another name and renames it in. The
-	// name follows the content: the tests of another worktree may want another.
+	// One fixed file per temporary directory keeps test processes isolated.
+	// The name follows the content because other worktrees may need another.
 	isolatedConfigOnce.Do(func() {
 		path := filepath.Join(os.TempDir(), fmt.Sprintf("graft-gittest-%08x.gitconfig", crc32.ChecksumIEEE([]byte(baseSettings))))
-		tmp, err := os.CreateTemp(filepath.Dir(path), "graft-gittest-*.gitconfig")
-		if err != nil {
+		if err := atomicfile.Write(path, []byte(baseSettings), 0o600); err != nil {
 			isolatedConfigErr = fmt.Errorf("create isolated git config: %w", err)
-			return
-		}
-		name := tmp.Name()
-		if err := tmp.Close(); err != nil {
-			isolatedConfigErr = errors.Join(fmt.Errorf("close isolated git config: %w", err), os.Remove(name))
-			return
-		}
-		if err := WriteGlobalConfig(name, ""); err != nil {
-			isolatedConfigErr = errors.Join(err, os.Remove(name))
-			return
-		}
-		if err := os.Rename(name, path); err != nil {
-			isolatedConfigErr = errors.Join(fmt.Errorf("install isolated git config: %w", err), os.Remove(name))
 			return
 		}
 		isolatedConfigPath = path

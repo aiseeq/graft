@@ -80,6 +80,54 @@ func testsOutput(t *testing.T, path string) string {
 	return b.String()
 }
 
+func TestSweepHistoryGZTemps(t *testing.T) {
+	path, dir := historyFixture(t)
+	if _, _, err := Load(path, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := historyStat(f)
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	gzPath, err := historyGZPath(path+".1", key)
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(gzPath); err != nil {
+		t.Fatalf("expected completed gzip: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, ".abandoned.gz.tmp-123")
+	fresh := filepath.Join(dir, ".recent.gz.tmp-456")
+	for _, name := range []string{stale, fresh} {
+		if err := os.WriteFile(name, []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sweepHistoryGZ(path)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale gzip temp remains: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh gzip temp was removed: %v", err)
+	}
+	if _, err := os.Stat(gzPath); err != nil {
+		t.Fatalf("completed gzip was removed: %v", err)
+	}
+}
+
 func TestHistoryGZMatchesUncompressedReports(t *testing.T) {
 	path, dir := historyFixture(t)
 	got, bad, err := Load(path, time.Time{})

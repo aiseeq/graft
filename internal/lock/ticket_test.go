@@ -235,7 +235,7 @@ func TestQueueDetailsRemovesDeadOwnerStateTemps(t *testing.T) {
 	if err := ticket.Leave(); err != nil {
 		t.Fatal(err)
 	}
-	temporary := ticketPath + ".state.tmp-abandoned"
+	temporary := filepath.Join(filepath.Dir(ticketPath), "."+filepath.Base(ticketPath)+".state.tmp-123")
 	if err := os.WriteFile(temporary, []byte(`{"profile":"projectA:exec"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +244,47 @@ func TestQueueDetailsRemovesDeadOwnerStateTemps(t *testing.T) {
 	}
 	if _, err := os.Stat(temporary); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("dead owner's temporary state remains: %v", err)
+	}
+}
+
+func TestCleanQueueStateTemps(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	live, err := JoinFIFO(ctx, path, "live", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Leave()
+	dead, err := JoinFIFO(ctx, path, "gone", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPath := dead.name
+	if err := dead.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(filepath.Dir(live.name), "."+filepath.Base(live.name)+".state.tmp-123")
+	stale := filepath.Join(filepath.Dir(live.name), "."+filepath.Base(live.name)+".state.tmp-456")
+	orphan := filepath.Join(filepath.Dir(deadPath), "."+filepath.Base(deadPath)+".state.tmp-789")
+	for _, name := range []string{fresh, stale, orphan} {
+		if err := os.WriteFile(name, []byte(`{"profile":"projectA:exec"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	for _, name := range []string{stale, orphan} {
+		if err := os.Chtimes(name, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanQueueState(path, []queueEntry{{path: live.name}})
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh live ticket temp was removed: %v", err)
+	}
+	for _, name := range []string{stale, orphan} {
+		if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale ticket temp remains: %s: %v", name, err)
+		}
 	}
 }
 
