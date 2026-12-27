@@ -86,7 +86,7 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]s
 		// The jitter spreads reads when several processes are held at once.
 		poll := rushHoldPoll - rushHoldPoll/5 + rand.N(rushHoldPoll*2/5)
 		if err := pause.For(ctx, poll); err != nil {
-			return []stats.WaitSpan{stats.NewWaitSpan(from, time.Now(), WhyQuiet)}, err
+			return []stats.WaitSpan{stats.NewWaitSpan(from, time.Now(), WhyQuiet)}, fmt.Errorf("waiting for the end of quiet mode: %w", err)
 		}
 		state = w.freshHold(state.rush)
 	}
