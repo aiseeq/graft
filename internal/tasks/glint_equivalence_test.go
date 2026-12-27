@@ -14,7 +14,7 @@ import (
 )
 
 func TestGlintExternalInputs(t *testing.T) {
-	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "markdown_code_text", "markdown_linked_document", "markdown_code_block", "markdown_linked_root", "markdown_unlisted", "parent_config", "gowork_off", "goenv_gowork_off", "worktree", "worktree_git_link", "clean"} {
+	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "markdown_code_text", "markdown_linked_document", "markdown_code_block", "markdown_linked_root", "markdown_unlisted", "parent_config", "config_link", "gowork_off", "goenv_gowork_off", "worktree", "worktree_git_link", "clean"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			root := filepath.Join(t.TempDir(), "projectA")
@@ -179,6 +179,13 @@ func TestGlintExternalInputs(t *testing.T) {
 				file("../.glint.yaml", "settings:\n  exclude: [\"**/*.md\"]\n")
 				file("../projectA-notes.md", "Notes\n")
 				file("README.md", "[notes](../projectA-notes.md)\n")
+			case "config_link":
+				file("../projectA-glint.yaml", "settings:\n  exclude: [\"**/*.md\"]\n")
+				file("../projectA-notes.md", "Notes\n")
+				file("README.md", "[notes](../projectA-notes.md)\n")
+				if err := os.Symlink("../projectA-glint.yaml", filepath.Join(root, ".glint.yaml")); err != nil {
+					t.Fatal(err)
+				}
 			case "markdown_unlisted":
 				// A glint without md-links cannot say what the links name.
 				file("README.md", "Notes\n")

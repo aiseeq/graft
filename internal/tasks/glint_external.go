@@ -45,7 +45,7 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 	if why := r.glintGitExcludes(root); why != "" {
 		return why
 	}
-	if why := glintConfigAbove(r.Root); why != "" {
+	if why := glintConfigOutside(root, r.Root); why != "" {
 		return why
 	}
 	if !workOff {
@@ -97,29 +97,36 @@ func glintWorkOff(env func(string) string, configDir string) (off bool, why stri
 	return off, ""
 }
 
-// glintConfigAbove is why the configuration of glint is not in the host copy:
-// without one at the root glint takes the nearest one above it.
-func glintConfigAbove(root string) string {
-	dir, err := filepath.EvalSymlinks(root)
+// glintConfigNames are the names glint looks for its configuration by.
+var glintConfigNames = []string{".glint.yaml", "glint.yaml"}
+
+// glintConfigOutside is why the configuration of glint is not in the host copy:
+// the one at the root is a link out of the tree, or there is none and glint
+// takes the nearest one above it.
+func glintConfigOutside(root *os.Root, path string) string {
+	for _, name := range glintConfigNames {
+		if _, err := root.Stat(name); err == nil {
+			return ""
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "cannot inspect glint configuration: " + err.Error()
+		}
+	}
+	at, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "cannot inspect glint configuration: " + err.Error()
 	}
-	for at := dir; ; at = filepath.Dir(at) {
-		for _, name := range []string{".glint.yaml", "glint.yaml"} {
-			path := filepath.Join(at, name)
-			if _, err := os.Stat(path); err == nil {
-				if at == dir {
-					return ""
-				}
-				return "glint takes its configuration from " + path + ", outside the host copy"
+	for at != filepath.Dir(at) {
+		at = filepath.Dir(at)
+		for _, name := range glintConfigNames {
+			above := filepath.Join(at, name)
+			if _, err := os.Stat(above); err == nil {
+				return "glint takes its configuration from " + above + ", outside the host copy"
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return "cannot inspect glint configuration: " + err.Error()
 			}
 		}
-		if at == filepath.Dir(at) {
-			return ""
-		}
 	}
+	return ""
 }
 
 // glintGitExcludes checks that the tree's info/exclude is no link.
