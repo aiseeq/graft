@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"slices"
-	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -196,7 +195,9 @@ func (r *Runner) ignoredSource(repo *gitx.Repo, name string) (string, error) {
 	return "", nil
 }
 
-func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use stats.Usage, runErr error) {
+// finishCheck records the run of f and reports whether it is kept as a pass of
+// the whole task.
+func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use stats.Usage, runErr error) bool {
 	c := f.check
 	if runErr != nil { //nolint:silent-error-handling // Persist the failed result so task history reflects the command failure.
 		c.Result = stats.ResultFail
@@ -212,11 +213,12 @@ func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use s
 	}
 	if err := r.keepCheck(ctx, f.task, args, c, use); err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", f.task, err)
-		return
+		return false
 	}
 	if f.rerunPriority && c.RerunOf != "" && len(c.RerunMissed) == 0 {
 		f.rerun.releaseClaim(r)
 	}
+	return r.Config.RecordsRuns(f.task) && c.Result == stats.ResultPass && c.Full && c.IgnoredSource == ""
 }
 
 func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *checkRun, use stats.Usage) error {
@@ -257,8 +259,9 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 			return err
 		}
 	}
-	e := taskcache.Entry{Record: &c.Record, Task: name, Project: r.project(), Time: time.Now(), Parts: key.parts,
-		WallS: use.Wall.Seconds(), UserS: use.User.Seconds(), SysS: use.Sys.Seconds()}
+	e := r.cacheEntry(name)
+	e.Record, e.Parts = &c.Record, key.parts
+	e.WallS, e.UserS, e.SysS = use.Wall.Seconds(), use.User.Seconds(), use.Sys.Seconds()
 	return taskcache.Store(dir, key.id, e)
 }
 

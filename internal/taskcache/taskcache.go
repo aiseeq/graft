@@ -46,6 +46,8 @@ type Entry struct {
 	WallS   float64   `json:"wall_s"`
 	UserS   float64   `json:"user_s"`
 	SysS    float64   `json:"sys_s"`
+	// CoveredBy is the full task whose pass this is, kept for another task.
+	CoveredBy string `json:"covered_by,omitempty"`
 	// Parts are hashes of the components of the key, used to explain a miss.
 	Parts map[string]string `json:"parts,omitempty"`
 }
