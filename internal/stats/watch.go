@@ -141,7 +141,7 @@ func WatchLoad() *LoadWatch {
 		}()
 		t := time.NewTicker(loadInterval)
 		defer t.Stop()
-		for {
+		for last := false; ; {
 			load, err := loadavg.Read()
 			w.mu.Lock()
 			if err != nil {
@@ -155,9 +155,12 @@ func WatchLoad() *LoadWatch {
 				w.sample.LoadKnown = true
 			}
 			w.mu.Unlock()
+			if last {
+				return
+			}
 			select {
 			case <-w.stop:
-				return
+				last = true
 			case <-t.C:
 			}
 		}
@@ -381,6 +384,18 @@ func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 	var writes writeRate
 	defer func() { s.PeakWrite, s.PeakKnown = writes.peak, writes.known }()
 	var loadAt time.Time
+	readLoad := func() {
+		load, err := p.load()
+		if err != nil {
+			s.LoadErr = err
+			return
+		}
+		if !s.LoadKnown {
+			s.LoadStart = load
+		}
+		s.LoadMax = max(s.LoadMax, load)
+		s.LoadKnown = true
+	}
 	for first := true; ; first = false {
 		next := p.treeEvery
 		if time.Since(start) >= briskPeriod {
@@ -402,25 +417,18 @@ func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 		// A little early: a timer's drift must not skip a turn.
 		if s.LoadErr == nil && p.loadEvery > 0 && (first || time.Since(loadAt) >= p.loadEvery-watchInterval/2) {
 			loadAt = time.Now()
-			load, err := p.load()
-			if first {
-				s.LoadStart = load
-			}
-			if err == nil {
-				if !s.LoadKnown {
-					s.LoadStart = load
-				}
-				s.LoadMax = max(s.LoadMax, load)
-				s.LoadKnown = true
-			} else {
-				s.LoadErr = err
-			}
+			readLoad()
 		}
 		if s.TreeErr != nil && (s.LoadErr != nil || p.loadEvery == 0) {
 			return s
 		}
 		select {
 		case <-stop:
+			// The load of the time since the last turn, and of a step shorter
+			// than one.
+			if s.LoadErr == nil && p.loadEvery > 0 {
+				readLoad()
+			}
 			return s
 		case <-time.After(next):
 		}

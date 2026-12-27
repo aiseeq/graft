@@ -362,7 +362,7 @@ func TestStatsRecordTheMachineLoad(t *testing.T) {
 	loadavg := filepath.Join(t.TempDir(), "loadavg")
 	writeFile(t, loadavg, "3.50 2.00 1.00 1/400 1234\n")
 	f, statsFile := statsRepo(t, "tasks:\n  noisy:\n    run:\n      - "+helperStep("ok")+
-		"\n      - sh: 'sleep 0.5; echo 30.25 20.00 10.00 1/400 1234 > "+loadavg+"; sleep 0.5'\n")
+		"\n      - sh: 'sleep 0.5; echo 30.25 20.00 10.00 1/400 1234 > "+loadavg+".new; mv "+loadavg+".new "+loadavg+"'\n")
 	f.env = append(f.env, "GRAFT_LOADAVG="+loadavg)
 	f.mustGraft("noisy")
 	lines := resourceStats(readStats(t, statsFile))

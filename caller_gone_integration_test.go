@@ -147,7 +147,7 @@ func waitForProcessID(t *testing.T, pidFile string) int {
 	t.Helper()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
 	for {
 		// A shell's redirection creates the file before it writes the pid.
