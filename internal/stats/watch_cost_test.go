@@ -16,11 +16,11 @@ func TestWatchReadsNoMoreThanItNeeds(t *testing.T) {
 		cost                 time.Duration
 		trees, loads         int
 	}{
-		"a step here":               {watchInterval, loadInterval, nil, 0, 71, 31},
-		"a tree that costs 40 ms":   {watchInterval, loadInterval, nil, 40 * time.Millisecond, 15, 15},
-		"a tree that costs 1 s":     {watchInterval, loadInterval, nil, time.Second, 6, 6},
+		"a step here":               {watchInterval, loadInterval, nil, 0, 71, 32},
+		"a tree that costs 40 ms":   {watchInterval, loadInterval, nil, 40 * time.Millisecond, 15, 16},
+		"a tree that costs 1 s":     {watchInterval, loadInterval, nil, time.Second, 6, 7},
 		"a client of another host":  {clientInterval, 0, nil, 0, 7, 0},
-		"no tree, the load goes on": {watchInterval, loadInterval, ErrNoTree, 0, 1, 31},
+		"no tree, the load goes on": {watchInterval, loadInterval, ErrNoTree, 0, 1, 32},
 		"a client without a tree":   {clientInterval, 0, ErrNoTree, 0, 1, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -49,4 +49,26 @@ func TestWatchReadsNoMoreThanItNeeds(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestWatchReadsTheLoadAtTheEnd: a load that rose after the last turn is in
+// the peak of the step, however short the step is.
+func TestWatchReadsTheLoadAtTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		load := 3.5
+		p := sampler{
+			watchInterval, loadInterval,
+			func(int, bool) (treeNow, error) { return treeNow{}, nil },
+			func() (float64, error) { return load, nil },
+		}
+		stop, got := make(chan struct{}), make(chan Sample, 1)
+		go func() { got <- p.run(1, stop) }()
+		time.Sleep(loadInterval / 2)
+		synctest.Wait()
+		load = 30.25
+		close(stop)
+		if s := <-got; s.LoadStart != 3.5 || s.LoadMax != 30.25 || !s.LoadKnown || s.LoadErr != nil {
+			t.Errorf("load %+v, want from 3.5 to 30.25", s)
+		}
+	})
 }

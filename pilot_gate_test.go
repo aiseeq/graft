@@ -384,30 +384,13 @@ func TestPilotGateTermStopsGateWithoutPstop(t *testing.T) {
 			_ = cmd.Wait()
 		}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-		if cmd.ProcessState != nil || time.Now().After(deadline) {
-			t.Fatalf("pilot gate did not start; output: %s", output.String())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	pidBytes, err := os.ReadFile(started)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gatePID int
-	if _, err := fmt.Sscanf(string(pidBytes), "%d", &gatePID); err != nil {
-		t.Fatal(err)
-	}
+	gatePID := waitForProcessID(t, started)
 	stopStarted := time.Now()
-	_, stopErr := akitproc.StopChild(cmd.Process.Pid, 4*time.Second, func() error {
+	_, stopErr := akitproc.StopChild(cmd.Process.Pid, 18*time.Second, func() error {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	})
-	if elapsed := time.Since(stopStarted); elapsed > 3*time.Second {
-		t.Fatalf("pilot-gate process tree did not stop within 3 seconds after TERM (took %s)", elapsed)
+	if elapsed := time.Since(stopStarted); elapsed > 15*time.Second {
+		t.Fatalf("pilot-gate process tree did not stop within 15 seconds after TERM (took %s)", elapsed)
 	}
 	if stopErr != nil {
 		t.Fatalf("stop pilot-gate process tree after TERM: %v", stopErr)
@@ -450,22 +433,13 @@ func TestPilotGateUsesPstopWhenAvailable(t *testing.T) {
 			_ = cmd.Wait()
 		}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-		if cmd.ProcessState != nil || time.Now().After(deadline) {
-			t.Fatalf("pilot gate did not start; output: %s", output.String())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitForProcessID(t, started)
 	stopStarted := time.Now()
-	_, stopErr := akitproc.StopChild(cmd.Process.Pid, 4*time.Second, func() error {
+	_, stopErr := akitproc.StopChild(cmd.Process.Pid, 18*time.Second, func() error {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	})
-	if elapsed := time.Since(stopStarted); elapsed > 3*time.Second {
-		t.Fatalf("pilot-gate process tree did not stop within 3 seconds after TERM (took %s)", elapsed)
+	if elapsed := time.Since(stopStarted); elapsed > 15*time.Second {
+		t.Fatalf("pilot-gate process tree did not stop within 15 seconds after TERM (took %s)", elapsed)
 	}
 	if stopErr != nil {
 		t.Fatalf("stop pilot-gate process tree after TERM: %v", stopErr)

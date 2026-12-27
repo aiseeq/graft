@@ -24,6 +24,7 @@ func fakeSecrets() map[string]string {
 		"aws":       "id = AKIA" + strings.Repeat("D", 16),
 		"sk_live":   `"sk_live_` + strings.Repeat("e", 24) + `"`,
 		"jwt":       `"eyJ` + strings.Repeat("f", 20) + ".ey" + "J" + strings.Repeat("g", 20) + "." + strings.Repeat("h", 20) + `"`,
+		"jwtspace":  `"eyJ` + strings.Repeat("f", 20) + ".ew" + "og" + strings.Repeat("g", 20) + "." + strings.Repeat("h", 20) + `"`,
 		"sk_test":   `"sk_test_` + strings.Repeat("e", 24) + `"`,
 		"rk_live":   `"rk_live_` + strings.Repeat("e", 24) + `"`,
 		"google":    "key=AI" + "za" + strings.Repeat("Ab3-_", 7),
