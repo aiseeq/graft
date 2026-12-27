@@ -146,6 +146,9 @@ func (c *Config) validateCacheCoveredBy() error {
 		if !t.Cache.CanSkip() {
 			return fmt.Errorf("tasks.%s.cache.covered_by: %s has skip: false and always runs", name, name)
 		}
+		if t.Remote != nil && !*t.Remote {
+			return fmt.Errorf("tasks.%s.cache.covered_by: %s has remote: false and must run on this machine itself", name, name)
+		}
 		if c.verifyNames(name) {
 			return fmt.Errorf("tasks.%s.cache.covered_by: verify needs a run of %s itself, remove covered_by or take the task out of verify", name, name)
 		}

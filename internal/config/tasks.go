@@ -164,6 +164,8 @@ type Task struct {
 	// WithArgs is the other target of a command alias. The task itself
 	// has the settings of the no-argument target, including for inline use.
 	WithArgs string `yaml:"-" json:",omitempty"`
+	// Plain is the target of the alias without arguments.
+	Plain string `yaml:"-" json:"-"`
 	// Args is required when the task refuses to run without arguments.
 	Args string `yaml:"args"`
 	// Usage describes the arguments, for help and errors.
@@ -532,7 +534,7 @@ func (c *Config) resolveTaskAliases() error {
 			return fmt.Errorf("tasks.%s: need two ordinary tasks, %q accepting no arguments and %q taking {args}", name, a[1], a[2])
 		}
 		resolved := *plain
-		resolved.WithArgs, resolved.Desc, resolved.Usage = a[2], t.Desc, t.Usage
+		resolved.Plain, resolved.WithArgs, resolved.Desc, resolved.Usage = a[1], a[2], t.Desc, t.Usage
 		aliases[name] = &resolved
 	}
 	maps.Copy(c.Tasks, aliases)

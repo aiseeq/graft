@@ -1655,11 +1655,12 @@ when `full` passed whole, without arguments, on the same tree and with the same
 inputs of the quick task. graft cannot compare the tests, so `full` has to run
 all of the quick one, and what `full` itself skips is not checked: a
 `-short`-only test or a file with `//go:build !race` is not covered by
-`go test -race ./...`. A quick task that failed runs until it passes itself. One
-that names `GRAFT_COMMIT_MESSAGE_FILE` or `GRAFT_GATE_BASE` always runs, and one
-with `remote: false` is covered only by a `full` that ran on this machine. Where
-`full` runs through a choice by arguments, name the choice: the pass is kept
-under its name. A task of `verify` cannot have `covered_by`.
+`go test -race ./...`. A quick task that failed runs until it passes itself, and
+the pass of `full` counts only while a run of `full` itself would be skipped by
+it. Neither task may name `GRAFT_COMMIT_MESSAGE_FILE` or `GRAFT_GATE_BASE`, or
+the quick one always runs. Where `full` runs through a choice by arguments, name
+the choice: the pass is kept under its name. A task of `verify` or one with
+`remote: false` cannot have `covered_by`.
 
 ```yaml
 lint:

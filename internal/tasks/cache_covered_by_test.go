@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,13 +48,24 @@ func wantCovered(t *testing.T, p *recordProject, want bool, configure func(*Runn
 	}
 }
 
-func cacheDir(t *testing.T) string {
+// kept counts the entries of the project in the cache with a prefix.
+func kept(t *testing.T, p *recordProject, prefix string) int {
 	t.Helper()
 	dir, err := taskcache.Dir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dir
+	names, err := filepath.Glob(filepath.Join(dir, prefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, name := range names {
+		if strings.Contains(readTestFile(t, name), p.root) {
+			n++
+		}
+	}
+	return n
 }
 
 func TestCacheCoveredBy(t *testing.T) {
@@ -119,17 +131,23 @@ func TestCacheCoveredByFailedQuickRuns(t *testing.T) {
 		args []string
 	}{
 		"whole":     {coveredByTasks, nil},
-		"recorded":  {strings.Replace(coveredByTasks, "  quick:\n", "  quick:\n    tests: go\n", 1), nil},
+		"recorded":  {strings.Replace(strings.Replace(coveredByTasks, "  quick:\n", "  quick:\n    tests: go\n", 1), "sh: '", "sh: 'cat .git/events; ", 1), nil},
 		"arguments": {strings.Replace(coveredByTasks, "test ! -e .git/broken'", "test ! -e .git/broken # {args}'", 1), []string{"x"}},
 		"dep":       {strings.Replace(coveredByTasks, "  quick:\n", "  dep: {run: [{sh: 'test ! -e .git/broken'}]}\n  quick:\n    deps: [dep]\n", 1), nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newRecordProject(t, tc.body)
+			p.write(".git/events", `{"Action":"pass","Package":"projectA/a","Test":"TestA"}
+{"Action":"pass","Package":"projectA/a"}
+`)
 			p.write(".git/broken", "")
 			if out, err := coveredByRun(t, p, "quick", tc.args, nil); err == nil {
 				t.Fatalf("quick passed:\n%s", out)
 			}
 			p.run("full", false, nil)
+			if n := kept(t, p, "cover-"); n != 0 {
+				t.Fatalf("full covers a failed quick task %d times", n)
+			}
 			if out, err := coveredByRun(t, p, "quick", nil, nil); err == nil {
 				t.Fatalf("a failed quick task is skipped:\n%s", out)
 			}
@@ -138,8 +156,8 @@ func TestCacheCoveredByFailedQuickRuns(t *testing.T) {
 			}
 			wantCovered(t, p, false, nil)
 			p.run("quick", true, nil)
-			if names, err := filepath.Glob(filepath.Join(cacheDir(t), "failed-*")); err != nil || len(names) != 0 {
-				t.Fatalf("a passed quick task keeps its failure: %v, %v", names, err)
+			if n := kept(t, p, "failed-"); n != 0 {
+				t.Fatalf("a passed quick task keeps %d failures", n)
 			}
 		})
 	}
@@ -189,6 +207,141 @@ func TestCacheCoveredByGateBase(t *testing.T) {
 	wantCovered(t, p, false, base)
 }
 
+// TestCacheCoveredByFullOfNow: the pass of full has to count still, on this
+// tree and with what only full depends on.
+func TestCacheCoveredByFullOfNow(t *testing.T) {
+	t.Run("full failed since", func(t *testing.T) {
+		for _, tests := range []string{"", "    tests: go\n"} {
+			p := newRecordProject(t, strings.Replace(coveredByTasks, "  full:\n    cache: {}\n    run: [[true]]", "  full:\n"+tests+"    cache: {}\n    run: [{sh: 'cat .git/events; test ! -e .git/fail'}]", 1))
+			p.write(".git/events", `{"Action":"pass","Package":"projectA/a","Test":"TestA"}
+{"Action":"pass","Package":"projectA/a"}
+`)
+			p.run("full", false, nil)
+			wantCovered(t, p, true, nil)
+			p.write(".git/fail", "")
+			if out, err := coveredByRun(t, p, "full", nil, func(r *Runner) { r.NoCache = true }); err == nil {
+				t.Fatalf("full passed:\n%s", out)
+			}
+			wantCovered(t, p, false, nil)
+		}
+	})
+	t.Run("input of full", func(t *testing.T) {
+		p := newRecordProject(t, strings.Replace(coveredByTasks, "cache: {}", "cache: {env: [ONLY]}", 1))
+		t.Setenv("ONLY", "a")
+		p.run("full", false, nil)
+		wantCovered(t, p, true, nil)
+		t.Setenv("ONLY", "")
+		wantCovered(t, p, false, nil)
+	})
+	t.Run("pass of full with other inputs of both", func(t *testing.T) {
+		p := newRecordProject(t, strings.Replace(strings.Replace(coveredByTasks, "cache: {}", "cache: {env: [ONLY]}", 1),
+			"covered_by: [full]", "covered_by: [full], env: [QUICK_INPUT]", 1))
+		for _, run := range [][2]string{{"a", "1"}, {"b", "2"}} {
+			t.Setenv("ONLY", run[0])
+			t.Setenv("QUICK_INPUT", run[1])
+			p.run("full", false, nil)
+			wantCovered(t, p, true, nil)
+		}
+		t.Setenv("QUICK_INPUT", "1")
+		wantCovered(t, p, false, nil)
+	})
+	t.Run("full reads the base of the gate", func(t *testing.T) {
+		p := newRecordProject(t, strings.Replace(coveredByTasks, "run: [[true]]", "run: [{sh: 'echo $GRAFT_GATE_BASE'}]", 1))
+		base := func(r *Runner) { r.GateBase = "v1.0.0" }
+		p.run("full", false, base)
+		wantCovered(t, p, false, base)
+	})
+}
+
+// TestCacheCoveredBySpoiledSource: full may read an ignored source on purpose;
+// the quick task does not name it, and its pass would not count.
+func TestCacheCoveredBySpoiledSource(t *testing.T) {
+	p := newRecordProject(t, strings.Replace(coveredByTasks, "cache: {}", "cache: {files: [hidden.go]}", 1)+"  put: {run: [{install: bin/tool, to: '~/bin/tool'}]}\n")
+	p.write(".git/info/exclude", "hidden.go\n")
+	p.write("hidden.go", "package hidden\n")
+	p.run("full", false, nil)
+	if n := kept(t, p, "cover-"); n != 0 {
+		t.Fatalf("a pass with an ignored source covers %d tasks", n)
+	}
+	wantCovered(t, p, false, nil)
+}
+
+// TestCacheCoveredByFailureKeys: a failure is of the inputs the quick task ran
+// with, also when it wrote into the tree, and only a pass that counts ends it.
+func TestCacheCoveredByFailureKeys(t *testing.T) {
+	fails := func(t *testing.T, p *recordProject, name string, args ...string) {
+		t.Helper()
+		p.write(".git/broken", "")
+		if out, err := coveredByRun(t, p, name, args, nil); err == nil {
+			t.Fatalf("%s passed:\n%s", name, out)
+		}
+	}
+	remove := func(t *testing.T, p *recordProject, name string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(p.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, report := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the task writes into the tree, its file left %t", report), func(t *testing.T) {
+			p := newRecordProject(t, strings.Replace(coveredByTasks, "echo run >> .git/ran", "echo trace > report.txt", 1))
+			fails(t, p, "quick")
+			if !report {
+				remove(t, p, "report.txt")
+			}
+			p.run("full", false, nil)
+			remove(t, p, ".git/broken")
+			wantCovered(t, p, false, nil)
+		})
+	}
+	t.Run("a pass that does not count", func(t *testing.T) {
+		p := newRecordProject(t, coveredByTasks+"  put: {run: [{install: bin/tool, to: '~/bin/tool'}]}\n")
+		p.write(".git/info/exclude", "hidden.go\n")
+		fails(t, p, "quick")
+		remove(t, p, ".git/broken")
+		p.write("hidden.go", "package hidden\n")
+		wantCovered(t, p, false, nil)
+		remove(t, p, "hidden.go")
+		p.run("full", false, nil)
+		wantCovered(t, p, false, nil)
+	})
+	t.Run("a failure after the pass of full", func(t *testing.T) {
+		p := newRecordProject(t, strings.Replace(coveredByTasks, "test ! -e .git/broken'", "test ! -e .git/broken # {args}'", 1))
+		p.run("full", false, nil)
+		wantCovered(t, p, true, nil)
+		fails(t, p, "quick", "x")
+		remove(t, p, ".git/broken")
+		wantCovered(t, p, false, nil)
+	})
+	t.Run("a passed part", func(t *testing.T) {
+		p := newRecordProject(t, strings.Replace(coveredByTasks, "test ! -e .git/broken'", "test ! -e .git/broken # {args}'", 1))
+		fails(t, p, "quick")
+		remove(t, p, ".git/broken")
+		if out, err := coveredByRun(t, p, "quick", []string{"x"}, nil); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		p.run("full", false, nil)
+		wantCovered(t, p, false, nil)
+	})
+	for name, args := range map[string][]string{"quick": {"x"}, "quick-full": nil} {
+		t.Run("choice, "+name, func(t *testing.T) {
+			p := newRecordProject(t, `tasks:
+  quick: {run: [['{task}', quick-full, quick-selected, '{args}']]}
+  quick-full: {cache: {covered_by: [full]}, run: [{sh: 'test ! -e .git/broken'}]}
+  quick-selected: {run: [{sh: 'test ! -e .git/broken # {args}'}]}
+  full: {cache: {}, run: [[true]]}
+`)
+			fails(t, p, name, args...)
+			p.run("full", false, nil)
+			remove(t, p, ".git/broken")
+			wantCovered(t, p, false, nil)
+			if out, err := coveredByRun(t, p, "quick-full", nil, nil); err != nil || strings.Contains(out, "covered by") {
+				t.Fatalf("quick-full: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
 // TestCacheCoveredByPartialFull: a run of full that did not run every test
 // covers nothing.
 func TestCacheCoveredByPartialFull(t *testing.T) {
@@ -209,22 +362,6 @@ func TestCacheCoveredByPartialFull(t *testing.T) {
 			t.Fatalf("full run recorded as full=%t, want %t", full, want)
 		}
 		wantCovered(t, p, want, nil)
-	}
-}
-
-// TestCacheCoveredByAnotherMachine: a quick task that has to run here is not
-// covered by a full one that ran elsewhere.
-func TestCacheCoveredByAnotherMachine(t *testing.T) {
-	const host = "remote_heavy: {host: hostA, up: [/bin/true], run: [env], when: always}\n"
-	for name, here := range map[string]string{"anywhere": "", "remote: false": "    remote: false\n"} {
-		t.Run(name, func(t *testing.T) {
-			body := strings.Replace(coveredByTasks, "  quick:\n", "  quick:\n"+here, 1)
-			p := newRecordProject(t, host+strings.Replace(body, "  full:\n", "  full:\n    heavy: true\n    remote: true\n", 1))
-			if out := p.run("full", false, nil); !strings.Contains(out, "on hostA") {
-				t.Fatalf("full did not run on the host:\n%s", out)
-			}
-			wantCovered(t, p, here == "", nil)
-		})
 	}
 }
 
@@ -297,12 +434,17 @@ tasks:
 		"plain":       {false, "", "<>"},
 		"--no-cache":  {true, "", "<1>"},
 		"environment": {false, "true", "<true>"},
+		"task":        {true, "", "<0>"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.env != "" {
 				t.Setenv(NoCacheEnv, tc.env)
 			}
-			p := newRecordProject(t, body)
+			config := body
+			if name == "task" {
+				config = strings.Replace(body, "{heavy: true,", "{env: {GRAFT_NO_CACHE: '0'}, heavy: true,", 1)
+			}
+			p := newRecordProject(t, config)
 			out, err := coveredByRun(t, p, "outer", nil, func(r *Runner) { r.NoCache, r.NoCacheInSteps = tc.flag, tc.flag })
 			if err != nil || !strings.Contains(out, "nested no-cache: "+tc.want) {
 				t.Fatalf("%v, want %s:\n%s", err, tc.want, out)
