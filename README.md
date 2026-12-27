@@ -3213,12 +3213,14 @@ These run on what a commit stages, in `graft commit`, `graft check` and the
 [pre-commit hook](#hooks). Exceptions are set under `checks` in
 [.graft.yaml](#graftyaml).
 
-- **Secrets**: private keys in PEM, AWS key ids, `PGPASSWORD=`, quoted
-  `sk_live_`, `re_` and `GOCSPX-` keys and JWTs, tokens of GitHub (`ghp_`,
-  `github_pat_`), Anthropic (`sk-ant-`), OpenAI projects (`sk-proj-`), Slack
-  (`xoxb-`, `xoxp-`, `xapp-`, `xwfp-`) and Telegram bots, and
-  `extra_patterns`. Secret file names are refused too: `.env` and `.env.*` (not `.env.example`, `.env.sample`,
-  `.env.template`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*` and
+- **Secrets**: private keys in PEM, AWS key ids, `PGPASSWORD=`, Google keys
+  (`AIza`), quoted `re_` and `GOCSPX-` keys, Stripe keys (`sk_live_`,
+  `sk_test_`, `rk_live_`, `rk_test_`) and JWTs, tokens of GitHub (`ghp_`,
+  `github_pat_`), GitLab (`glpat-`), Anthropic (`sk-ant-`), OpenAI projects
+  (`sk-proj-`), Slack (`xoxb-`, `xoxp-`, `xoxo-`, `xapp-`, `xwfp-`) and
+  Telegram bots, and `extra_patterns`. Secret file names are refused too:
+  `.env` and `.env.*` (not the templates `.example`, `.sample`, `.template` and
+  `.dist`, also of one environment: `.env.production.example`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*` and
   `id_ed25519*` (not `*.pub`). A finding names the place and the kind, never the
   value. `checks.secrets.exceptions` exempts a path from both. Binary files and
   files committed earlier are not scanned.

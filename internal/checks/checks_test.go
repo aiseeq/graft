@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/secretmask"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -22,7 +23,11 @@ func fakeSecrets() map[string]string {
 		"pgpass":    "PGPASSWORD=" + strings.Repeat("c", 24),
 		"aws":       "id = AKIA" + strings.Repeat("D", 16),
 		"sk_live":   `"sk_live_` + strings.Repeat("e", 24) + `"`,
-		"jwt":       `"eyJ` + strings.Repeat("f", 20) + "." + strings.Repeat("g", 20) + "." + strings.Repeat("h", 20) + `"`,
+		"jwt":       `"eyJ` + strings.Repeat("f", 20) + ".ey" + "J" + strings.Repeat("g", 20) + "." + strings.Repeat("h", 20) + `"`,
+		"sk_test":   `"sk_test_` + strings.Repeat("e", 24) + `"`,
+		"rk_live":   `"rk_live_` + strings.Repeat("e", 24) + `"`,
+		"google":    "key=AI" + "za" + strings.Repeat("Ab3-_", 7),
+		"gitlab":    "token: gl" + "pat-" + strings.Repeat("Ab3", 8),
 		"extra":     "token_abcdefghij",
 		"github":    "token: gh" + "p_" + strings.Repeat("aB3", 12),
 		"ghpat":     "github_" + "pat_11" + strings.Repeat("Ab3", 25),
@@ -133,8 +138,8 @@ func TestSecretsStagedFilenames(t *testing.T) {
 	marker := "synthetic" + "_sensitive_marker_" + "never_print"
 	for _, name := range []string{
 		"added/.env", "service/.env.production", "x.pem", "x.key", "cert.p12", "cert.pfx",
-		"id_rsa", "id_rsa_backup", "id_ed25519", "secrets/.env.excluded",
-		".env.example", ".env.sample", ".env.template", "id_ed25519.pub",
+		"id_rsa", "id_rsa_backup", "id_ed25519", "secrets/.env.excluded", ".env.local", ".env.example.local",
+		".env.dist", ".env.production.example", ".env.example", ".env.sample", ".env.template", "id_ed25519.pub",
 		"upper/.ENV", "X.PEM", "ID_RSA", "ID_ED25519", ".ENV.EXAMPLE", "ID_RSA.PUB", "ID_ED25519.PUB",
 	} {
 		write(name, marker)
@@ -160,6 +165,7 @@ func TestSecretsStagedFilenames(t *testing.T) {
 	want := []string{
 		"added/.env", "service/.env.production", "x.pem", "x.key", "cert.p12", "cert.pfx",
 		"id_rsa", "id_rsa_backup", "id_ed25519", "upper/.ENV", "X.PEM", "ID_RSA", "ID_ED25519",
+		".env.local", ".env.example.local",
 	}
 	for _, name := range want {
 		f, ok := findings[name]
@@ -169,7 +175,7 @@ func TestSecretsStagedFilenames(t *testing.T) {
 	}
 	for _, name := range []string{
 		".env.example", ".env.sample", ".env.template", "id_ed25519.pub", "secrets/.env.excluded",
-		".ENV.EXAMPLE", "ID_RSA.PUB", "ID_ED25519.PUB",
+		".env.dist", ".env.production.example", ".ENV.EXAMPLE", "ID_RSA.PUB", "ID_ED25519.PUB",
 	} {
 		if f, ok := findings[name]; ok {
 			t.Errorf("unexpected finding for %s: %v", name, f)
@@ -224,6 +230,19 @@ func TestNames(t *testing.T) {
 	} {
 		if got := gitx.NamesCommit(msg, sha); got != want {
 			t.Errorf("gitx.NamesCommit(%q) = %v, want %v", msg, got, want)
+		}
+	}
+}
+
+// A description here is of a kind akit has.
+func TestSecretKindNames(t *testing.T) {
+	kinds := map[string]bool{}
+	for _, kind := range secretmask.Kinds() {
+		kinds[kind.Name] = true
+	}
+	for name := range secretKindNames {
+		if !kinds[name] {
+			t.Errorf("a description of %q, which is no kind", name)
 		}
 	}
 }

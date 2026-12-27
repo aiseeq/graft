@@ -14,6 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/taskstate"
+
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -294,7 +296,7 @@ func chooseJournalTicketNamed(tickets []journalTicket, msg, branch, root string)
 
 // ticketNamedIn is ticketNameIn for an open ticket, "" for a closed one.
 func ticketNamedIn(ticket journalTicket, text string) string {
-	if ticketClosed(ticket.Status) {
+	if taskstate.ClosedStatus(ticket.Status) {
 		return ""
 	}
 	return ticketNameIn(ticket, text)
@@ -491,9 +493,4 @@ func parseJournalTickets(data []byte) ([]journalTicket, error) {
 	default:
 		return nil, fmt.Errorf("expected array or tickets object")
 	}
-}
-
-func ticketClosed(status string) bool {
-	s := strings.ToLower(strings.TrimSpace(status))
-	return s == "готово" || s == "закрыт" || s == "закрыта" || s == "закрыто" || s == "closed" || s == "done" || s == "отклонён" || s == "отклонена" || s == "отклонено" || s == "rejected"
 }

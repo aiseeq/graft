@@ -2,11 +2,15 @@ package checks
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+
+	"github.com/aiseeq/akit/v2/secretmask"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 )
@@ -45,45 +49,55 @@ func (f Finding) String() string {
 }
 
 type secretPattern struct {
-	name string
-	re   *regexp.Regexp
+	name    string
+	needles []string // one of them is in every match; empty: any text may match
+	re      *regexp.Regexp
 }
 
-// builtinSecrets are credential formats with a recognisable shape. Quoted
-// forms are required where the bare prefix is common in ordinary text.
-var builtinSecrets = []secretPattern{
-	{"PEM private key", regexp.MustCompile(`-----BEGIN (RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----`)},
-	{"API key (re_...)", regexp.MustCompile(`['"]re_[A-Za-z0-9_-]{20,}['"]`)},
-	{"OAuth client secret (GOCSPX-...)", regexp.MustCompile(`['"]GOCSPX-[A-Za-z0-9_-]{20,}['"]`)},
-	{"PGPASSWORD assignment", regexp.MustCompile(`PGPASSWORD=[A-Za-z0-9_./+=-]{20,}`)},
-	{"AWS access key id", regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
-	{"live secret key (sk_live_...)", regexp.MustCompile(`['"]sk_live_[A-Za-z0-9]{20,}['"]`)},
-	{"JWT literal", regexp.MustCompile(`['"]eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}['"]`)},
-	// Tokens with a provider prefix stand out unquoted: the body's length
-	// keeps names like ghp_token or sk-ant-example out.
-	{"GitHub token (ghp_...)", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b`)},
-	{"GitHub token (github_pat_...)", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{60,}`)},
-	{"Anthropic API key (sk-ant-...)", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{40,}`)},
-	{"OpenAI project key (sk-proj-...)", regexp.MustCompile(`\bsk-proj-[A-Za-z0-9_-]{40,}`)},
-	// Slack: bot, user, refresh (xoxe), app-level (xapp, rotated xoxe.xapp)
-	// and workflow (xwfp) tokens start the body with digits and end in a
-	// random part of 24 to 64 characters; names and build numbers after these
-	// prefixes have no such part. A token whose secret part is short (an old
-	// user token) is not seen.
-	{"Slack token (xox?-, xapp-, xwfp-...)", regexp.MustCompile(`\b(xox[abcdeprs]|xapp|xwfp)-[0-9]+-([A-Za-z0-9]+-)*[A-Za-z0-9]{20,}`)},
-	// The id of the bot, a colon and exactly 35 characters: no hash has that
-	// length. A URL of the API has bot right before the id.
-	{"Telegram bot token", regexp.MustCompile(`(^|[^A-Za-z0-9]|\bbot)[0-9]{8,10}:[A-Za-z0-9_-]{35}($|[^A-Za-z0-9_-])`)},
+// inText tells whether content may hold a match.
+func (p secretPattern) inText(content []byte) bool {
+	return len(p.needles) == 0 || slices.ContainsFunc(p.needles, func(needle string) bool {
+		return bytes.Contains(content, []byte(needle))
+	})
 }
+
+// secretKindNames says what a finding calls the kinds of akit; one that is not
+// here goes by its own name.
+var secretKindNames = map[string]string{
+	"private-key":  "PEM private key",
+	"resend":       "API key (re_...)",
+	"google":       "Google API key (AIza...)",
+	"google-oauth": "OAuth client secret (GOCSPX-...)",
+	"aws":          "AWS access key id",
+	"stripe":       "Stripe key (sk_live_, rk_live_, sk_test_, rk_test_...)",
+	"jwt":          "JWT literal",
+	"github":       "GitHub token (ghp_, github_pat_...)",
+	"gitlab":       "GitLab token (glpat-...)",
+	"anthropic":    "Anthropic API key (sk-ant-...)",
+	"openai":       "OpenAI project key (sk-proj-...)",
+	"slack":        "Slack token (xox?-, xapp-, xwfp-...)",
+	"telegram":     "Telegram bot token",
+}
+
+// builtinSecrets are credential formats with a recognisable shape, in the
+// forms strict enough to refuse a commit.
+var builtinSecrets = sync.OnceValue(func() []secretPattern {
+	// An assignment is no kind of key, so akit does not have it.
+	patterns := []secretPattern{{"PGPASSWORD assignment", nil, regexp.MustCompile(`PGPASSWORD=[A-Za-z0-9_./+=-]{20,}`)}}
+	for _, kind := range secretmask.Kinds() {
+		patterns = append(patterns, secretPattern{cmp.Or(secretKindNames[kind.Name], kind.Name), kind.Needles, kind.Exact})
+	}
+	return patterns
+})
 
 // Secrets scans staged text files for credentials. Findings name the file,
 // line and kind of secret but never echo the secret itself: the output ends up
 // in terminals, logs and chat transcripts.
 func Secrets(files []StagedFile, cfg config.Secrets) []Finding {
-	patterns := slices.Clone(builtinSecrets)
+	patterns := slices.Clone(builtinSecrets())
 	// A pattern is named by its number: written as a literal it is the secret.
 	for i, re := range cfg.Extra {
-		patterns = append(patterns, secretPattern{fmt.Sprintf("extra pattern %d of checks.secrets.extra_patterns", i+1), re})
+		patterns = append(patterns, secretPattern{fmt.Sprintf("extra pattern %d of checks.secrets.extra_patterns", i+1), nil, re})
 	}
 	var findings []Finding
 	for _, f := range files {
@@ -101,8 +115,12 @@ func Secrets(files []StagedFile, cfg config.Secrets) []Finding {
 		if f.IsBinary() {
 			continue
 		}
+		possible := slices.DeleteFunc(slices.Clone(patterns), func(p secretPattern) bool { return !p.inText(f.Content) })
+		if len(possible) == 0 {
+			continue
+		}
 		for i, line := range bytes.Split(f.Content, []byte("\n")) {
-			for _, p := range patterns {
+			for _, p := range possible {
 				if p.re.Match(line) {
 					findings = append(findings, Finding{Path: f.Path, Line: i + 1, Reason: "possible " + p.name})
 				}
@@ -120,8 +138,7 @@ func SecretFilename(name string) bool {
 	if name == ".env" {
 		return true
 	}
-	if strings.HasPrefix(name, ".env.") &&
-		name != ".env.example" && name != ".env.sample" && name != ".env.template" {
+	if strings.HasPrefix(name, ".env.") && !secretmask.IsEnvTemplate(name) {
 		return true
 	}
 	if strings.HasPrefix(name, "id_rsa") || strings.HasPrefix(name, "id_ed25519") {

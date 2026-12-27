@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+	"github.com/aiseeq/akit/v2/taskstate"
 
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -178,7 +179,7 @@ func (s *enteredCommits) firstIn(e ticketEntry, ticket journalTicket, notes tick
 		}
 	}
 	for sha, c := range s.commits {
-		if (!ticketClosed(ticket.Status) || slices.Contains(e.withheld, sha)) && ticketNameIn(ticket, c.subject+"\n"+c.body) != "" {
+		if (!taskstate.ClosedStatus(ticket.Status) || slices.Contains(e.withheld, sha)) && ticketNameIn(ticket, c.subject+"\n"+c.body) != "" {
 			found = append(found, sha)
 		}
 	}
@@ -275,7 +276,7 @@ func (n *entryNoter) note(ctx context.Context, e ticketEntry) {
 		if ticket.Slug == "" || !ticketInRootTasks(ticket.Path, n.journals.root) {
 			continue
 		}
-		if !entered.sincePrev && !e.alone && ticketClosed(ticket.Status) {
+		if !entered.sincePrev && !e.alone && taskstate.ClosedStatus(ticket.Status) {
 			continue // the whole history came in: old work is no news
 		}
 		id := n.journals.tkID(ticket)

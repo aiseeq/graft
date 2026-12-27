@@ -663,3 +663,17 @@ func TestTicketJournalRealTKEntryNotes(t *testing.T) {
 		t.Errorf("notes = %+v\n%s", notes, f.stderr.String())
 	}
 }
+
+// tk has two closed statuses and writes no synonyms of them.
+func TestClosedTicketIsNotNamed(t *testing.T) {
+	t.Parallel()
+	for status, closed := range map[string]bool{
+		"готово": true, "отклонён": true,
+		"открыт": false, "в работе": false, "на проверке": false, "ждёт": false, "": false, "done": false,
+	} {
+		ticket := journalTicket{Slug: "first-fix", Status: status}
+		if got := ticketNamedIn(ticket, "fix: first-fix is done") == ""; got != closed {
+			t.Errorf("status %q: closed %v, want %v", status, got, closed)
+		}
+	}
+}

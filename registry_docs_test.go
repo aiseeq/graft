@@ -14,6 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/mdfence"
+
 	"github.com/aiseeq/graft/v2/internal/config"
 )
 
@@ -107,7 +109,7 @@ var (
 	docToken   = regexp.MustCompile(`--%[A-Za-z]|--[A-Za-z0-9][A-Za-z0-9-]*(?:=[^\s\]\[|]+)?|-[A-Za-z][A-Za-z0-9-]*(?:=[^\s\]\[|]+)?|%[A-Za-z]|--|<[^>]*>|[A-Za-z0-9_./{}-]+`)
 )
 
-// docExamples yields inline spans and lines of fenced blocks. A fenced line
+// docExamples yields inline spans and lines of code blocks. A line of a block
 // may contain a shell assignment or command before graft.
 func docExamples(source string) []string {
 	var examples []string
@@ -118,24 +120,29 @@ func docExamples(source string) []string {
 		}
 		prose.Reset()
 	}
-	fenced := false
-	for line := range strings.SplitSeq(source, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
-			if !fenced {
-				flush()
-			}
-			fenced = !fenced
+	for _, line := range mdfence.Lines(source) {
+		if line.Kind == mdfence.TextLine {
+			prose.WriteString(line.Raw)
+			prose.WriteByte('\n')
 			continue
 		}
-		if fenced {
-			examples = append(examples, line)
-		} else {
-			prose.WriteString(line)
-			prose.WriteByte('\n')
+		flush()
+		if line.Kind == mdfence.CodeLine {
+			examples = append(examples, line.Raw)
 		}
 	}
 	flush()
 	return examples
+}
+
+func TestDocExamples(t *testing.T) {
+	t.Parallel()
+	const source = "Run `graft a`.\n~~~sh\ngraft b\n~~~\nThen `graft\nc`.\n" +
+		"````\n```\ngraft d\n```\ngraft e\n````\nLast `graft f`.\n"
+	want := []string{"graft a", "graft b", "graft\nc", "```", "graft d", "```", "graft e", "graft f"}
+	if got := docExamples(source); !slices.Equal(got, want) {
+		t.Errorf("examples %q, want %q", got, want)
+	}
 }
 
 func checkDocExample(t *testing.T, entries []registryCommand, source, example string) {
