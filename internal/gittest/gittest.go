@@ -2,6 +2,7 @@
 package gittest
 
 import (
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -74,7 +75,8 @@ func Run(t testing.TB, dir string, args ...string) string {
 // a test process before its raw git commands run.
 func IsolateTestProcess() error {
 	vars, err := gitroot.LocalEnvVars()
-	if err != nil {
+	// A test process without git on its PATH has nothing to keep away from git.
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		return fmt.Errorf("the environment of git in tests: %w", err)
 	}
 	for _, entry := range os.Environ() {
