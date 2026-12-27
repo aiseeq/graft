@@ -34,8 +34,9 @@ type scriptScan struct {
 	seen        map[string]bool
 	currentDirs []workDirs
 	containers  bool
-	namedGo     bool        // it runs a program of go_run.remote
-	texts       []shellText // what was read, for what the program of go_run.remote may need
+	namedGo     bool              // it runs a program of go_run.remote
+	env         map[string]string // of the task, when known
+	texts       []shellText       // what was read, for what the program of go_run.remote may need
 }
 
 // workDirs are the directories a command may run in: the step's and the ones

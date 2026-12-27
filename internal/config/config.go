@@ -66,7 +66,7 @@ type Config struct {
 	Gate        []Step         `yaml:"gate"`
 	GoVet       GoVet          `yaml:"go_vet"`
 	GoFix       GoFix          `yaml:"go_fix"`
-	GoRun       GoRun          `yaml:"go_run"`
+	GoRun       GoRun          `yaml:"go_run" json:",omitzero"`
 	Staticcheck Staticcheck    `yaml:"staticcheck"`
 	GoFmt       GoFmt          `yaml:"go_fmt"`
 	Version     Version        `yaml:"version"`

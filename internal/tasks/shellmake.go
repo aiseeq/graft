@@ -48,7 +48,6 @@ var (
 	makeContinued = regexp.MustCompile(`\\\r?\n\t?`)
 	makeComment   = regexp.MustCompile(`(?m)^[ ]*#.*$`)
 	makeAssign    = regexp.MustCompile(`^(?:(?:export|override|private)\s+)*([^\s:=+?!;#]+)\s*(\?|\+|!|:{1,3})?=\s*(.*)$`)
-	makeExport    = regexp.MustCompile(`(?m)^ *export\s.*$`)
 	makeInclude   = regexp.MustCompile(`(?m)^ *(?:-include|sinclude|include)[ \t]+([^\n#]+)$`)
 	makeShell     = regexp.MustCompile(`\$[({]shell\s`)
 	shellName     = regexp.MustCompile(`^[A-Za-z_]\w*$`)
@@ -72,12 +71,15 @@ func (s *scriptScan) recipes(text string, t shellText) string {
 	t.params = nil
 	if len(s.r.Config.GoRun.Remote) > 0 {
 		m.fromEnv = func(name string) bool {
-			assigned := regexp.MustCompile(`(?:^|\s)` + regexp.QuoteMeta(name) + `=`)
+			if _, set := s.env[name]; set {
+				return true
+			}
+			assigned := regexp.MustCompile(`(?:^|[\s'"])` + regexp.QuoteMeta(name) + `=`)
 			return slices.ContainsFunc(s.texts, func(t shellText) bool { return assigned.MatchString(t.text) })
 		}
-		for _, line := range makeExport.FindAllString(text, -1) {
-			s.texts = append(s.texts, shellText{text: line, dirs: t.dirs})
-		}
+		// Any variable of the text may reach the program: a line of its own
+		// may export it, or all of them.
+		s.texts = append(s.texts, shellText{text: makeComment.ReplaceAllString(text, ""), dirs: t.dirs})
 	}
 	text = makeComment.ReplaceAllString(makeContinued.ReplaceAllString(text, " "), "")
 	m.parse(text)

@@ -166,9 +166,11 @@ func (r *Runner) keepCoverage(ctx context.Context, f *frame, before coverage, ke
 	if f.cut || ctx.Err() != nil {
 		return
 	}
+	// The report may tell of a failure the command hid.
+	failed := runErr != nil || f.check != nil && f.check.Result == stats.ResultFail
 	var err error
 	switch own, covers := before.own[f.task]; {
-	case runErr != nil:
+	case failed:
 		err = r.keepFailure(ctx, f.task, before)
 	case !kept || !before.whole:
 	case covers:
@@ -244,18 +246,18 @@ func (r *Runner) readsGate(name string) bool {
 // sameChoice reports whether the tasks are one: itself, or a choice by
 // arguments and what it chooses from.
 func (r *Runner) sameChoice(a, b string) bool {
-	if a == b {
-		return true
-	}
-	for name, t := range r.Config.Tasks {
-		if t != nil && t.WithArgs != "" {
-			choice := []string{name, t.Plain, t.WithArgs}
-			if slices.Contains(choice, a) && slices.Contains(choice, b) {
-				return true
+	// Several choices may have one plain task.
+	plains := func(task string) []string {
+		all := []string{task}
+		for _, name := range slices.Sorted(maps.Keys(r.Config.Tasks)) {
+			if t := r.Config.Tasks[name]; t != nil && t.WithArgs != "" && (name == task || t.WithArgs == task) {
+				all = append(all, t.Plain)
 			}
 		}
+		return all
 	}
-	return false
+	of := plains(b)
+	return slices.ContainsFunc(plains(a), func(name string) bool { return slices.Contains(of, name) })
 }
 
 // keepCovered keeps the pass of task name for the tasks it covers, under their

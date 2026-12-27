@@ -17,6 +17,16 @@ func goRunRunner(t *testing.T) *Runner {
 	writeTestFile(t, filepath.Join(r.Root, "Makefile"), "check:\n\tgo run ./cmd/check -v\n")
 	writeTestFile(t, filepath.Join(r.Root, "other.mk"), "check:\n\tgo run ./cmd/check -v\nother:\n\tgo run ./cmd/other\n")
 	writeTestFile(t, filepath.Join(r.Root, "exp.mk"), "export DATABASE_URL = postgres://localhost:5432/db\ncheck:\n\tgo run ./cmd/check\n")
+	const url, check = "DATABASE_URL = postgres://localhost:5432/db\n", "check:\n\tgo run ./cmd/check\n"
+	writeTestFile(t, filepath.Join(r.Root, "later.mk"), url+"export DATABASE_URL\n"+check)
+	writeTestFile(t, filepath.Join(r.Root, "all.mk"), ".EXPORT_ALL_VARIABLES:\n"+url+check)
+	writeTestFile(t, filepath.Join(r.Root, "dev.env"), url)
+	writeTestFile(t, filepath.Join(r.Root, "inc.mk"), "include dev.env\nexport\n"+check)
+	writeTestFile(t, filepath.Join(r.Root, "target.mk"), "check: export "+url+check)
+	const root = "#!/bin/sh\nROOT=$(cd \"$(dirname \"$0\")/..\" && pwd)\ngo run ./cmd/check -config \"$ROOT"
+	writeTestFile(t, filepath.Join(r.Root, "scripts", "root.sh"), root+"/a.yaml\"\n")
+	writeTestFile(t, filepath.Join(r.Root, "scripts", "dir.sh"), "#!/bin/sh\ngo run ./cmd/check -config \"$(dirname \"$0\")/../../shared.yaml\"\n")
+	writeTestFile(t, filepath.Join(r.Root, "scripts", "up.sh"), root+"/../shared.yaml\"\n")
 	writeTestFile(t, filepath.Join(r.Root, "pkg.mk"), "PKG ?= ./cmd/check\ncheck:\n\tgo run $(PKG)\n")
 	writeTestFile(t, filepath.Join(r.Root, "env.sh"), "export DATABASE_URL=postgres://localhost:5432/db\n")
 	writeTestFile(t, filepath.Join(r.Root, "src.sh"), "#!/bin/sh\n. ./env.sh\ngo run ./cmd/check\n")
@@ -70,6 +80,22 @@ func TestGoRunRemote(t *testing.T) {
 		"./check.sh -config=../shared.yaml":                                      "../shared.yaml, outside the work tree",
 		"./src.sh":                                                               "localhost, a service of this machine",
 		"make -f exp.mk check":                                                   "localhost, a service of this machine",
+		"./scripts/dir.sh":                                                       "/../../shared.yaml, outside the work tree",
+		"make -f later.mk check":                                                 "localhost, a service of this machine",
+		"make -f all.mk check":                                                   "localhost, a service of this machine",
+		"make -f inc.mk check":                                                   "localhost, a service of this machine",
+		"make -f target.mk check":                                                "localhost, a service of this machine",
+		"./scripts/root.sh":                                                      "",
+		"./scripts/up.sh":                                                        "/../shared.yaml, ",
+		"go run ./cmd/check -config \"$PWD/../shared.yaml\"":                     "/../shared.yaml, outside the work tree",
+		"go run ./cmd/check -config \"$(pwd)/../shared.yaml\"":                   "/../shared.yaml, ",
+		"go run ./cmd/check -config ${X}/../shared.yaml":                         "/../shared.yaml, outside the work tree",
+		"go run ./cmd/check -I../inc":                                            "-I../inc, outside the work tree",
+		"go run ./cmd/check @../args":                                            "@../args, outside the work tree",
+		"go run ./cmd/check cmd/../sub/x":                                        "",
+		"go run ./cmd/check -addr=::1":                                           "::1, a service of this machine",
+		"go run ./cmd/check -addr 127.0.0.2:80":                                  "127.0.0.2, a service of this machine",
+		"env \"PKG=./cmd/other\" make -f pkg.mk check":                           "runs go run",
 		"make -f pkg.mk check":                                                   "",
 		"PKG=./cmd/other make -f pkg.mk check":                                   "runs go run",
 		"cp -r tpl/. gen && cd gen && go run ./cmd/check":                        "runs go run",
@@ -140,12 +166,15 @@ func TestGoRunRemoteForcedGoesWithGit(t *testing.T) {
 func TestGoRunRemoteReadsTheEnvironmentOfTheTask(t *testing.T) {
 	r := goRunRunner(t)
 	writeTestFile(t, filepath.Join(r.Root, ".env"), "HOST=localhost\nREMOTE=db.example\n")
+	writeTestFile(t, filepath.Join(r.Root, "named.mk"), "DATABASE_URL ?= ./cmd/check\ncheck:\n\tgo run $(DATABASE_URL)\n")
 	r.lookup = dotenv.NewLookup(filepath.Join(r.Root, ".env"))
 	for _, tc := range []struct{ text, value, want string }{
 		{"go run ./cmd/check", "postgres://${HOST}:5432/db", "env DATABASE_URL names localhost, a service of this machine"},
 		{"make check", "../shared.yaml", "../shared.yaml, outside the work tree"},
 		{"go run ./cmd/check", "postgres://${REMOTE}:5432/db", ""},
 		{"go run ./cmd/check", "${ABSENT}", "ABSENT"},
+		{"make -f named.mk check", "./cmd/other", "runs go run"},
+		{"make -f pkg.mk check", "./cmd/other", ""},
 		{"go vet ./...; go test ./...", "postgres://${HOST}:5432/db", ""},
 	} {
 		task := &config.Task{Env: map[string]string{"DATABASE_URL": tc.value}, Run: []config.Step{{Shell: tc.text}}}

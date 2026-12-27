@@ -317,11 +317,15 @@ func (r *Runner) runsNamedGo(argv []string, dir string) bool {
 }
 
 // thisMachine is an address of the machine that reads it.
-var thisMachine = regexp.MustCompile(`(?i)\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b|\[::1\]|(?:^|\s)::1\b`)
+var thisMachine = regexp.MustCompile(`(?i)\blocalhost\b|\b127\.\d+\.\d+\.\d+\b|\b0\.0\.0\.0\b|\[::1\]|(?:^|[\s=])::1\b`)
 
 // commentLine is a line of a script that is a comment as a whole; after other
 // words a # may be part of an argument.
 var commentLine = regexp.MustCompile(`(?m)^\s*#.*$`)
+
+// pathInWord is what a program may take before a path in one word: -I../inc,
+// @../args.
+var pathInWord = regexp.MustCompile(`^(?:-[A-Za-z]|@)`)
 
 // boundEnv is why the environment of task t keeps step s here when the step runs
 // a program of go_run.remote.
@@ -336,9 +340,10 @@ func (r *Runner) boundEnv(s config.Step, dir string, args []string, t *config.Ta
 			return "", err
 		}
 	}
-	scan := &scriptScan{r: r, name: stepName(s), seen: map[string]bool{}}
-	if scan.step(text, dir); !scan.namedGo {
-		return "", nil
+	// boundStep has read the step without the environment.
+	scan := &scriptScan{r: r, name: stepName(s), seen: map[string]bool{}, env: t.Env}
+	if why := scan.step(text, dir); why != "" || !scan.namedGo {
+		return why, nil
 	}
 	for _, name := range slices.Sorted(maps.Keys(t.Env)) {
 		value, err := dotenv.Expand(t.Env[name], r.lookup)
@@ -360,11 +365,18 @@ func (r *Runner) boundInputs(name, text string, dirs workDirs) string {
 		return name + " names " + address + ", a service of this machine"
 	}
 	for word := range strings.FieldsFuncSeq(text, func(c rune) bool { return shellDelimiter(c) || strings.ContainsRune("=<>,:", c) }) {
-		if !strings.HasPrefix(filepath.Clean(word), "..") {
+		path := pathInWord.ReplaceAllString(word, "")
+		if !slices.Contains(strings.Split(path, "/"), "..") {
 			continue
 		}
+		if strings.Contains(path, "$") {
+			return name + " names " + word + ", which may be outside the work tree"
+		}
 		for _, dir := range dirs.dirs {
-			if outsideTree(r.Root, filepath.Join(dir, word)) != "" {
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(dir, path)
+			}
+			if outsideTree(r.Root, path) != "" {
 				return name + " names " + word + ", outside the work tree, which the host does not have"
 			}
 		}
