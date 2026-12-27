@@ -998,6 +998,45 @@ func TestGateCommitHeadAllowsOnlyTaskJournalChanges(t *testing.T) {
 	}
 }
 
+// TestGateCommitHeadAllowsArchivedTickets: closed tickets move from docs/tasks
+// to docs/tasks-archive, and the move alone does not change what was checked.
+func TestGateCommitHeadAllowsArchivedTickets(t *testing.T) {
+	repo, _ := gateBaseRepo(t)
+	docs := filepath.Join(repo.Root, "docs")
+	ticket := filepath.Join(docs, "tasks", "PROJ-123.md")
+	writeTestFile(t, ticket, "closed\n")
+	if _, err := repo.Git("add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "-m", "ticket"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := headCommit(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(docs, "tasks-archive"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ticket, filepath.Join(docs, "tasks-archive", "PROJ-123.md")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != head {
+		t.Fatalf("gate commit with an archived ticket = %q, err=%v; want %q", got, err, head)
+	}
+	if _, err := repo.Git("add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != head {
+		t.Fatalf("gate commit with a staged archived ticket = %q, err=%v; want %q", got, err, head)
+	}
+	writeTestFile(t, filepath.Join(docs, "tasks-archive.go"), "package docs\n")
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != "" {
+		t.Fatalf("gate commit with docs/tasks-archive.go = %q, err=%v; want empty", got, err)
+	}
+}
+
 func gatePassFiles(t *testing.T) []string {
 	t.Helper()
 	dir, err := passDir()
