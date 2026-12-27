@@ -1341,6 +1341,13 @@ func (r *Runner) hostTaskEnv(cmd *exec.Cmd, t *config.Task, vars map[string]stri
 			}
 		}
 	}
+	// A graft the step starts there runs everything as one here would, unless
+	// the task's own env, which comes later, says otherwise.
+	if r.NoCacheInSteps {
+		words = append(words, NoCacheEnv+"=1")
+	} else if value, set := os.LookupEnv(NoCacheEnv); set {
+		words = append(words, NoCacheEnv+"="+value)
+	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if k != goFlagsEnv && k != placementEnv && k != costEnv {
 			words = append(words, k+"="+vars[k])
@@ -1354,12 +1361,6 @@ func (r *Runner) hostTaskEnv(cmd *exec.Cmd, t *config.Task, vars map[string]stri
 		if _, set := vars["GOMAXPROCS"]; !set {
 			words = append(words, "GOMAXPROCS="+threads)
 		}
-	}
-	// A graft the step starts there runs everything as one here would.
-	if r.NoCacheInSteps {
-		words = append(words, NoCacheEnv+"=1")
-	} else if value, set := os.LookupEnv(NoCacheEnv); set {
-		words = append(words, NoCacheEnv+"="+value)
 	}
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")

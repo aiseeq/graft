@@ -2871,15 +2871,10 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		f.args, f.argv = stats.RunArgs, args
 	}
 	r.recordRushEntry(f, spans)
-	var covered map[string]string
-	if len(args) == 0 && rerun == nil && t.Cache.CanSkip() {
-		covered = r.coveredKeys(ctx, name)
-	}
+	coverage := r.coverageOf(ctx, name, len(args) == 0 && rerun == nil)
 	defer func() {
 		use := r.end(f, err)
-		if r.keepResult(ctx, f, key, args, use, err) {
-			r.keepCovered(ctx, f, covered)
-		}
+		r.keepCoverage(ctx, f, coverage, r.keepResult(ctx, f, key, args, use, err), err)
 		if f.releaseStack != nil {
 			err = errors.Join(err, f.releaseStack())
 		}

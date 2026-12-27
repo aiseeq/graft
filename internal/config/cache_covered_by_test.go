@@ -91,3 +91,10 @@ func TestCacheCoveredByRejectsWhatNeverSkips(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheCoveredByRejectsLocalTask(t *testing.T) {
+	data := strings.Replace(coveredByConfig("{}", "{}", "[full]"), "  quick:\n", "  quick:\n    remote: false\n", 1)
+	if _, err := Parse([]byte(data)); err == nil || !strings.Contains(err.Error(), "must run on this machine") {
+		t.Fatalf("error = %v", err)
+	}
+}
