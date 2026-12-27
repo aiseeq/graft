@@ -11,11 +11,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/proc"
 
 	"github.com/aiseeq/graft/v2/internal/memorymax"
 )
@@ -25,10 +26,6 @@ const ioWeight = 10
 // memory.swap.max is not among them: the heavy scope has MemorySwapMax=0,
 // stricter than any swap ceiling of the scope the work leaves.
 var limitFiles = []string{"memory.max", "memory.high", "cpu.max"}
-
-// agentSessionUnit is the unit name of an agent's session scope,
-// agent-<name>-<pid>[-r<n>].scope.
-var agentSessionUnit = regexp.MustCompile(`^agent-.+-[0-9]+(-r[0-9]+)?\.scope$`)
 
 // ownScope is the scope this process found itself alone in and gave a
 // ceiling: a later heavy task of the process may raise it as a heavy scope's.
@@ -91,12 +88,12 @@ func decide(cgroup string, limits map[string]string, sole bool, pid int, ceiling
 	return plan{source: unit, slice: newSlice, scope: fmt.Sprintf("graft-heavy-%d.scope", pid), ceiling: ceiling, linkSource: true}, true
 }
 
-// agentSession says whether a user scope is an agent's session,
-// agent-<name>-<pid>[-r<n>].scope in agents.slice: its memory ceiling is the
+// agentSession says whether a user scope is an agent's session in
+// agents.slice: its memory ceiling is the
 // session's, and graft takes heavy work out from under it into a heavy scope
 // with a ceiling of its own. A cpu.max on it still keeps the work there.
 func agentSession(unit, parent string) bool {
-	return parent == "agents.slice" && agentSessionUnit.MatchString(unit)
+	return parent == "agents.slice" && proc.ParseUnitName(unit).Kind == proc.UnitAgentSession
 }
 
 // sessionScope recognizes a logind session scope belonging to uid.
@@ -155,7 +152,7 @@ func holds(cgroup string, limits map[string]string, sole bool, owned ...string) 
 	if !ok {
 		return notHeld
 	}
-	if strings.HasSuffix(parent, "-graft.slice") && strings.HasPrefix(unit, "graft-heavy-") || slices.Contains(owned, unit) {
+	if strings.HasSuffix(parent, "-graft.slice") && proc.ParseUnitName(unit).Kind == proc.UnitGraftHeavy || slices.Contains(owned, unit) {
 		return heavyHeld
 	}
 	if sole && limitedBy(limits) == "" {
