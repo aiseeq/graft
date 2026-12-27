@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
-	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
 // goEnvBase is the environment of this test without the caller's GOFLAGS,
@@ -23,11 +23,11 @@ func goEnvBase(t *testing.T, goenv string) []string {
 	if err := os.WriteFile(file, []byte(goenv), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	local, err := gitx.LocalEnvVars()
+	local, err := gitroot.LocalEnvVars()
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := gitx.Without(os.Environ(), append(local, "GOFLAGS", "GOENV", "GOMAXPROCS"))
+	env := gitroot.Without(os.Environ(), append(local, "GOFLAGS", "GOENV", "GOMAXPROCS"))
 	return append(env, "GOENV="+file)
 }
 

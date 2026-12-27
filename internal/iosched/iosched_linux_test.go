@@ -141,6 +141,8 @@ func TestDecide(t *testing.T) {
 		{name: "alone in its scope", cgroup: scope, limits: map[string]string{}, sole: true},
 		{name: "nested slice", cgroup: "/user.slice/user@1000.service/agents-x.slice/console.scope", limits: map[string]string{}, wantSlice: "agents-x-graft.slice", wantSource: "console.scope"},
 		{name: "agent session with memory ceiling", cgroup: session, limits: map[string]string{"memory.max": "2G", "memory.high": "1800M"}, wantSlice: "agents-graft.slice", wantSource: "agent-probe-77-r2.scope"},
+		{name: "copy of an agent session", cgroup: "/user.slice/user@1000.service/agents.slice/agent-x-12-c4.scope", limits: map[string]string{"memory.max": "2G"}, wantSlice: "agents-graft.slice", wantSource: "agent-x-12-c4.scope"},
+		{name: "agent session without a suffix", cgroup: "/user.slice/user@1000.service/agents.slice/agent-x-12.scope", limits: map[string]string{"memory.max": "2G"}, wantSlice: "agents-graft.slice", wantSource: "agent-x-12.scope"},
 		{name: "agent session with cpu limit", cgroup: session, limits: map[string]string{"memory.max": "2G", "cpu.max": "100000 100000"}, wantLimited: "cpu.max"},
 		{name: "agent-named scope outside agents.slice", cgroup: "/user.slice/user@1000.service/app.slice/agent-probe-77.scope", limits: map[string]string{"memory.max": "2G"}, wantLimited: "memory.max"},
 		{name: "other scope in agents.slice", cgroup: "/user.slice/user@1000.service/agents.slice/probe-77.scope", limits: map[string]string{"memory.max": "2G"}, wantLimited: "memory.max"},
@@ -338,6 +340,7 @@ func TestHolds(t *testing.T) {
 		want                held
 	}{
 		{name: "heavy scope", cgroup: user + "agents-graft.slice/graft-heavy-7.scope", limits: map[string]string{"memory.max": "1073741824"}, want: heavyHeld},
+		{name: "scope of no heavy work", cgroup: user + "agents-graft.slice/graft-heavy-x.scope", limits: map[string]string{"memory.max": "1073741824"}, want: notHeld},
 		{name: "own sole scope with ceiling", cgroup: user + "app.slice/run-1.scope", owned: "run-1.scope", limits: map[string]string{"memory.max": "1073741824"}, sole: true, want: heavyHeld},
 		{name: "alone without limits", cgroup: user + "app.slice/run-1.scope", limits: map[string]string{"memory.max": "max"}, sole: true, want: soleScope},
 		{name: "alone with caller's limit", cgroup: user + "app.slice/run-1.scope", limits: map[string]string{"memory.max": "3221225472"}, sole: true, want: notHeld},

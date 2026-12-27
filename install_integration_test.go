@@ -746,6 +746,17 @@ func TestInstallStepDefaultDir(t *testing.T) {
 	}
 }
 
+// The directory of to: does not have to exist: the step creates it.
+func TestInstallStepCreatesTheDirectory(t *testing.T) {
+	t.Parallel()
+	dest := filepath.Join(t.TempDir(), "new", "bin")
+	f := installRepo(t, dest)
+	f.mustGraft("install-script")
+	if got := string(readBytes(t, filepath.Join(dest, "run.sh"))); got != "#!/bin/sh\necho run\n" {
+		t.Errorf("installed run.sh: %q", got)
+	}
+}
+
 // to: must say where on its own: a relative path is a config error.
 func TestInstallStepRelativeTo(t *testing.T) {
 	t.Parallel()

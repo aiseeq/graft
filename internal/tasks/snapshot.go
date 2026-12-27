@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/aiseeq/akit/v2/filelock"
+	"github.com/aiseeq/akit/v2/gitroot"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -451,13 +452,13 @@ func runCloneGit(ctx context.Context, dir string, args ...string) error {
 }
 
 func runCloneGitStarted(ctx context.Context, dir string, started func(*exec.Cmd), args ...string) error {
-	drop, err := gitx.LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return fmt.Errorf("listing git environment variables: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = gitx.Without(os.Environ(), drop)
+	cmd.Env = env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {

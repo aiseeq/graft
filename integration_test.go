@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/envname"
 	"github.com/aiseeq/graft/v2/internal/gittest"
@@ -353,9 +354,9 @@ func writeTestFile(path, content string) error {
 // and from the variables git sets when these tests run inside a hook
 // (graft's own gate).
 func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
-	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+	drop, err := gitroot.LocalEnvVars()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the environment of the tests: %w", err)
 	}
 	// Go's build cache lives in the user cache too; the tests that build
 	// keep the warm one.
@@ -363,7 +364,7 @@ func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	drop := append(strings.Fields(string(out)), "GRAFT_CHILD_WAITS", "GRAFT_COMMIT", "GRAFT_EXEC_HEAVY", "GRAFT_RUN_ID", "GRAFT_HEAVY_BY", "GRAFT_HEAVY_ORIGIN", "GRAFT_LOAD_PRIORITY", "GRAFT_LOAD_BUDGET", "GRAFT_LOAD_THEN", "GRAFT_LOADAVG", "GRAFT_PROC", "GRAFT_ADMITTED", "GRAFT_HEAVY", "GRAFT_THREADS", "GRAFT_MODULES_HOLD", "GRAFT_GATE_INDEX_DIR", "GOMAXPROCS", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA",
+	drop = append(drop, "GRAFT_CHILD_WAITS", "GRAFT_COMMIT", "GRAFT_EXEC_HEAVY", "GRAFT_RUN_ID", "GRAFT_HEAVY_BY", "GRAFT_HEAVY_ORIGIN", "GRAFT_LOAD_PRIORITY", "GRAFT_LOAD_BUDGET", "GRAFT_LOAD_THEN", "GRAFT_LOADAVG", "GRAFT_PROC", "GRAFT_ADMITTED", "GRAFT_HEAVY", "GRAFT_THREADS", "GRAFT_MODULES_HOLD", "GRAFT_GATE_INDEX_DIR", "GOMAXPROCS", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA",
 		"XDG_CACHE_HOME", "LOCALAPPDATA", "GOCACHE", "GOLANGCI_LINT_CACHE", "XDG_RUNTIME_DIR", "WORKER_JOB")
 	var env []string
 	for _, kv := range os.Environ() {

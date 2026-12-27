@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/jira"

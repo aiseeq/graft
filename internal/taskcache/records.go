@@ -51,8 +51,7 @@ func runPrefix(task string) string {
 	return fmt.Sprintf("run-%x-", sha256.Sum256([]byte(task)))
 }
 
-func runName(e Entry, tmp string) string {
-	suffix := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(tmp), e.Key+"."), ".tmp")
+func runName(e Entry, suffix string) string {
 	return fmt.Sprintf("%s%020d-%s-%s-%s.json", runPrefix(e.Task), e.Time.UnixNano(), e.Key, repoID(e.Repo), suffix)
 }
 

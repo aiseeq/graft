@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/filelock"
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
 )
 
 // Host memory is local to the machine deciding placement. The index is built

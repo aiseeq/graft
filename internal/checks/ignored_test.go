@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -167,11 +168,11 @@ func TestWriteIgnoresGitError(t *testing.T) {
 func initIgnoredRepo(t *testing.T, dir string) {
 	t.Helper()
 	cmd := exec.Command("git", "init", "-q", dir)
-	drop, err := gitx.LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = gitx.Without(os.Environ(), drop)
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %s: %v", out, err)
 	}
@@ -192,11 +193,11 @@ func gitIgnored(t *testing.T, root string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = root
-	drop, err := gitx.LocalEnvVars()
+	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = gitx.Without(os.Environ(), drop)
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %s: %v", args, out, err)
 	}

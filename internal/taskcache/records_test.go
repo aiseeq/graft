@@ -24,12 +24,20 @@ func TestRecordConcurrentWritersAndExpiry(t *testing.T) {
 	if runs, err := Runs(dir, "unit", "key", 0); err != nil || len(runs) != 0 {
 		t.Fatalf("expired record before pruning: %v, %v", runs, err)
 	}
-	files, err := os.ReadDir(dir)
+	files, err := filepath.Glob(filepath.Join(dir, "run-*"))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("expected one record before pruning: %v, %v", files, err)
 	}
-	old := filepath.Join(dir, files[0].Name())
+	old := files[0]
 	if err := os.Chtimes(old, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	store(-2, "projectA", "pass", expired)
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("a second removal of old entries within a day: %v", err)
+	}
+	dayAgo := now.Add(-25 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, pruneMark), dayAgo, dayAgo); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup

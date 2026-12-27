@@ -17,8 +17,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/filelock"
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
 )
 
 // Corpus is the vocabulary of public Go code: the identifiers of the Go

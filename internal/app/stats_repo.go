@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
@@ -161,7 +162,7 @@ func collectStatsRepoPath(paths map[string]*statsRepoPath, known map[string]map[
 	path := paths[record.Project]
 	if path == nil {
 		path = &statsRepoPath{}
-		commonDir, err := gitCommonDir(record.Project, resolved)
+		commonDir, err := gitCommonDir(record.Project)
 		if err == nil {
 			path.commonDir = commonDir
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -262,54 +263,31 @@ func profileRepository(record *stats.Record) string {
 	return name
 }
 
-// gitCommonDir reads Git metadata files directly, without starting one Git
-// process for every historical project path.
-func gitCommonDir(root string, cache map[string]string) (string, error) {
+// gitCommonDir is the common directory of the repository checked out in root,
+// read without starting a Git process for every historical project path. The
+// error is os.ErrNotExist where root is no checkout, or the directory its .git
+// file leads to is gone.
+func gitCommonDir(root string) (string, error) {
 	if root == "" {
 		return "", os.ErrNotExist
 	}
-	dotGit := filepath.Join(root, ".git")
-	info, err := os.Stat(dotGit)
+	repo, err := gitroot.Read(root)
+	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) {
+		return "", fmt.Errorf("%w: %w", os.ErrNotExist, err)
+	}
 	if err != nil {
-		return "", fmt.Errorf("stat %s: %w", dotGit, err)
+		return "", fmt.Errorf("the repository of %s: %w", root, err)
 	}
-	common := dotGit
-	if !info.IsDir() {
-		data, err := os.ReadFile(dotGit)
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", dotGit, err)
-		}
-		line := strings.TrimSpace(string(data))
-		gitDir, ok := strings.CutPrefix(line, "gitdir: ")
-		if !ok || gitDir == "" {
-			return "", fmt.Errorf("invalid gitdir file %s", dotGit)
-		}
-		if !filepath.IsAbs(gitDir) {
-			gitDir = filepath.Join(root, gitDir)
-		}
-		common = gitDir
-		if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-			common = strings.TrimSpace(string(data))
-			if common == "" {
-				return "", fmt.Errorf("empty commondir file in %s", gitDir)
-			}
-			if !filepath.IsAbs(common) {
-				common = filepath.Join(gitDir, common)
-			}
-		} else if !os.IsNotExist(err) {
-			return "", fmt.Errorf("read commondir in %s: %w", gitDir, err)
-		}
-	}
-	info, err = os.Stat(common)
+	// Read looks in the directories above too.
+	absolute, err := filepath.Abs(root)
 	if err != nil {
-		return "", fmt.Errorf("stat common Git directory %s: %w", common, err)
+		return "", fmt.Errorf("absolute path of %s: %w", root, err)
 	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("common Git directory %s is not a directory", common)
+	if absolute, err = filepath.EvalSymlinks(absolute); err != nil {
+		return "", fmt.Errorf("resolving %s: %w", root, err)
 	}
-	absolute, err := filepath.Abs(common)
-	if err != nil {
-		return "", fmt.Errorf("absolute Git common dir for %s: %w", root, err)
+	if repo.Root != absolute {
+		return "", fmt.Errorf("%s is inside the checkout %s: %w", root, repo.Root, os.ErrNotExist)
 	}
-	return resolveStatsCommonDir(filepath.Clean(absolute), cache)
+	return repo.CommonDir, nil
 }

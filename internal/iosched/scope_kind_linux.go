@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 func scopeKindDir(runtimeDir string) string { return filepath.Join(runtimeDir, "graft", "heavy") }

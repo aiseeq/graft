@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
-	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
 // A check that does not name the base gives the same result whatever the base:
@@ -25,11 +25,11 @@ func TestGateBaseChangesCachedTaskKey(t *testing.T) {
 		t.Helper()
 		c := exec.Command("git", args...)
 		c.Dir = root
-		drop, err := gitx.LocalEnvVars()
+		env, err := gitroot.CleanLocalEnv(os.Environ())
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.Env = gitx.Without(os.Environ(), drop)
+		c.Env = env
 		if b, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, b)
 		}

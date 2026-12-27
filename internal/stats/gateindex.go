@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 const gateIndexVersion = 5
@@ -32,7 +34,7 @@ var gateIndexMagic = [8]byte{'G', 'R', 'A', 'F', 'T', 'G', 'I', '5'}
 var gateIndexFallbackLogged sync.Once
 var gateIndexCleanupLogged sync.Once
 var gateIndexBuildForCache = buildGateIndex
-var gateIndexRenameForCache = os.Rename
+
 var errGateIndexOldFormat = errors.New("old or unrecognized gate index format")
 var errGateIndexNewFormat = errors.New("gate index was written by a newer version")
 var errGateIndexUnknownFormat = errors.New("unrecognized gate index header")
@@ -246,28 +248,10 @@ func storeGateIndex(path string, idx *gateFileIndex) error {
 	if !privateGateIndexDir(filepath.Dir(path)) {
 		return errors.New("gate index directory is unavailable or not private")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".gate-index-"+idx.Key.Source+"-*")
-	if err != nil {
-		return fmt.Errorf("creating temporary gate index: %w", err)
+	if err := atomicfile.WriteSync(path, data, 0o600); err != nil {
+		return fmt.Errorf("writing gate index: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("setting temporary gate index permissions: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing temporary gate index: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("syncing temporary gate index: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("closing temporary gate index: %w", err)
-	}
-	return gateIndexRenameForCache(tmpName, path)
+	return nil
 }
 
 func decodeGateIndexEnvelope(data []byte) (gateIndexEnvelope, error) {
@@ -1194,12 +1178,26 @@ func isGateIndexFilename(name, source string) bool {
 }
 
 func isGateIndexTempName(name, source string) bool {
-	prefix := ".gate-index-" + source + "-"
-	if !strings.HasPrefix(name, prefix) {
+	prefix := "." + source + "-"
+	marker := strings.LastIndex(name, ".gidx.tmp-")
+	if !strings.HasPrefix(name, prefix) || marker <= len(prefix) {
 		return false
 	}
-	suffix := strings.TrimPrefix(name, prefix)
-	if len(suffix) < 1 || len(suffix) > 10 {
+	base := name[len(prefix):marker]
+	parts := strings.Split(base, "-")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	for _, part := range parts {
+		if _, err := strconv.ParseUint(part, 16, 64); err != nil {
+			return false
+		}
+	}
+	if marker+len(".gidx.tmp-") == len(name) {
+		return false
+	}
+	suffix := name[marker+len(".gidx.tmp-"):]
+	if suffix == "" {
 		return false
 	}
 	for _, r := range suffix {
