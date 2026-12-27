@@ -2871,17 +2871,14 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		f.args, f.argv = stats.RunArgs, args
 	}
 	r.recordRushEntry(f, spans)
+	var covered map[string]string
+	if len(args) == 0 && rerun == nil && t.Cache.CanSkip() {
+		covered = r.coveredKeys(ctx, name)
+	}
 	defer func() {
 		use := r.end(f, err)
-		switch {
-		case f.cut && err == nil: // Neither passed nor failed: nothing to record or to keep.
-		case f.check != nil:
-			r.finishCheck(ctx, f, args, use, err)
-		case r.Config.RecordsRuns(name): // Without a check the run does not count.
-		case err == nil && key.id != "":
-			r.keep(ctx, key, name, args, use)
-		case r.NoCache && err != nil && ctx.Err() == nil && t.Cache.CanSkip():
-			r.forgetPass(ctx, name, args)
+		if r.keepResult(ctx, f, key, args, use, err) {
+			r.keepCovered(ctx, f, covered)
 		}
 		if f.releaseStack != nil {
 			err = errors.Join(err, f.releaseStack())

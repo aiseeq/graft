@@ -54,51 +54,40 @@ func TestCacheCoveredByRejectsChain(t *testing.T) {
 	}
 }
 
-func TestCacheCoveredByChecksInputs(t *testing.T) {
-	for _, tc := range []struct{ field, quick, full string }{
-		{"env", "{env: [A]}", "{}"},
-		{"commands", "{commands: [[go, version]]}", "{}"},
-		{"files", "{files: [tool.conf]}", "{}"},
-		{"paths", "{paths: [api/**]}", "{paths: [web/**]}"},
-		{"cache.paths of task full do not cover", "{}", "{paths: [web/**]}"},
-	} {
-		t.Run(tc.field, func(t *testing.T) {
-			_, err := Parse([]byte(coveredByConfig(tc.quick, tc.full, "[full]")))
-			if err == nil || !strings.Contains(err.Error(), tc.field) {
-				t.Fatalf("error = %v", err)
-			}
-		})
-	}
-}
-
 // TestCacheCoveredByRejectsVerifiedTask: verify judges the runs of the task
 // itself, and a covered task would never have one.
 func TestCacheCoveredByRejectsVerifiedTask(t *testing.T) {
-	data := `schema: 1
+	for verify, want := range map[string]string{
+		"{full: [quick]}":                  "verify needs a run of quick itself",
+		"{full: [full], subsets: [quick]}": "verify needs a run of quick itself",
+		"{full: [full], stack: {id: [id], check: [true], tasks: [quick], build: [build]}}": "verify needs a run of quick itself",
+		"{full: [full], stack: {id: [id], check: [true], tasks: [full], build: [quick]}}":  "verify needs a run of quick itself",
+		"{full: [full]}": "",
+	} {
+		_, err := Parse([]byte(`schema: 1
 version: {mode: none}
-verify: {full: [quick]}
+verify: ` + verify + `
 tasks:
   quick: {tests: go, cache: {covered_by: [full]}, run: [[true]]}
   full: {tests: go, cache: {}, run: [[true]]}
-`
-	if _, err := Parse([]byte(data)); err == nil || !strings.Contains(err.Error(), "verify needs a run of quick itself") {
-		t.Fatalf("error = %v", err)
-	}
-	if _, err := Parse([]byte(strings.Replace(data, "[quick]", "[full]", 1))); err != nil {
-		t.Fatalf("the covering task in verify.full: %v", err)
-	}
-}
-
-func TestCacheCoveredByAllowsCoveredInputs(t *testing.T) {
-	_, err := Parse([]byte(coveredByConfig("{env: [A], commands: [[go, version]], files: [tool.conf], paths: [api/**]}", "{env: [A], commands: [[go, version]], files: [tool.conf], paths: [api/**, web/**]}", "[full]")))
-	if err != nil {
-		t.Fatal(err)
+  build: {run: [[true]]}
+`))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("verify %s: %v, want %q", verify, err, want)
+		}
 	}
 }
 
-func TestCacheCoveredByWholeTreeCoversPaths(t *testing.T) {
-	_, err := Parse([]byte(coveredByConfig("{paths: [api/**]}", "{}", "[full]")))
-	if err != nil {
-		t.Fatal(err)
+// TestCacheCoveredByRejectsWhatNeverSkips: coverage that could never work is a
+// mistake in the file.
+func TestCacheCoveredByRejectsWhatNeverSkips(t *testing.T) {
+	for _, tc := range []struct{ quick, full, run, want string }{
+		{"{skip: false}", "{}", "[[true]]\n", "always runs"},
+		{"{}", "{skip: false}", "[[true]]\n", "with skipping enabled"},
+		{"{}", "{}", "[[true, '{args}']]\n    args: required\n", "needs arguments"},
+	} {
+		if _, err := Parse([]byte(strings.TrimSuffix(coveredByConfig(tc.quick, tc.full, "[full]"), "[[true]]\n") + tc.run)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("quick %s, full %s %s: %v, want %q", tc.quick, tc.full, tc.run, err, tc.want)
+		}
 	}
 }

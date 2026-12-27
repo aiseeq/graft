@@ -104,8 +104,9 @@ func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *
 }
 
 // lookupTaskPass finds the pass that lets a task be skipped: its own or, for a
-// run without arguments, that of a task of its covered_by, which it names. A
-// task whose last run on this tree failed runs: graft verify waits for its pass.
+// run without arguments, that of a task of its covered_by, which it names
+// (keepCovered). A task whose last run with this key failed runs until it
+// passes itself.
 func (r *Runner) lookupTaskPass(ctx context.Context, dir, name string, args []string, key taskKey) (taskcache.Entry, bool, string, error) {
 	e, hit, err := r.lookupPass(ctx, dir, name, key.id)
 	if err != nil || hit || len(args) != 0 {
@@ -115,20 +116,134 @@ func (r *Runner) lookupTaskPass(ctx context.Context, dir, name string, args []st
 	if t == nil || t.Cache == nil || e.Record != nil && e.Result == stats.ResultFail {
 		return e, false, "", nil
 	}
-	for _, covered := range t.Cache.CoveredBy {
-		coveredKey, err := r.cacheKey(ctx, covered, nil)
-		if err != nil {
-			return taskcache.Entry{}, false, "", err
+	if len(t.Cache.CoveredBy) == 0 {
+		return e, false, "", nil
+	}
+	if _, failed, err := taskcache.Lookup(dir, ownFailure(key.id)); err != nil || failed {
+		return e, false, "", err
+	}
+	cover, hit, err := taskcache.Lookup(dir, coverOf(key.id))
+	if err != nil || !hit {
+		return e, false, "", err
+	}
+	file, err := r.spoilingSource(name)
+	if err != nil || file != "" {
+		return e, false, "", err
+	}
+	return cover, true, cover.CoveredBy, nil
+}
+
+// keepResult keeps the result runErr of the finished frame f and reports
+// whether it is now a pass of the task. key is that of the task before it ran.
+func (r *Runner) keepResult(ctx context.Context, f *frame, key taskKey, args []string, use stats.Usage, runErr error) (kept bool) {
+	t := r.task(f.task)
+	switch {
+	case f.cut && runErr == nil: // Neither passed nor failed: nothing to record or to keep.
+	case f.check != nil:
+		kept = r.finishCheck(ctx, f, args, use, runErr)
+	case r.Config.RecordsRuns(f.task): // Without a check the run does not count.
+	case runErr == nil && key.id != "":
+		kept = r.keep(ctx, key, f.task, args, use)
+	case r.NoCache && runErr != nil && ctx.Err() == nil && t.Cache.CanSkip():
+		r.forgetPass(ctx, f.task, args)
+	}
+	if t.Cache != nil && len(t.Cache.CoveredBy) > 0 && !f.cut && ctx.Err() == nil {
+		r.noteOwnResult(ctx, f.task, args, runErr)
+	}
+	return kept
+}
+
+// cacheEntry is what the cache keeps of task name, as of now.
+func (r *Runner) cacheEntry(name string) taskcache.Entry {
+	return taskcache.Entry{Project: r.project(), Task: name, Time: time.Now()}
+}
+
+// coverOf and ownFailure name what the cache has of a task with covered_by
+// beside its passes: the pass of its full task, and that its own last run failed.
+func coverOf(key string) string    { return "cover-" + key }
+func ownFailure(key string) string { return "failed-" + key }
+
+// coveredKeys are the keys of the tasks a pass of task name covers, by their
+// names. The pass is kept under the key of the covered task, so a change of
+// anything that task depends on undoes it, also of what the full one does not
+// read. A task that reads the base or the message of the gate is not covered:
+// the full one judges neither.
+func (r *Runner) coveredKeys(ctx context.Context, name string) map[string]string {
+	var keys map[string]string
+	for _, quick := range slices.Sorted(maps.Keys(r.Config.Tasks)) {
+		t := r.Config.Tasks[quick]
+		if t == nil || t.Cache == nil || !slices.Contains(t.Cache.CoveredBy, name) {
+			continue
 		}
-		coveredEntry, hit, err := r.lookupPass(ctx, dir, covered, coveredKey.id)
-		if err != nil {
-			return taskcache.Entry{}, false, "", err
+		var reads gateReads
+		nothing := func(...string) {}
+		err := r.keyDefinitions(nothing, nothing, quick, map[string]bool{}, &reads)
+		if err == nil && (reads.base || reads.message) {
+			continue
 		}
-		if hit && (coveredEntry.Record == nil || coveredEntry.Full) {
-			return coveredEntry, true, covered, nil
+		var key taskKey
+		if err == nil {
+			key, err = r.cacheKey(ctx, quick, nil)
+		}
+		if err != nil {
+			fmt.Fprintf(r.Stderr, "graft: %s: a pass of %s will not cover it: %v\n", quick, name, err)
+			continue
+		}
+		if keys == nil {
+			keys = map[string]string{}
+		}
+		keys[quick] = key.id
+	}
+	return keys
+}
+
+// keepCovered keeps the pass of the task of f for the tasks it covers, whose
+// keys before it ran are before: not for one whose inputs changed since, nor
+// for one with remote: false when a step ran on another machine.
+func (r *Runner) keepCovered(ctx context.Context, f *frame, before map[string]string) {
+	if len(before) == 0 {
+		return
+	}
+	dir, err := taskcache.Dir()
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: its pass covers no other task: %v\n", f.task, err)
+		return
+	}
+	after := r.coveredKeys(ctx, f.task)
+	for _, quick := range slices.Sorted(maps.Keys(before)) {
+		t := r.Config.Tasks[quick]
+		if now, ok := after[quick]; !ok || now != before[quick] || t.Remote != nil && !*t.Remote && (f.mixedStepHosts || f.stepsHost != "") {
+			continue
+		}
+		e := r.cacheEntry(quick)
+		e.CoveredBy = f.task
+		if err := taskcache.Store(dir, coverOf(before[quick]), e); err != nil {
+			fmt.Fprintf(r.Stderr, "graft: %s: the pass of %s will not cover it: %v\n", quick, f.task, err)
 		}
 	}
-	return e, false, "", nil
+}
+
+// noteOwnResult keeps that a task with covered_by failed, in whole or in a part
+// its arguments chose, until a whole run of it passes.
+func (r *Runner) noteOwnResult(ctx context.Context, name string, args []string, runErr error) {
+	if runErr == nil && len(args) > 0 {
+		return
+	}
+	key, err := r.cacheKey(ctx, name, nil)
+	var dir string
+	if err == nil {
+		dir, err = taskcache.Dir()
+	}
+	switch {
+	case err != nil:
+	case runErr == nil:
+		err = taskcache.Forget(dir, ownFailure(key.id))
+	default:
+		err = taskcache.Store(dir, ownFailure(key.id), r.cacheEntry(name))
+	}
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: its result is not kept, so a pass of its covered_by may skip it: %v\n", name, err)
+	}
 }
 
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
@@ -149,12 +264,13 @@ func (r *Runner) forgetPass(ctx context.Context, name string, args []string) {
 }
 
 // keep stores the pass of a task run with its costs, unless what the key
-// covers changed while it ran: the run then passed on something else.
-func (r *Runner) keep(ctx context.Context, key taskKey, name string, args []string, use stats.Usage) {
+// covers changed while it ran: the run then passed on something else. It
+// reports whether the pass is kept.
+func (r *Runner) keep(ctx context.Context, key taskKey, name string, args []string, use stats.Usage) (kept bool) {
 	file, err := r.spoilingSource(name)
 	if file != "" {
 		r.spoiled(name, file)
-		return
+		return false
 	}
 	var after taskKey
 	if err == nil {
@@ -162,19 +278,21 @@ func (r *Runner) keep(ctx context.Context, key taskKey, name string, args []stri
 	}
 	if err == nil && after.id != key.id {
 		fmt.Fprintf(r.Stderr, "graft: %s: passed, but %s changed while it ran: not kept in the cache\n", name, r.changedInputs(name, key, after))
-		return
+		return false
 	}
 	var dir string
 	if err == nil {
 		dir, err = taskcache.Dir()
 	}
 	if err == nil {
-		err = taskcache.Store(dir, key.id, taskcache.Entry{Project: r.Root, Task: name, Time: time.Now(),
-			WallS: use.Wall.Seconds(), UserS: use.User.Seconds(), SysS: use.Sys.Seconds(), Parts: after.parts})
+		e := r.cacheEntry(name)
+		e.WallS, e.UserS, e.SysS, e.Parts = use.Wall.Seconds(), use.User.Seconds(), use.Sys.Seconds(), after.parts
+		err = taskcache.Store(dir, key.id, e)
 	}
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: passed, but the pass is not kept in the cache: %v\n", name, err)
 	}
+	return err == nil
 }
 
 // lookupPass finds a pass that may stand for a run on this tree. Where a task

@@ -1651,13 +1651,15 @@ skipped`. The inputs are
 
 `GRAFT_VERSION` is not one of them. Anything else the result depends on goes
 into a map. A quick test task can set `covered_by: [full]` in that map to skip
-when `full` passed on the same tree; the full run must include every quick test.
-The quick task's `env`, `files`, `commands` and `paths` must also be included
-by the full task. If the quick task failed on this tree, it runs until it
-passes itself. Where `full` runs through a choice by arguments, name the choice:
-the pass is kept under its name. A task of `verify` cannot have `covered_by`. A
+when `full` passed whole, without arguments, on the same tree and with the same
+inputs of the quick task. graft cannot compare the tests, so `full` has to run
+all of the quick one, and what `full` itself skips is not checked: a
 `-short`-only test or a file with `//go:build !race` is not covered by
-`go test -race ./...`.
+`go test -race ./...`. A quick task that failed runs until it passes itself. One
+that names `GRAFT_COMMIT_MESSAGE_FILE` or `GRAFT_GATE_BASE` always runs, and one
+with `remote: false` is covered only by a `full` that ran on this machine. Where
+`full` runs through a choice by arguments, name the choice: the pass is kept
+under its name. A task of `verify` cannot have `covered_by`.
 
 ```yaml
 lint:

@@ -1347,6 +1347,12 @@ func (r *Runner) hostTaskEnv(cmd *exec.Cmd, t *config.Task, vars map[string]stri
 			words = append(words, "GOMAXPROCS="+threads)
 		}
 	}
+	// A graft the step starts there runs everything as one here would.
+	if r.NoCacheInSteps {
+		words = append(words, NoCacheEnv+"=1")
+	} else if value, set := os.LookupEnv(NoCacheEnv); set {
+		words = append(words, NoCacheEnv+"="+value)
+	}
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
 	if t != nil && t.TestDB {

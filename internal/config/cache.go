@@ -129,13 +129,24 @@ func (c *Config) validateCache() error {
 	return nil
 }
 
+// verifyNames reports whether verify lists the task in any of its fields.
+func (c *Config) verifyNames(name string) bool {
+	return c.Verify != nil && (c.CheckingTask(name) || c.StackTask(name) || c.StackBuild(name) || slices.Contains(c.Verify.Subsets, name))
+}
+
 func (c *Config) validateCacheCoveredBy() error {
 	for _, name := range slices.Sorted(maps.Keys(c.Tasks)) {
 		t := c.Tasks[name]
 		if t.Cache == nil {
 			continue
 		}
-		if len(t.Cache.CoveredBy) > 0 && (c.CheckingTask(name) || c.StackTask(name) || c.StackBuild(name)) {
+		if len(t.Cache.CoveredBy) == 0 {
+			continue
+		}
+		if !t.Cache.CanSkip() {
+			return fmt.Errorf("tasks.%s.cache.covered_by: %s has skip: false and always runs", name, name)
+		}
+		if c.verifyNames(name) {
 			return fmt.Errorf("tasks.%s.cache.covered_by: verify needs a run of %s itself, remove covered_by or take the task out of verify", name, name)
 		}
 		for _, covered := range t.Cache.CoveredBy {
@@ -146,8 +157,8 @@ func (c *Config) validateCacheCoveredBy() error {
 			if full.Cache == nil || !full.Cache.CanSkip() {
 				return fmt.Errorf("tasks.%s.cache.covered_by: task %s must have cache with skipping enabled", name, covered)
 			}
-			if err := validateCoveredInputs(name, covered, t.Cache, full.Cache); err != nil {
-				return err
+			if full.Args == ArgsRequired {
+				return fmt.Errorf("tasks.%s.cache.covered_by: task %s needs arguments, and only a run without them covers", name, covered)
 			}
 		}
 	}
@@ -163,43 +174,6 @@ func (c *Config) validateCacheCoveredBy() error {
 		}
 	}
 	return nil
-}
-
-// validateCoveredInputs refuses an input of the quick task the full one does not
-// have: a pass of the full task would outlive a change of it.
-func validateCoveredInputs(name, covered string, quick, full *TaskCache) error {
-	if len(quick.Paths) == 0 && len(full.Paths) > 0 {
-		return fmt.Errorf("tasks.%s.cache.covered_by: %s depends on the whole tree, the cache.paths of task %s do not cover it", name, name, covered)
-	}
-	fields := []struct {
-		name        string
-		quick, full []string
-	}{
-		{"env", quick.Env, full.Env},
-		{"commands", commandStrings(quick.Commands), commandStrings(full.Commands)},
-		{"files", quick.Files, full.Files},
-		{"paths", quick.Paths, full.Paths},
-	}
-	for _, field := range fields {
-		if field.name == "paths" && len(full.Paths) == 0 {
-			continue
-		}
-		for _, input := range field.quick {
-			if slices.Contains(field.full, input) {
-				continue
-			}
-			return fmt.Errorf("tasks.%s.cache.covered_by: task %s cache.%s does not include %q", name, covered, field.name, input)
-		}
-	}
-	return nil
-}
-
-func commandStrings(commands []Command) []string {
-	out := make([]string, len(commands))
-	for i, command := range commands {
-		out[i] = fmt.Sprintf("%#v", command)
-	}
-	return out
 }
 
 func (c *Config) graphHasInstall(name string, seen map[string]bool) bool {
