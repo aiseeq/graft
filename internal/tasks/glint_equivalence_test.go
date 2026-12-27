@@ -7,13 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 )
 
 func TestGlintExternalInputs(t *testing.T) {
-	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "gowork_off", "goenv_gowork_off", "worktree", "worktree_git_link", "clean"} {
+	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "markdown_code_text", "markdown_linked_document", "markdown_code_block", "markdown_linked_root", "markdown_unlisted", "gowork_off", "goenv_gowork_off", "worktree", "worktree_git_link", "clean"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			root := filepath.Join(t.TempDir(), "projectA")
@@ -151,6 +152,37 @@ func TestGlintExternalInputs(t *testing.T) {
 				}
 				file("README.md", "[notes]("+link+")\n")
 				file(".glint.yaml", "settings:\n  fail_on: low\n")
+			case "markdown_code_text":
+				file("../projectA-notes.md", "Notes\n")
+				file("README.md", "[`a[0]`](../projectA-notes.md)\n")
+				file(".glint.yaml", "settings:\n  fail_on: low\n")
+			case "markdown_linked_document":
+				// The document itself is outside the copy; it has no links.
+				file("../projectA-notes.md", "Notes\n")
+				if err := os.Symlink("../projectA-notes.md", filepath.Join(root, "NOTES.md")); err != nil {
+					t.Fatal(err)
+				}
+			case "markdown_code_block":
+				file("README.md", "```\n[notes](../projectA-notes.md)\n```\n")
+				file(".glint.yaml", "settings:\n  fail_on: low\n")
+			case "markdown_linked_root":
+				file("docs/notes.md", "Notes\n")
+				file("README.md", "[notes](docs/notes.md) [root](/docs/notes.md)\n")
+				link := filepath.Join(t.TempDir(), "projectA")
+				if err := os.Symlink(root, link); err != nil {
+					t.Fatal(err)
+				}
+				root, p.root = link, link
+			case "markdown_unlisted":
+				// A glint without md-links cannot say what the links name.
+				file("README.md", "Notes\n")
+				old := filepath.Join(t.TempDir(), "glint")
+				body := "#!/bin/sh\n[ \"$1\" = md-links ] && { echo 'unknown command' >&2; exit 1; }\nexec '" + tool + "' \"$@\"\n"
+				writeTestFile(t, old, body)
+				t.Setenv("PATH", filepath.Dir(old)+string(os.PathListSeparator)+os.Getenv("PATH"))
+				if err := recordHostCopy("hostA", old, fmt.Sprintf("%x", sha256.Sum256([]byte(body)))); err != nil {
+					t.Fatal(err)
+				}
 			}
 			run := func(local bool) (string, bool, string) {
 				var out, log bytes.Buffer
@@ -166,13 +198,58 @@ func TestGlintExternalInputs(t *testing.T) {
 			// user_config: the configuration goes with the step, but this
 			// host does not have it where its glint looks, so the wrapper hands
 			// the step back.
-			if name == "clean" || name == "gowork_off" || name == "goenv_gowork_off" || name == "worktree" || name == "user_config" || name == "host_config" || name == "host_goenv" || name == "host_goenv_off" {
+			if name == "clean" || name == "markdown_code_block" || name == "markdown_linked_root" || name == "gowork_off" || name == "goenv_gowork_off" || name == "worktree" || name == "user_config" || name == "host_config" || name == "host_goenv" || name == "host_goenv_off" {
 				wantCalls = 1
 			}
 			if p.callCount(t) != wantCalls || local != remote || localErr != remoteErr || (name == "user_config" || name == "host_config" || name == "host_goenv") && p.admitted != 2 {
 				t.Errorf("host calls=%d local=(%q,%v) auto=(%q,%v)\nlocal log=%s\nauto log=%s", p.callCount(t), local, localErr, remote, remoteErr, localLog, remoteLog)
 			}
+			if name == "markdown_unlisted" && !strings.Contains(remoteLog, "unknown command") {
+				t.Errorf("the log does not say why glint listed no links:\n%s", remoteLog)
+			}
 		})
+	}
+}
+
+// The host copy has no out and pc-out directories, so glint there reads no
+// document in them: a link of such a document keeps nothing here.
+func TestGlintLinksOfAnOmittedDocumentDoNotCount(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	tool := filepath.Join(bin, "glint")
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOWORK", "off")
+	writeTestFile(t, filepath.Join(root, ".git/info/exclude"), "")
+	writeTestFile(t, filepath.Join(root, "README.md"), "Notes\n")
+	task := &config.Task{Env: map[string]string{"XDG_CONFIG_HOME": t.TempDir()}, Run: []config.Step{{Argv: []string{tool, "check", "."}}}}
+	for document, local := range map[string]bool{"README.md": true, "out/report.md": false, "pc-out/report.md": false} {
+		writeTestFile(t, tool, fmt.Sprintf("#!/bin/sh\necho '[{\"document\":%q,\"line\":1,\"target\":%q}]'\n",
+			filepath.Join(root, document), filepath.Join(filepath.Dir(root), "projectA-notes.md")))
+		if why := (&Runner{Root: root}).glintExternalInputs(task); (why != "") != local {
+			t.Errorf("%s: %q, want the step to stay here: %v", document, why, local)
+		}
+	}
+}
+
+func TestGlintLinksAreListedOncePerStateOfTheDocuments(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	tool := filepath.Join(bin, "glint")
+	writeTestFile(t, tool, "#!/bin/sh\necho call >> '"+calls+"'\necho '[]'\n")
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOWORK", "off")
+	writeTestFile(t, filepath.Join(root, ".git/info/exclude"), "")
+	r := &Runner{Root: root}
+	task := &config.Task{Env: map[string]string{"XDG_CONFIG_HOME": t.TempDir()}, Run: []config.Step{{Argv: []string{tool, "check", "."}}}}
+	for _, tc := range []struct{ text, calls string }{{"Notes\n", "call\n"}, {"More notes\n", "call\ncall\n"}} {
+		writeTestFile(t, filepath.Join(root, "README.md"), tc.text)
+		for range 2 {
+			if why := r.glintExternalInputs(task); why != "" {
+				t.Fatal(why)
+			}
+		}
+		if got := readTestFile(t, calls); got != tc.calls {
+			t.Errorf("after %q glint was called %q, want %q", tc.text, got, tc.calls)
+		}
 	}
 }
 

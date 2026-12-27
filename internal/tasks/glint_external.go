@@ -1,23 +1,24 @@
 package tasks
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"golang.org/x/mod/modfile"
 )
-
-var glintMarkdownLink = regexp.MustCompile(`!?\[[^\]]*\]\(`)
 
 // glintExternalInputs checks inputs glint and the Go tool can discover
 // without mentioning them on the command line. Unknown input is local.
@@ -50,7 +51,7 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 			return why
 		}
 	}
-	return r.glintMarkdown(root)
+	return r.glintMarkdown(root, t)
 }
 
 // glintWorkOff reports whether GOWORK, of the environment or of the GOENV
@@ -140,59 +141,115 @@ func glintWorkspace(root *os.Root) string {
 	return ""
 }
 
-// glintMarkdown checks that the links of the tree's Markdown files stay
-// within the host copy.
-func (r *Runner) glintMarkdown(root *os.Root) string {
+// glintMarkdown checks that the tree's Markdown files, and what their links
+// name, are in the host copy.
+func (r *Runner) glintMarkdown(root *os.Root, t *config.Task) string {
+	documents := sha256.New()
+	found := false
 	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "out" || entry.Name() == "pc-out") {
+		if entry.IsDir() && glintOmittedPath(entry.Name()) {
 			return fs.SkipDir
 		}
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			return nil
 		}
-		data, err := root.ReadFile(path)
+		// A document can itself be a link out of the tree; root refuses it.
+		info, err := root.Stat(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("cannot inspect Markdown file: %w", err)
 		}
-		text := string(data)
-		for _, loc := range glintMarkdownLink.FindAllStringIndex(text, -1) {
-			target, ok := glintMarkdownDestination(text[loc[1]:])
-			if !ok || slices.ContainsFunc(glintForeignLinks, func(prefix string) bool { return strings.HasPrefix(target, prefix) }) {
-				continue
-			}
-			if err := r.glintLinkedFile(root, filepath.Dir(path), target); err != nil {
-				return err
-			}
-		}
+		found = true
+		fmt.Fprintf(documents, "%q %d %d\n", path, info.Size(), info.ModTime().UnixNano())
 		return nil
 	})
 	if err != nil {
 		return err.Error()
 	}
+	if !found {
+		return ""
+	}
+	state := string(documents.Sum(nil))
+	var asked []string
+	for _, step := range t.Run {
+		if !glintCheckNoOutput(step.Argv, nil) || slices.Contains(asked, step.Argv[0]) {
+			continue
+		}
+		asked = append(asked, step.Argv[0])
+		if err := r.glintMarkdownLinks(root, step.Argv[0], state); err != nil {
+			return err.Error()
+		}
+	}
 	return ""
 }
 
-// glintForeignLinks start the link destinations that name no file.
-var glintForeignLinks = []string{"#", "//", "http://", "https://", "mailto:", "tel:", "ftp://", "data:"}
+// glintMarkdownLinks checks the files that the links of the Markdown files
+// name.
+func (r *Runner) glintMarkdownLinks(root *os.Root, glint, state string) error {
+	// glint answers with absolute paths below the root it has resolved.
+	dir, err := filepath.EvalSymlinks(r.Root)
+	if err != nil {
+		return fmt.Errorf("resolving host copy root: %w", err)
+	}
+	links, err := r.glintListLinks(dir, glint, state)
+	if err != nil {
+		return fmt.Errorf("cannot list Markdown links: %w", err)
+	}
+	for _, link := range links {
+		if document, err := filepath.Rel(dir, link.Document); err != nil {
+			return fmt.Errorf("cannot verify Markdown file %s: %w", link.Document, err)
+		} else if glintOmittedPath(document) {
+			continue // the host copy does not have the document either
+		}
+		if err := r.glintLinkedFile(root, dir, link.Target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-// glintLinkedFile checks that the file a Markdown link in the directory base
-// names, if there is one, is in the host copy.
-func (r *Runner) glintLinkedFile(root *os.Root, base, target string) error {
-	target, _, _ = strings.Cut(target, "#")
-	target, _, _ = strings.Cut(target, "?")
-	if decoded, err := url.PathUnescape(target); err == nil {
-		target = decoded
-	} else {
+type glintLink struct{ Document, Target string }
+
+// glintListLinks is what glint md-links prints for dir: the links of its
+// Markdown files as the rule md-broken-link reads them. One gate asks where its
+// glint step goes several times, and glint takes seconds over a large tree, so
+// the answer is kept for as long as state, the state of the files, is the same.
+func (r *Runner) glintListLinks(dir, glint, state string) ([]glintLink, error) {
+	key := glint + "\x00" + dir + "\x00" + state
+	r.glintLinksMu.Lock()
+	defer r.glintLinksMu.Unlock()
+	if links, ok := r.glintLinks[key]; ok {
+		return links, nil
+	}
+	env, err := gitroot.CleanLocalEnv(os.Environ())
+	if err != nil {
+		return nil, fmt.Errorf("listing git environment variables: %w", err)
+	}
+	//nolint:context-first // The placement of a step has no caller context; the command ends by itself.
+	stdout, stderr, err := execx.Run(context.Background(), dir, glint, env, "md-links", ".")
+	if err != nil {
+		return nil, fmt.Errorf("glint md-links: %w: %s", err, strings.TrimSpace(stderr))
+	}
+	var links []glintLink
+	if err := json.Unmarshal([]byte(stdout), &links); err != nil {
+		return nil, fmt.Errorf("glint md-links: %w", err)
+	}
+	if r.glintLinks == nil {
+		r.glintLinks = map[string][]glintLink{}
+	}
+	r.glintLinks[key] = links
+	return links, nil
+}
+
+// glintLinkedFile checks that the file a Markdown link names, if there is
+// one, is in the host copy of dir.
+func (r *Runner) glintLinkedFile(root *os.Root, dir, target string) error {
+	dest, err := filepath.Rel(dir, target)
+	if err != nil {
 		return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
 	}
-	if strings.HasPrefix(target, "/") {
-		base = "."
-		target = strings.TrimPrefix(target, "/")
-	}
-	dest := filepath.Join(base, filepath.FromSlash(target))
 	if !filepath.IsLocal(dest) || glintOmittedPath(dest) {
 		return fmt.Errorf("Markdown link %s is outside the host copy", target)
 	}
@@ -203,37 +260,6 @@ func (r *Runner) glintLinkedFile(root *os.Root, base, target string) error {
 		return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
 	}
 	return nil
-}
-
-// glintMarkdownDestination follows the link syntax glint uses; in particular,
-// parentheses within a destination do not end the link until they balance.
-func glintMarkdownDestination(s string) (string, bool) {
-	if strings.HasPrefix(s, "<") {
-		end := strings.IndexByte(s, '>')
-		if end < 0 {
-			return "", false
-		}
-		return s[1:end], true
-	}
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			if i+1 < len(s) {
-				i++
-			}
-		case '(':
-			depth++
-		case ')':
-			if depth == 0 {
-				return s[:i], i > 0
-			}
-			depth--
-		case ' ', '\t', '\n':
-			return s[:i], i > 0
-		}
-	}
-	return "", false
 }
 
 func glintOmittedPath(path string) bool {
