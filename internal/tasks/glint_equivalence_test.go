@@ -230,29 +230,6 @@ func TestGlintLinksOfAnOmittedDocumentDoNotCount(t *testing.T) {
 	}
 }
 
-func TestGlintLinksAreListedOncePerStateOfTheDocuments(t *testing.T) {
-	root, bin := t.TempDir(), t.TempDir()
-	calls := filepath.Join(bin, "calls")
-	tool := filepath.Join(bin, "glint")
-	writeTestFile(t, tool, "#!/bin/sh\necho call >> '"+calls+"'\necho '[]'\n")
-	t.Setenv("GOENV", "off")
-	t.Setenv("GOWORK", "off")
-	writeTestFile(t, filepath.Join(root, ".git/info/exclude"), "")
-	r := &Runner{Root: root}
-	task := &config.Task{Env: map[string]string{"XDG_CONFIG_HOME": t.TempDir()}, Run: []config.Step{{Argv: []string{tool, "check", "."}}}}
-	for _, tc := range []struct{ text, calls string }{{"Notes\n", "call\n"}, {"More notes\n", "call\ncall\n"}} {
-		writeTestFile(t, filepath.Join(root, "README.md"), tc.text)
-		for range 2 {
-			if why := r.glintExternalInputs(task); why != "" {
-				t.Fatal(why)
-			}
-		}
-		if got := readTestFile(t, calls); got != tc.calls {
-			t.Errorf("after %q glint was called %q, want %q", tc.text, got, tc.calls)
-		}
-	}
-}
-
 func TestGlintHostInputMarkerChunks(t *testing.T) {
 	var output bytes.Buffer
 	w := &hostWrites{dst: &output, detectGlint: true}

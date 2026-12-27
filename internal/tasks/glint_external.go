@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,8 +143,7 @@ func glintWorkspace(root *os.Root) string {
 // glintMarkdown checks that the tree's Markdown files, and what their links
 // name, are in the host copy.
 func (r *Runner) glintMarkdown(root *os.Root, t *config.Task) string {
-	documents := sha256.New()
-	found := false
+	documents := false
 	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -157,28 +155,25 @@ func (r *Runner) glintMarkdown(root *os.Root, t *config.Task) string {
 			return nil
 		}
 		// A document can itself be a link out of the tree; root refuses it.
-		info, err := root.Stat(path)
-		if err != nil {
+		if _, err := root.Stat(path); err != nil {
 			return fmt.Errorf("cannot inspect Markdown file: %w", err)
 		}
-		found = true
-		fmt.Fprintf(documents, "%q %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+		documents = true
 		return nil
 	})
 	if err != nil {
 		return err.Error()
 	}
-	if !found {
+	if !documents {
 		return ""
 	}
-	state := string(documents.Sum(nil))
 	var asked []string
 	for _, step := range t.Run {
 		if !glintCheckNoOutput(step.Argv, nil) || slices.Contains(asked, step.Argv[0]) {
 			continue
 		}
 		asked = append(asked, step.Argv[0])
-		if err := r.glintMarkdownLinks(root, step.Argv[0], state); err != nil {
+		if err := r.glintMarkdownLinks(root, step.Argv[0]); err != nil {
 			return err.Error()
 		}
 	}
@@ -187,13 +182,13 @@ func (r *Runner) glintMarkdown(root *os.Root, t *config.Task) string {
 
 // glintMarkdownLinks checks the files that the links of the Markdown files
 // name.
-func (r *Runner) glintMarkdownLinks(root *os.Root, glint, state string) error {
+func (r *Runner) glintMarkdownLinks(root *os.Root, glint string) error {
 	// glint answers with absolute paths below the root it has resolved.
 	dir, err := filepath.EvalSymlinks(r.Root)
 	if err != nil {
 		return fmt.Errorf("resolving host copy root: %w", err)
 	}
-	links, err := r.glintListLinks(dir, glint, state)
+	links, err := glintListLinks(dir, glint)
 	if err != nil {
 		return fmt.Errorf("cannot list Markdown links: %w", err)
 	}
@@ -213,16 +208,8 @@ func (r *Runner) glintMarkdownLinks(root *os.Root, glint, state string) error {
 type glintLink struct{ Document, Target string }
 
 // glintListLinks is what glint md-links prints for dir: the links of its
-// Markdown files as the rule md-broken-link reads them. One gate asks where its
-// glint step goes several times, and glint takes seconds over a large tree, so
-// the answer is kept for as long as state, the state of the files, is the same.
-func (r *Runner) glintListLinks(dir, glint, state string) ([]glintLink, error) {
-	key := glint + "\x00" + dir + "\x00" + state
-	r.glintLinksMu.Lock()
-	defer r.glintLinksMu.Unlock()
-	if links, ok := r.glintLinks[key]; ok {
-		return links, nil
-	}
+// Markdown files as the rule md-broken-link reads them.
+func glintListLinks(dir, glint string) ([]glintLink, error) {
 	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
 		return nil, fmt.Errorf("listing git environment variables: %w", err)
@@ -236,10 +223,6 @@ func (r *Runner) glintListLinks(dir, glint, state string) ([]glintLink, error) {
 	if err := json.Unmarshal([]byte(stdout), &links); err != nil {
 		return nil, fmt.Errorf("glint md-links: %w", err)
 	}
-	if r.glintLinks == nil {
-		r.glintLinks = map[string][]glintLink{}
-	}
-	r.glintLinks[key] = links
 	return links, nil
 }
 

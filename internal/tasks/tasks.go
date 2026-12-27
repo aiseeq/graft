@@ -326,8 +326,6 @@ type Runner struct {
 	hostGitMemoryUsed map[string]bool
 	hostCopyMu        sync.Mutex
 	hostCopies        map[string]hostCopyCheck
-	glintLinksMu      sync.Mutex
-	glintLinks        map[string][]glintLink
 
 	// heldRecords, when set, takes the step records recordStep gets instead
 	// of the frames and the stats: those of the gate's trimmed go vet probe
