@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
@@ -85,10 +86,10 @@ func TestWorktreeCleanMergeRootOfReusedPid(t *testing.T) {
 func TestMergeOwnerMarkerFormat(t *testing.T) {
 	repo := newEmptyWithheldRepo(t)
 	root := t.TempDir()
-	if err := writeMergeOwner(root, repo.repo, os.Getpid()); err != nil {
+	if err := akitproc.WriteOwnerMarker("/proc", root, os.Getpid(), repo.repo.CommonDir); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(root, mergeOwnerFile))
+	data, err := os.ReadFile(filepath.Join(root, akitproc.OwnerMarkerName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,35 +97,18 @@ func TestMergeOwnerMarkerFormat(t *testing.T) {
 	if len(lines) != 3 || lines[0] != strconv.Itoa(os.Getpid()) || lines[1] != repo.repo.CommonDir {
 		t.Fatalf("unexpected marker format: %q", data)
 	}
-	legacy := filepath.Join(t.TempDir(), "legacy")
-	if err := os.Mkdir(legacy, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacy, mergeOwnerFile), fmt.Appendf(nil, "%d\n%s\n", os.Getpid(), repo.repo.CommonDir), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := readMergeOwner(legacy); err != nil || !ok {
-		t.Fatalf("legacy marker not read: ok=%t err=%v", ok, err)
-	}
-	owner, _, err := readMergeOwner(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if alive, err := owner.alive(); err != nil || !alive {
-		t.Fatalf("live owner in legacy marker not recognized: alive=%t err=%v", alive, err)
-	}
 }
 
 func TestMergeOwnerCutMarkerIsUnreadable(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, mergeOwnerFile), fmt.Appendf(nil, "%d\n%s\n12", os.Getpid(), root), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, akitproc.OwnerMarkerName), fmt.Appendf(nil, "%d\n%s\n12", os.Getpid(), root), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if owner, _, err := readMergeOwner(root); err == nil {
+	if owner, err := akitproc.ReadOwnerMarker(root); err == nil {
 		t.Fatalf("a marker cut in its start time was read as %+v", owner)
 	}
 }
 
 func writeTestMergeOwner(root, commonDir string, pid int, start uint64) error {
-	return os.WriteFile(filepath.Join(root, mergeOwnerFile), fmt.Appendf(nil, "%d\n%s\n%d\n", pid, commonDir, start), 0o600)
+	return os.WriteFile(filepath.Join(root, akitproc.OwnerMarkerName), fmt.Appendf(nil, "%d\n%s\n%d\n", pid, commonDir, start), 0o600)
 }

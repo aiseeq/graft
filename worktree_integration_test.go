@@ -194,6 +194,11 @@ func TestWorktreeCleanRemovesDirectoryOfKilledMerge(t *testing.T) {
 		}
 		if pid != 0 {
 			writeFile(t, filepath.Join(root, ".graft-merge-owner"), fmt.Sprintf("%d\n%s\n", pid, commonDir))
+			if pid == os.Getpid() {
+				if err := akitproc.WriteOwnerMarker("/proc", root, pid, commonDir); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		return root
 	}

@@ -11,18 +11,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/message"
-	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
@@ -61,8 +60,6 @@ type mergeState struct {
 	// pass of resolveTrunkSnapshot does not fetch them again.
 	fetched map[string]bool
 }
-
-const mergeOwnerFile = ".graft-merge-owner"
 
 var errSourceHasMerge = errors.New("source contains a merge commit; retry with --mode merge")
 
@@ -700,7 +697,7 @@ func (s *mergeState) prepareWorktree() error {
 	if err != nil {
 		return fmt.Errorf("creating merge temporary directory: %w", err)
 	}
-	if err = writeMergeOwner(s.tmp, s.repo, os.Getpid()); err != nil {
+	if err = akitproc.WriteOwnerMarker("/proc", s.tmp, os.Getpid(), s.repo.CommonDir); err != nil {
 		removeErr := os.RemoveAll(s.tmp)
 		s.tmp = ""
 		return errors.Join(err, removeErr)
@@ -741,19 +738,6 @@ func (s *mergeState) prepareWorktree() error {
 	s.cleanupCfg = s.cfg
 	s.w, err = gitx.Open(s.wt)
 	return err
-}
-
-func writeMergeOwner(root string, repo *gitx.Repo, pid int) error {
-	stat, err := proc.ReadProcessStat(pid)
-	if err != nil {
-		return fmt.Errorf("recording merge worktree owner: %w", err)
-	}
-	// Other tools read the first two lines.
-	data := fmt.Sprintf("%d\n%s\n%d\n", pid, repo.CommonDir, stat.StartTime)
-	if err := os.WriteFile(filepath.Join(root, mergeOwnerFile), []byte(data), 0o600); err != nil {
-		return fmt.Errorf("recording merge worktree owner: %w", err)
-	}
-	return nil
 }
 
 // refuseSubstitutedObjects refuses a repo whose replace refs or grafts file
@@ -829,11 +813,14 @@ func mergeRoots() ([]string, error) {
 // gone, and holds only what the merge made around its tree: the owner marker,
 // directories and links to neighbours.
 func emptyMergeRoot(repo *gitx.Repo, root string) (bool, error) {
-	owner, hasOwner, err := readMergeOwner(root)
-	if err != nil || !hasOwner || filepath.Clean(owner.commonDir) != filepath.Clean(repo.CommonDir) {
+	owner, err := akitproc.ReadOwnerMarker(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || filepath.Clean(owner.GitDir) != filepath.Clean(repo.CommonDir) {
 		return false, err
 	}
-	if alive, err := owner.alive(); alive || err != nil {
+	if alive, err := akitproc.OwnerMarkerAlive("/proc", owner); alive || err != nil {
 		return false, err
 	}
 	empty := true
@@ -841,7 +828,7 @@ func emptyMergeRoot(repo *gitx.Repo, root string) (bool, error) {
 		if err != nil {
 			return err
 		}
-		if path == filepath.Join(root, mergeOwnerFile) || entry.IsDir() || entry.Type() == fs.ModeSymlink {
+		if path == filepath.Join(root, akitproc.OwnerMarkerName) || entry.IsDir() || entry.Type() == fs.ModeSymlink {
 			return nil
 		}
 		empty = false
@@ -855,21 +842,21 @@ func warnOrphanedMergeRoot(repo *gitx.Repo, a *App, root string, trees []worktre
 	if err != nil {
 		return err
 	}
-	owner, hasOwner, ownerErr := readMergeOwner(root)
-	if ownerErr != nil {
-		warnMergeOwnerUnreadable(a, root, registered, ownerErr)
-		return nil
-	}
-	if !hasOwner {
+	owner, ownerErr := akitproc.ReadOwnerMarker(root)
+	if errors.Is(ownerErr, fs.ErrNotExist) {
 		for _, wt := range registered {
 			a.printf("warning: temporary worktree %s has no merge owner marker; once nothing runs in it, remove it with: %s", wt, registeredMergeCleanup(root, wt))
 		}
 		return nil
 	}
-	if filepath.Clean(owner.commonDir) != filepath.Clean(repo.CommonDir) && len(registered) == 0 {
+	if ownerErr != nil {
+		warnMergeOwnerUnreadable(a, root, registered, ownerErr)
 		return nil
 	}
-	alive, probeErr := owner.alive()
+	if filepath.Clean(owner.GitDir) != filepath.Clean(repo.CommonDir) && len(registered) == 0 {
+		return nil
+	}
+	alive, probeErr := akitproc.OwnerMarkerAlive("/proc", owner)
 	if probeErr != nil {
 		warnMergeOwnerProbe(a, root, registered, probeErr)
 		return nil
@@ -877,7 +864,7 @@ func warnOrphanedMergeRoot(repo *gitx.Repo, a *App, root string, trees []worktre
 	if alive {
 		return nil
 	}
-	warnDeadMergeRoot(a, root, registered, owner.pid)
+	warnDeadMergeRoot(a, root, registered, owner.PID)
 	return nil
 }
 
@@ -942,59 +929,6 @@ func registeredMergeCleanup(root, wt string) string {
 
 func unregisteredMergeCleanup(root string) string {
 	return "rm -rf " + shellQuote(root)
-}
-
-// mergeOwner is the marker in a merge root: the graft merge that made it.
-type mergeOwner struct {
-	pid       int
-	commonDir string
-	// start is when pid started, in ticks since boot; 0 in the marker of an
-	// older graft.
-	start uint64
-}
-
-// alive tells whether the merge still runs. Another process may have got its
-// pid since.
-func (o mergeOwner) alive() (bool, error) {
-	alive, err := proc.Alive(o.pid)
-	if err != nil || !alive || o.start == 0 {
-		return alive, err
-	}
-	stat, err := proc.ReadProcessStat(o.pid)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return stat.StartTime == o.start, err
-}
-
-func readMergeOwner(root string) (mergeOwner, bool, error) {
-	data, err := os.ReadFile(filepath.Join(root, mergeOwnerFile))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return mergeOwner{}, false, nil
-		}
-		return mergeOwner{}, false, fmt.Errorf("reading owner marker: %w", err)
-	}
-	parts := strings.Split(strings.TrimSpace(string(data)), "\n")
-	// Without its last newline the marker is cut off, and so may be the start
-	// time: a live owner would look like another process.
-	if len(parts) != 2 && len(parts) != 3 || !bytes.HasSuffix(data, []byte("\n")) {
-		return mergeOwner{}, false, errors.New("malformed owner marker")
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if err != nil {
-		return mergeOwner{}, false, fmt.Errorf("parsing owner pid: %w", err)
-	}
-	if pid < 1 {
-		return mergeOwner{}, false, fmt.Errorf("invalid owner pid %d", pid)
-	}
-	owner := mergeOwner{pid: pid, commonDir: strings.TrimSpace(parts[1])}
-	if len(parts) == 3 {
-		if owner.start, err = strconv.ParseUint(strings.TrimSpace(parts[2]), 10, 64); err != nil {
-			return mergeOwner{}, false, fmt.Errorf("parsing owner start time: %w", err)
-		}
-	}
-	return owner, true, nil
 }
 
 func (s *mergeState) cleanup() {
