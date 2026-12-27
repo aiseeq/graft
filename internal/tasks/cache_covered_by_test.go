@@ -323,6 +323,34 @@ func TestCacheCoveredByFailureKeys(t *testing.T) {
 		p.run("full", false, nil)
 		wantCovered(t, p, false, nil)
 	})
+	t.Run("a failed test the command hid", func(t *testing.T) {
+		p := newRecordProject(t, `tasks:
+  quick: {tests: go, cache: {covered_by: [full]}, run: [{sh: 'cat .git/events # {args}'}]}
+  full: {cache: {}, run: [[true]]}
+`)
+		p.write(".git/events", `{"Action":"fail","Package":"projectA/a","Test":"TestA"}
+{"Action":"fail","Package":"projectA/a"}
+`)
+		if out, err := coveredByRun(t, p, "quick", []string{"x"}, nil); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		p.run("full", false, nil)
+		wantCovered(t, p, false, nil)
+	})
+	t.Run("two choices of one task", func(t *testing.T) {
+		p := newRecordProject(t, `tasks:
+  quick: {run: [['{task}', plain, part, '{args}']]}
+  other: {run: [['{task}', plain, piece, '{args}']]}
+  plain: {cache: {covered_by: [full]}, run: [{sh: 'test ! -e .git/broken'}]}
+  part: {run: [[true, '{args}']]}
+  piece: {run: [[true, '{args}']]}
+  full: {cache: {}, run: [[true]]}
+`)
+		fails(t, p, "other")
+		p.run("full", false, nil)
+		remove(t, p, ".git/broken")
+		wantCovered(t, p, false, nil)
+	})
 	for name, args := range map[string][]string{"quick": {"x"}, "quick-full": nil} {
 		t.Run("choice, "+name, func(t *testing.T) {
 			p := newRecordProject(t, `tasks:
