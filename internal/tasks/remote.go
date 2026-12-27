@@ -1373,16 +1373,23 @@ func (r *Runner) hostTaskEnv(cmd *exec.Cmd, t *config.Task, vars map[string]stri
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
 	if t != nil && t.TestDB {
-		words = append(words, TreeRootEnv+"="+r.Root)
-		if r.hostDB.port != 0 {
-			words = append(words, TestDBPortEnv+"="+strconv.Itoa(r.hostDB.port))
-		}
-		if r.hostDB.socket != "" {
-			words = append(words, TestDBSocketEnv+"="+r.hostDB.socket)
-		}
-		if sources := r.hostDBSources(); sources != "" {
-			words = append(words, TestDBSourcesEnv+"="+sources)
-		}
+		words = append(words, r.hostDBEnv()...)
+	}
+	return words
+}
+
+// hostDBEnv are the words that tell the graft of a test_db step on the host
+// where its server and its work tree are.
+func (r *Runner) hostDBEnv() []string {
+	words := []string{TreeRootEnv + "=" + r.Root}
+	if r.hostDB.port != 0 {
+		words = append(words, TestDBPortEnv+"="+strconv.Itoa(r.hostDB.port))
+	}
+	if r.hostDB.socket != "" {
+		words = append(words, TestDBSocketEnv+"="+r.hostDB.socket)
+	}
+	if sources := r.hostDBSources(); sources != "" {
+		words = append(words, TestDBSourcesEnv+"="+sources)
 	}
 	return words
 }
