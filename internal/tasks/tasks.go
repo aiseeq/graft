@@ -53,6 +53,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/testreport"
 	"github.com/aiseeq/graft/v2/internal/tools"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"github.com/aiseeq/graft/v2/internal/waitmem"
 	"golang.org/x/term"
 )
 
@@ -5291,7 +5292,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		watchStep = stats.WatchClient
 	}
 	watch := watchStep(cmd.Process.Pid)
+	endWait := waitmem.Start()
 	err = cmd.Wait()
+	endWait()
 	returned := time.Now()
 	stopControl()
 	wall := time.Since(start)

@@ -28,6 +28,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"github.com/aiseeq/graft/v2/internal/waitmem"
 )
 
 const unlimitedPriorityBudget = time.Duration(1 << 62)
@@ -535,6 +536,8 @@ func DeferVerdict() Option {
 // waitWithMachine admits a task using m. Keeping machine construction outside
 // this function lets tests supply a deterministic clock and sleep.
 func waitWithMachine(ctx context.Context, p *Priority, lockPath string, log io.Writer, pastLoad string, m *machine) (admission Admission, release func() error, retErr error) {
+	endWait := waitmem.Start()
+	defer endWait()
 	if pastLoad != "" {
 		m.pastLoad = pastLoad
 		if p == nil {

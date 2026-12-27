@@ -25,6 +25,7 @@ import (
 	"github.com/aiseeq/akit/v2/filelock"
 
 	"github.com/aiseeq/graft/v2/internal/unreadlog"
+	"github.com/aiseeq/graft/v2/internal/waitmem"
 )
 
 // retryDelay is how often a waiting process retries the lock.
@@ -195,6 +196,8 @@ type FIFOWait struct {
 }
 
 func waitFIFO(waitCtx context.Context, path string, mode Mode, ticket, holder string, report queueWaitReporter, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
+	endWait := waitmem.Start()
+	defer endWait()
 	log := report.log
 	var behind string
 	var waitedOn string
@@ -471,6 +474,12 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 	}
 	started := time.Now()
 	var waitEnd *time.Time
+	var endWait func()
+	defer func() {
+		if endWait != nil {
+			endWait()
+		}
+	}()
 	nextMessage := started.Add(report.interval)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -492,6 +501,9 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 				return nil, fmt.Errorf("writing queue lock holder note: %w", err)
 			}
 			return &queueGuardLock{fl: guard, noteLock: noteLock, note: note}, nil
+		}
+		if endWait == nil {
+			endWait = waitmem.Start()
 		}
 		// Every waiter takes the guard for milliseconds on each poll, so a
 		// busy guard is the normal case: only a wait past the interval is said.
@@ -806,6 +818,8 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 }
 
 func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Duration, holder string, log io.Writer, quiet func() (bool, error)) (file *os.File, waited time.Duration, quietWaited time.Duration, waitedBehind string, retErr error) {
+	endWait := waitmem.Start()
+	defer endWait()
 	waitedBehind = Describe(path)
 	checkAncestor := ancestorWaitChecker(path, mode, log)
 	if err := checkAncestor(); err != nil {
