@@ -337,78 +337,30 @@ func shellScript(words []string) (string, bool) {
 }
 
 // shellScriptAt is where shellScript's script is in words; the shell's $0
-// and the script's arguments follow it.
+// and the script's own arguments follow it.
 func shellScriptAt(words []string) (int, bool) {
-	if len(words) == 0 {
+	if len(words) == 0 || !shellcmd.IsShell(filepath.Base(words[0])) {
 		return 0, false
 	}
-	if shell := filepath.Base(words[0]); shell != "sh" && shell != "bash" {
+	source, index, script := shellcmd.ShellScript(filepath.Base(words[0]), words[1:])
+	// fish holds the script in one word with its option.
+	if source != shellcmd.ScriptText || words[index+1] != script {
 		return 0, false
 	}
-	hasC := false
-	i := 1
-	for ; i < len(words); i++ {
-		w := words[i]
-		if w == "--" || w == "-" || !strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "+") {
-			break
-		}
-		if strings.HasPrefix(w, "--") {
-			if (w == "--rcfile" || w == "--init-file") && i+1 < len(words) {
-				i++
-			}
-			continue
-		}
-		letters := w[1:]
-		if strings.ContainsRune(letters, 'c') {
-			hasC = true
-		}
-		if strings.ContainsAny(letters, "oO") && i+1 < len(words) {
-			i++
-		}
-	}
-	if !hasC || i >= len(words) || words[i] == "--" {
-		return 0, false
-	}
-	return i, true
+	return index + 1, true
 }
 
-// stripCommandPrefixes takes off what only starts the command: variable
-// assignments, env with its options and assignments, exec, timeout with its
-// duration, nice and ionice with their options, time, command, stdbuf, nohup
-// and setsid.
+// stripCommandPrefixes takes off leading assignments and shellcmd wrappers.
 func stripCommandPrefixes(words []string) []string {
-	for len(words) > 0 {
-		if shellAssignment(words[0]) {
-			words = words[1:]
-			continue
-		}
-		switch filepath.Base(words[0]) {
-		case "env":
-			words = skipOptions(words[1:], map[string]bool{"-u": true, "--unset": true, "-C": true, "--chdir": true, "-S": true, "--split-string": true})
-		case "exec":
-			words = skipOptions(words[1:], map[string]bool{"-a": true})
-		case "timeout":
-			words = skipOptions(words[1:], map[string]bool{"-s": true, "--signal": true, "-k": true, "--kill-after": true})
-			if len(words) > 0 {
-				words = words[1:]
-			}
-		case "nice":
-			words = skipOptions(words[1:], map[string]bool{"-n": true, "--adjustment": true})
-		case "ionice":
-			words = skipOptions(words[1:], map[string]bool{"-c": true, "--class": true, "-n": true, "--classdata": true})
-		case "time":
-			words = skipOptions(words[1:], map[string]bool{"-f": true, "--format": true, "-o": true, "--output": true})
-		case "command":
-			words = skipOptions(words[1:], nil)
-		case "stdbuf":
-			words = skipOptions(words[1:], map[string]bool{"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true})
-		case "nohup", "setsid":
-			words = skipOptions(words[1:], nil)
-		default:
-			return words
-		}
+	for len(words) > 0 && shellAssignment(words[0]) {
+		words = words[1:]
 	}
-	return words
+	start, _ := shellcmd.Unwrap(words)
+	// A lock is taken for its own sake when nothing works under it.
+	if start < len(words) && filepath.Base(words[0]) == "flock" && execNoop[filepath.Base(words[start])] {
+		return words
+	}
+	return words[start:]
 }
 
 // skipOptions takes off leading options, the values of those that take one,

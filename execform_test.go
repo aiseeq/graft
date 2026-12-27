@@ -135,6 +135,23 @@ func TestExecForm(t *testing.T) {
 	}
 }
 
+func TestExecFormShellParameters(t *testing.T) {
+	for _, argv := range [][]string{
+		{"bash", "-c", "--", "go test $1", "_", "./api"},
+		{"bash", "--rcfile", "rc", "-c", "go test $1", "_", "./api"},
+		{"bash", "-oc", "pipefail", "go test"},
+	} {
+		class, form := execForm(argv)
+		wantForm := "go test ./api"
+		if argv[1] == "-oc" {
+			wantForm = "go test"
+		}
+		if class != "go test" || form != wantForm {
+			t.Errorf("execForm(%q) = %q, %q; want %q, %q", argv, class, form, "go test", wantForm)
+		}
+	}
+}
+
 func TestExecFormOfShellPrograms(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, class, form string
@@ -175,6 +192,9 @@ func TestExecFormRunners(t *testing.T) {
 		{[]string{"sh", "-c", `d=$(mktemp -d); trap 'rm -r "$d"' EXIT; toolA "$d/out"`}, "toolA", "toolA $d/out"},
 		{[]string{"sh", "-c", `echo "unclosed`}, "sh", "sh"},
 		{[]string{"flock", "/tmp/l", "echo", "ok"}, "flock", "flock /tmp/l echo ok"},
+		{[]string{"timeout", "5", "echo", "ok"}, "", ""},
+		{[]string{"strace", "-f", "-c", "-o", "log", "go", "test"}, "go test", "go test"},
+		{[]string{"sh", "-c", `strace -f -c -o log "$bin" account pick --for 2m`}, "$bin account", "$bin account pick 2m"},
 		{[]string{"mktemp", "-d"}, "mktemp", "mktemp"},
 		{[]string{"sh", "-c", `bash -c '"$@"' _ go test ./api`}, "go test", "go test ./api"},
 		{[]string{"sh", "-c", `echo '; shift;'; "$@"`, "_", "go", "test", "./api"}, "go test", "go test ./api"},

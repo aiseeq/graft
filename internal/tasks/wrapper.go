@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -165,21 +166,32 @@ func loneCommand(line string) []string {
 	}
 	var argv []string
 	for _, word := range call.Args {
-		argv = append(argv, literalWord(word.Parts))
+		argv = append(argv, literalWord(word))
 	}
 	return argv
 }
 
-func literalWord(parts []syntax.WordPart) string {
+func literalWord(word *syntax.Word) string {
+	if value, ok := shellcmd.WordValue(word); ok {
+		return value
+	}
 	var text strings.Builder
-	for _, part := range parts {
+	for _, part := range word.Parts {
 		switch part := part.(type) {
 		case *syntax.Lit:
 			text.WriteString(part.Value)
 		case *syntax.SglQuoted:
 			text.WriteString(part.Value)
 		case *syntax.DblQuoted:
-			text.WriteString(literalWord(part.Parts))
+			for _, inner := range part.Parts {
+				if lit, ok := inner.(*syntax.Lit); ok {
+					text.WriteString(lit.Value)
+				} else {
+					text.WriteByte(0)
+				}
+			}
+		default:
+			text.WriteByte(0)
 		}
 	}
 	return text.String()

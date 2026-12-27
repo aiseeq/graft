@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 func TestExecRefusesGoWorkspaceWithMissingNeighbourBeforeAdmission(t *testing.T) {
@@ -159,5 +162,32 @@ func TestNeedsGoWorkspace(t *testing.T) {
 		if got := needsGoWorkspace(tc.argv); got != tc.want {
 			t.Errorf("needsGoWorkspace(%q) = %v, want %v", tc.argv, got, tc.want)
 		}
+	}
+}
+
+func TestNeedsGoWorkspaceShellOptions(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"bash", "-c", "--", "go test"}, true},
+		{[]string{"sudo", "bash", "-c", "go test"}, false},
+		{[]string{"systemd-run", "bash", "-c", "go test"}, false},
+	} {
+		if got := needsGoWorkspace(tc.argv); got != tc.want {
+			t.Errorf("needsGoWorkspace(%q) = %t, want %t", tc.argv, got, tc.want)
+		}
+	}
+}
+
+func TestPlainWordEscapes(t *testing.T) {
+	file, err := syntax.NewParser().Parse(strings.NewReader(`echo $'a\x20b'`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	got, ok := shellcmd.WordValue(call.Args[1])
+	if !ok || got != "a b" {
+		t.Fatalf("WordValue = %q, %t; want %q, true", got, ok, "a b")
 	}
 }

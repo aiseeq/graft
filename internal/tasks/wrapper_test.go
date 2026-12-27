@@ -144,6 +144,7 @@ func TestWrapperStepAdmitsItself(t *testing.T) {
 		"X=1 graft gate":                   false,
 		"graft 'open":                      false,
 		"$GRAFT gate":                      false,
+		`graft"$X" gate`:                   false,
 	} {
 		if got := admitsItself(config.Step{Shell: line}); got != want {
 			t.Errorf("%s: %t, want %t", line, got, want)

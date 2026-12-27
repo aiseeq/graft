@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"golang.org/x/mod/modfile"
 	"mvdan.cc/sh/v3/syntax"
@@ -107,7 +108,11 @@ func simpleCommands(stmt *syntax.Stmt) [][]string {
 		}
 		words := make([]string, 0, len(cmd.Args))
 		for _, arg := range cmd.Args {
-			words = append(words, plainWord(arg.Parts))
+			word, ok := shellcmd.WordValue(arg)
+			if !ok {
+				word = ""
+			}
+			words = append(words, word)
 		}
 		if len(stmt.Redirs) > 0 && !loadsGoWork(words) {
 			return [][]string{nil}
@@ -118,35 +123,14 @@ func simpleCommands(stmt *syntax.Stmt) [][]string {
 	}
 }
 
-// plainWord is the text of a word, quoted or not, or "" when the shell puts
-// it together as it runs.
-func plainWord(parts []syntax.WordPart) string {
-	var text strings.Builder
-	for _, part := range parts {
-		switch part := part.(type) {
-		case *syntax.Lit:
-			text.WriteString(part.Value)
-		case *syntax.SglQuoted:
-			text.WriteString(part.Value)
-		case *syntax.DblQuoted:
-			inner := plainWord(part.Parts)
-			if inner == "" {
-				return ""
-			}
-			text.WriteString(inner)
-		default:
-			return ""
-		}
-	}
-	return text.String()
-}
-
 // loadsGoWork reports whether words are a Go command that loads go.work.
 func loadsGoWork(words []string) bool {
+	if goCommandMayChangeDir(words) {
+		return false
+	}
 	command := stripCommandPrefixes(words)
-	// A group of mut of akit runs go test here, once for each mutant.
-	if len(command) > 1 && filepath.Base(command[0]) == "mut" && slices.ContainsFunc(command, func(word string) bool { return word == "--group" || strings.HasPrefix(word, "--group=") }) {
-		return !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--chdir") })
+	if handled, result := mutLoadsGoWork(words, command); handled {
+		return result
 	}
 	if len(command) < 2 || filepath.Base(command[0]) != "go" || !proc.GoLoadsPackages(command[1]) {
 		return false
@@ -164,4 +148,20 @@ func loadsGoWork(words []string) bool {
 		}
 	}
 	return true
+}
+
+func mutLoadsGoWork(words, command []string) (handled, result bool) {
+	if len(command) < 2 || filepath.Base(command[0]) != "mut" || !slices.ContainsFunc(command, func(word string) bool { return word == "--group" || strings.HasPrefix(word, "--group=") }) {
+		return false, false
+	}
+	return true, !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--chdir") })
+}
+
+func goCommandMayChangeDir(words []string) bool {
+	wrapped := words
+	for len(wrapped) > 0 && shellAssignment(wrapped[0]) {
+		wrapped = wrapped[1:]
+	}
+	_, via := shellcmd.Unwrap(wrapped)
+	return slices.Contains(via, "sudo") || slices.Contains(via, "systemd-run")
 }
