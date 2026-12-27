@@ -115,7 +115,7 @@ func TestHeavyGoFlagsTaskExpansion(t *testing.T) {
 		} else {
 			task.Env = map[string]string{goFlagsEnv: c.raw}
 		}
-		_, env, err := r.stepEnv(t.Context(), task, "", "8")
+		_, env, _, err := r.stepEnv(t.Context(), task, "", "8")
 		if err != nil {
 			t.Fatal(err)
 		}
