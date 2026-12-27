@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
-	"github.com/gofrs/flock"
+	"github.com/aiseeq/akit/v2/filelock"
 
 	"github.com/aiseeq/graft/v2/internal/unreadlog"
 )
@@ -80,8 +80,8 @@ func plainHolderNote(holder string, mode Mode) []byte {
 
 // Lock is a held lock.
 type Lock struct {
-	fl       *flock.Flock
-	noteLock *flock.Flock
+	fl       *os.File
+	noteLock *os.File
 	note     string
 	// beforeUnlock is used by tests to observe the release ordering.
 	beforeUnlock func() error
@@ -106,21 +106,22 @@ func TryAcquire(path, holder string) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating the lock directory: %w", err)
 	}
-	fl := flock.New(path)
-	ok, err := fl.TryLock()
+	fl, err := filelock.TryLock(path, filelock.Exclusive)
+	if errors.Is(err, filelock.ErrBusy) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("locking %s: %w", path, err)
 	}
-	if !ok {
-		return nil, nil
-	}
 	if err := cleanDeadHolders(path); err != nil {
-		return nil, errors.Join(err, fl.Unlock())
+		filelock.Unlock(fl)
+		return nil, err
 	}
 	text := holderNote(holder, Exclusive, os.Stderr)
 	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock())
+		filelock.Unlock(fl)
+		return nil, fmt.Errorf("writing lock holder note: %w", err)
 	}
 	return &Lock{fl: fl, noteLock: noteLock, note: note}, nil
 }
@@ -354,17 +355,16 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, mode M
 	if len(queue) == 0 || queue[0].path != ticket {
 		return nil, false, guard.Close()
 	}
-	fl := flock.New(path)
-	try := fl.TryLock
+	lockMode := filelock.Exclusive
 	if mode == Shared {
-		try = fl.TryRLock
+		lockMode = filelock.Shared
 	}
-	ok, err := try()
+	fl, err := filelock.TryLock(path, lockMode)
+	if errors.Is(err, filelock.ErrBusy) {
+		return nil, false, guard.Close()
+	}
 	if err != nil {
 		return nil, false, errors.Join(fmt.Errorf("locking %s: %w", path, err), guard.Close())
-	}
-	if !ok {
-		return nil, false, guard.Close()
 	}
 	log := io.Writer(os.Stderr)
 	if report.log != nil {
@@ -376,10 +376,12 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, mode M
 	}
 	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
-		return nil, false, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock(), guard.Close())
+		filelock.Unlock(fl)
+		return nil, false, errors.Join(fmt.Errorf("writing lock holder note: %w", err), guard.Close())
 	}
 	if err := guard.Close(); err != nil {
-		return nil, false, errors.Join(fmt.Errorf("closing the queue guard for %s: %w", path, err), fl.Unlock(), releaseLive(noteLock, note))
+		filelock.Unlock(fl)
+		return nil, false, errors.Join(fmt.Errorf("closing the queue guard for %s: %w", path, err), releaseLive(noteLock, note))
 	}
 	return &Lock{fl: fl, noteLock: noteLock, note: note}, true, nil
 }
@@ -447,13 +449,13 @@ type queueWaitReporter struct {
 }
 
 type queueGuardLock struct {
-	fl       *flock.Flock
-	noteLock *flock.Flock
+	fl       *os.File
+	noteLock *os.File
 	note     string
 }
 
 func (g *queueGuardLock) Close() error {
-	return releaseLockNoteBeforeFlock(g.noteLock, g.note, g.fl.Unlock)
+	return releaseLockNoteBeforeFlock(g.noteLock, g.note, func() error { filelock.Unlock(g.fl); return nil })
 }
 
 func queueGuard(ctx context.Context, path string) (*queueGuardLock, error) {
@@ -461,7 +463,6 @@ func queueGuard(ctx context.Context, path string) (*queueGuardLock, error) {
 }
 
 func queueGuardWithReport(ctx context.Context, path string, report queueWaitReporter) (*queueGuardLock, error) {
-	guard := flock.New(path + ".queue.lock")
 	if report.interval <= 0 {
 		report.interval = retryDelay
 	}
@@ -475,15 +476,20 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("locking the queue for %s: %w", path, err)
 		}
-		ok, err := guard.TryLock()
+		guard, err := filelock.TryLock(path+".queue.lock", filelock.Exclusive)
+		if errors.Is(err, filelock.ErrBusy) {
+			guard = nil
+			err = nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("locking the queue for %s: %w", path, err)
 		}
-		if ok {
+		if guard != nil {
 			text := holderNote("FIFO queue guard", Exclusive, report.log)
 			noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".queue.lock.*.lholder", text)
 			if err != nil {
-				return nil, errors.Join(fmt.Errorf("writing queue lock holder note: %w", err), guard.Unlock())
+				filelock.Unlock(guard)
+				return nil, fmt.Errorf("writing queue lock holder note: %w", err)
 			}
 			return &queueGuardLock{fl: guard, noteLock: noteLock, note: note}, nil
 		}
@@ -515,7 +521,7 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 // enqueue writes this process's ticket, holding it live until AcquireFIFO
 // is done. Tickets are .lticket files: graft before them judged a ticket by
 // its pid, which from another PID namespace finds every ticket dead.
-func enqueue(ctx context.Context, path, holder string, priority bool) (*flock.Flock, string, error) {
+func enqueue(ctx context.Context, path, holder string, priority bool) (*os.File, string, error) {
 	fl, ticket, _, err := placeTicket(ctx, path, ticketText(holder), place{priority: priority}, queueWaitReporter{interval: retryDelay, log: os.Stderr})
 	return fl, ticket, err
 }
@@ -565,7 +571,7 @@ func (p place) sorted() uint64 { return p.number + uint64(max(0, p.delay).Millis
 // placeTicket writes a live ticket under the queue guard at p, the place of a
 // ticket that left the queue, or, when p has no number, as one that joins now.
 // It returns the place it used.
-func placeTicket(ctx context.Context, path string, text []byte, p place, report queueWaitReporter) (ticketLock *flock.Flock, ticket string, used place, retErr error) {
+func placeTicket(ctx context.Context, path string, text []byte, p place, report queueWaitReporter) (ticketLock *os.File, ticket string, used place, retErr error) {
 	guard, err := queueGuardWithReport(ctx, path, report)
 	if err != nil {
 		return nil, "", place{}, fmt.Errorf("joining the queue for %s: %w", path, err)
@@ -761,26 +767,30 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating the lock directory: %w", err)
 	}
-	fl := flock.New(path)
-	try := fl.TryLock
+	lockMode := filelock.Exclusive
 	if mode == Shared {
-		try = fl.TryRLock
+		lockMode = filelock.Shared
 	}
-	ok, err := try()
+	fl, err := filelock.TryLock(path, lockMode)
+	if errors.Is(err, filelock.ErrBusy) {
+		fl = nil
+		err = nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("locking %s: %w", path, err)
 	}
 	var waited time.Duration
 	var waitedBehind string
 	var waitedQuiet time.Duration
-	if !ok {
-		waited, waitedQuiet, waitedBehind, err = waitForAcquire(ctx, path, mode, timeout, fl, holder, log, quiet)
+	if fl == nil {
+		fl, waited, waitedQuiet, waitedBehind, err = waitForAcquire(ctx, path, mode, timeout, holder, log, quiet)
 		if err != nil {
-			return nil, errors.Join(err, fl.Unlock())
+			return nil, err
 		}
 	}
 	if err := cleanDeadHolders(path); err != nil {
-		return nil, errors.Join(err, fl.Unlock())
+		filelock.Unlock(fl)
+		return nil, err
 	}
 	// Holder notes live next to the lock, one per holder: on Windows the
 	// locked file itself cannot be read by the processes waiting for it.
@@ -789,16 +799,17 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 	text := holderNote(holder, mode, log)
 	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock())
+		filelock.Unlock(fl)
+		return nil, fmt.Errorf("writing lock holder note: %w", err)
 	}
 	return &Lock{fl: fl, noteLock: noteLock, note: note, Waited: waited, WaitedBehind: waitedBehind, WaitedQuiet: waitedQuiet}, nil
 }
 
-func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Duration, fl *flock.Flock, holder string, log io.Writer, quiet func() (bool, error)) (waited time.Duration, quietWaited time.Duration, waitedBehind string, retErr error) {
+func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Duration, holder string, log io.Writer, quiet func() (bool, error)) (file *os.File, waited time.Duration, quietWaited time.Duration, waitedBehind string, retErr error) {
 	waitedBehind = Describe(path)
 	checkAncestor := ancestorWaitChecker(path, mode, log)
 	if err := checkAncestor(); err != nil {
-		return 0, 0, waitedBehind, err
+		return nil, 0, 0, waitedBehind, err
 	}
 	warningLog := log
 	if warningLog == nil {
@@ -828,19 +839,22 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 	fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
 	quietWaited = 0
 	for {
-		try := fl.TryLock
+		lockMode := filelock.Exclusive
 		if mode == Shared {
-			try = fl.TryRLock
+			lockMode = filelock.Shared
 		}
-		ok, err := try()
+		file, err := filelock.TryLock(path, lockMode)
+		if errors.Is(err, filelock.ErrBusy) {
+			file, err = nil, nil
+		}
 		if err != nil {
-			return 0, quietWaited, waitedBehind, fmt.Errorf("locking %s: %w", path, err)
+			return nil, 0, quietWaited, waitedBehind, fmt.Errorf("locking %s: %w", path, err)
 		}
-		if ok {
-			return time.Since(start), quietWaited, waitedBehind, nil
+		if file != nil {
+			return file, time.Since(start), quietWaited, waitedBehind, nil
 		}
 		if err := checkAncestor(); err != nil {
-			return 0, quietWaited, waitedBehind, err
+			return nil, 0, quietWaited, waitedBehind, err
 		}
 		if !time.Now().Before(nextMessage) {
 			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), describeWait(path), time.Since(start).Round(time.Millisecond))
@@ -851,7 +865,7 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 		if quiet != nil {
 			quietAtStart, err = quiet()
 			if err != nil {
-				return 0, quietWaited, waitedBehind, err
+				return nil, 0, quietWaited, waitedBehind, err
 			}
 		}
 		pause := min(retryDelay, time.Until(nextMessage))
@@ -866,7 +880,7 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 			quietWaited += time.Since(intervalStart)
 		}
 		if err != nil {
-			return 0, quietWaited, waitedBehind, fmt.Errorf("locking %s: %w", path, err)
+			return nil, 0, quietWaited, waitedBehind, fmt.Errorf("locking %s: %w", path, err)
 		}
 	}
 }
@@ -913,19 +927,20 @@ func refuseAncestorHolderUsing(path string, mode Mode, beforeProbe func() error,
 			return err
 		}
 	}
-	probe := flock.New(path)
-	try := probe.TryLock
+	lockMode := filelock.Exclusive
 	if mode == Shared {
-		try = probe.TryRLock
+		lockMode = filelock.Shared
 	}
-	acquired, err := try()
+	probe, err := filelock.TryLock(path, lockMode)
+	acquired := err == nil
+	if errors.Is(err, filelock.ErrBusy) {
+		err = nil
+	}
 	if err != nil {
 		return fmt.Errorf("checking whether lock %s is held: %w", path, err)
 	}
 	if acquired {
-		if err := probe.Unlock(); err != nil {
-			return fmt.Errorf("releasing lock probe for %s: %w", path, err)
-		}
+		filelock.Unlock(probe)
 		return nil
 	}
 	current, stillAncestor, err := lookup(path)
@@ -949,7 +964,8 @@ func (l *Lock) Release() error {
 		if l.beforeUnlock != nil {
 			observeErr = l.beforeUnlock()
 		}
-		return errors.Join(observeErr, l.fl.Unlock())
+		filelock.Unlock(l.fl)
+		return observeErr
 	})
 }
 
@@ -960,7 +976,7 @@ func cleanDeadHolders(path string) error {
 	return nil
 }
 
-func releaseLockNoteBeforeFlock(noteLock *flock.Flock, note string, unlock func() error) error {
+func releaseLockNoteBeforeFlock(noteLock *os.File, note string, unlock func() error) error {
 	return errors.Join(releaseLive(noteLock, note), unlock())
 }
 

@@ -130,7 +130,11 @@ func lockCorpusIndex(cacheDir string, roots []corpusRoot, done []string, todo []
 	}
 	// Another process may have indexed them before the lock.
 	done, todo, err = unindexed(cacheDir, roots)
-	return true, lock, done, todo, err
+	if err != nil {
+		filelock.Unlock(lock)
+		return false, nil, nil, nil, err
+	}
+	return true, lock, done, todo, nil
 }
 
 // unindexed lists the module directories the index has and the roots it lacks.

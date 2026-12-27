@@ -1147,7 +1147,7 @@ func (lines logLines) Write(p []byte) (int, error) {
 func TestPriorityTicketsSortBeforeOrdinaryTickets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	type ticket struct {
-		owner  *flock.Flock
+		owner  *os.File
 		path   string
 		holder string
 	}
@@ -2090,7 +2090,7 @@ func TestRefuseAncestorHolderRechecksAfterProbe(t *testing.T) {
 	}
 	defer func() { _ = releaseLive(noteLock, note) }()
 	replacementText := fmt.Sprintf("other runner (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start+1, ns, time.Now().Format(time.RFC3339))
-	var replacementLock *flock.Flock
+	var replacementLock *os.File
 	var replacement string
 	err = refuseAncestorHolderWith(path, Exclusive, func() error {
 		if err := releaseLive(noteLock, note); err != nil {

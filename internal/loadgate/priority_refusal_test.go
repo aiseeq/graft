@@ -346,8 +346,8 @@ func TestPriorityBudgetLockFailureWarns(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
-	takeBudgetLock := func(context.Context, *flock.Flock) error {
-		return context.DeadlineExceeded
+	takeBudgetLock := func(context.Context, string) (*os.File, error) {
+		return nil, context.DeadlineExceeded
 	}
 	p.takeBudgetLock = &takeBudgetLock
 	log := newNoteLog()
@@ -470,7 +470,7 @@ func TestPriorityBudgetCountsGuardWaitOutsideLocks(t *testing.T) {
 				t.Cleanup(func() { loadLockAcquired = old })
 			}
 			p := &Priority{For: "deploy", Budget: newBudget(t, 200*time.Millisecond)}
-			take := func(ctx context.Context, fl *flock.Flock) error {
+			take := func(ctx context.Context, path string) (*os.File, error) {
 				for _, name := range []string{path + ".queue.lock", path} {
 					probe := flock.New(name)
 					if ok, err := probe.TryLock(); err != nil || !ok {
@@ -479,7 +479,7 @@ func TestPriorityBudgetCountsGuardWaitOutsideLocks(t *testing.T) {
 						t.Error(err)
 					}
 				}
-				return lockBudget(ctx, fl)
+				return lockBudget(ctx, path)
 			}
 			p.takeBudgetLock = &take
 			waiting := &signalWriter{text: "still waiting for the write lock load.lock.queue.lock", seen: make(chan struct{})}
@@ -582,12 +582,12 @@ func TestPriorityBudgetOwedPastALockFailure(t *testing.T) {
 	budgetLockHeld := atomic.Bool{}
 	budgetLockHeld.Store(true)
 	var refused atomic.Int32
-	takeBudgetLock := func(ctx context.Context, fl *flock.Flock) error {
+	takeBudgetLock := func(ctx context.Context, path string) (*os.File, error) {
 		if budgetLockHeld.Load() {
 			refused.Add(1)
-			return context.DeadlineExceeded
+			return nil, context.DeadlineExceeded
 		}
-		return lockBudget(ctx, fl)
+		return lockBudget(ctx, path)
 	}
 	p.takeBudgetLock = &takeBudgetLock
 	l := testLoad
@@ -723,12 +723,12 @@ func TestPriorityBudgetOwedPastItsStart(t *testing.T) {
 	budgetLockHeld := atomic.Bool{}
 	budgetLockHeld.Store(true)
 	var refused atomic.Int32
-	takeBudgetLock := func(ctx context.Context, fl *flock.Flock) error {
+	takeBudgetLock := func(ctx context.Context, path string) (*os.File, error) {
 		if budgetLockHeld.Load() {
 			refused.Add(1)
-			return context.DeadlineExceeded
+			return nil, context.DeadlineExceeded
 		}
-		return lockBudget(ctx, fl)
+		return lockBudget(ctx, path)
 	}
 	p.takeBudgetLock = &takeBudgetLock
 	l := testLoad

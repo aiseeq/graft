@@ -96,9 +96,7 @@ func readWindow(path string) (runnableWindow, error) {
 // just the sample update so that neither head can overwrite the other's data.
 func (m *machine) capture(ctx context.Context, loadPath string, initial bool) (err error) {
 	path := loadPath + ".runnable"
-	waitCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	guard, lockErr := filelock.Lock(waitCtx, path+".lock", filelock.Exclusive)
+	guard, lockErr := filelock.Lock(ctx, path+".lock", filelock.Exclusive)
 	if lockErr != nil {
 		return fmt.Errorf("runnable window lock unavailable: %w", lockErr)
 	}

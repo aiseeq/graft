@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
@@ -91,7 +92,7 @@ func dirChanged(t *testing.T, path string) time.Time {
 func TestQueuedWaiterGoesOnWhenTheTicketAheadGoes(t *testing.T) {
 	for name, gone := range map[string]func(*Ticket) error{
 		"left": (*Ticket).Leave,
-		"died": func(ticket *Ticket) error { return ticket.fl.Unlock() },
+		"died": func(ticket *Ticket) error { filelock.Unlock(ticket.fl); return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			setQueueLook(t, time.Hour)
