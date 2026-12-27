@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/testdbowner"
 	"github.com/jackc/pgx/v5"
 )
@@ -307,10 +308,8 @@ func waitForSessions(ctx context.Context, name string, every time.Duration, logf
 			if left == 0 {
 				return nil
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Millisecond):
+			if err := pause.For(ctx, time.Millisecond); err != nil {
+				return err
 			}
 		}
 	})

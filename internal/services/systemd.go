@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/execx"
 )
@@ -103,12 +104,8 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service,
 			m.logf("graft: waiting for service readiness (%s): waited %s; last check: %v\n", s.SystemdUnit, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
 			nextReport = time.Now().Add(startReport)
 		}
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if pause.For(ctx, 100*time.Millisecond) != nil {
 			return ctx.Err()
-		case <-timer.C:
 		}
 	}
 	m.logf("graft: started %s (%s)\n", name, s.SystemdUnit)

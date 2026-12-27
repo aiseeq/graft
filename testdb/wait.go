@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/testnotice"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -253,10 +254,8 @@ func retryOperation(ctx context.Context, retryEvery time.Duration, retryable fun
 			return err
 		}
 		updateLastErr(err)
-		select {
-		case <-ctx.Done():
+		if pause.For(ctx, retryEvery) != nil {
 			return ctx.Err()
-		case <-time.After(retryEvery):
 		}
 	}
 	return ctx.Err()

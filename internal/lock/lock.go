@@ -23,6 +23,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/filelock"
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/waitmem"
 
 	"github.com/aiseeq/graft/v2/internal/unreadlog"
@@ -389,7 +390,7 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, mode M
 	return &Lock{fl: fl, noteLock: noteLock, note: note}, true, nil
 }
 
-func waitRetryObserved(ctx context.Context, quiet func() (bool, error), pause time.Duration) (time.Duration, error) {
+func waitRetryObserved(ctx context.Context, quiet func() (bool, error), pauseFor time.Duration) (time.Duration, error) {
 	start := time.Now()
 	quietAtStart := false
 	if quiet != nil {
@@ -399,14 +400,7 @@ func waitRetryObserved(ctx context.Context, quiet func() (bool, error), pause ti
 			return 0, err
 		}
 	}
-	timer := time.NewTimer(pause)
-	defer timer.Stop()
-	var err error
-	select {
-	case <-ctx.Done():
-		err = ctx.Err()
-	case <-timer.C:
-	}
+	err := pause.For(ctx, pauseFor)
 	if quietAtStart {
 		return time.Since(start), err
 	}
@@ -512,12 +506,7 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 			nextMessage = time.Now().Add(report.interval)
 		}
 		pauseFor := min(time.Millisecond+rand.N(guardRetry), time.Until(nextMessage))
-		pause := time.NewTimer(pauseFor)
-		select {
-		case <-ctx.Done():
-			pause.Stop()
-		case <-pause.C:
-		}
+		pauseErr := pause.For(ctx, pauseFor)
 		// One interval per busy guard, updated before each retry. A
 		// successful first try never touches the ticket's buffer.
 		if waits := report.waits; waits != nil {
@@ -526,6 +515,9 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 				waitEnd = &(*waits)[len(*waits)-1][1]
 			}
 			*waitEnd = time.Now()
+		}
+		if pauseErr != nil {
+			return nil, fmt.Errorf("locking the queue for %s: %w", path, pauseErr)
 		}
 	}
 }
@@ -882,14 +874,8 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 				return nil, 0, quietWaited, waitedBehind, err
 			}
 		}
-		pause := min(retryDelay, time.Until(nextMessage))
-		timer := time.NewTimer(pause)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			err = ctx.Err()
-		case <-timer.C:
-		}
+		pauseFor := min(retryDelay, time.Until(nextMessage))
+		err = pause.For(ctx, pauseFor)
 		if quietAtStart {
 			quietWaited += time.Since(intervalStart)
 		}

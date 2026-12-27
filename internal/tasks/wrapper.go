@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
@@ -353,10 +354,8 @@ func outerVerdict(ctx context.Context, path, name string, log io.Writer) (bool, 
 			fmt.Fprint(log, reason)
 			said = reason
 		}
-		select {
-		case <-ctx.Done():
+		if pause.For(ctx, verdictPoll) != nil {
 			return false, ctx.Err()
-		case <-time.After(verdictPoll):
 		}
 	}
 }
