@@ -47,6 +47,23 @@ func TestAcquireWaitsForHolder(t *testing.T) {
 	}
 }
 
+func TestFileLockWaitsForPlainFlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "graft.lock")
+	release := externalLockHolder(t, path, Exclusive, "plain-flock")
+	defer release()
+
+	var log testutil.SyncBuffer
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	_, err := AcquireMode(ctx, path, Exclusive, 20*time.Millisecond, "waiter", &log)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquire error = %v; want deadline exceeded", err)
+	}
+	if got := log.String(); !strings.Contains(got, "waiting for the write lock") || !strings.Contains(got, "still waiting") {
+		t.Fatalf("wait messages = %q", got)
+	}
+}
+
 func TestAcquireWaiterFileLifecycle(t *testing.T) {
 	for _, mode := range []Mode{Shared, Exclusive} {
 		name := "shared"

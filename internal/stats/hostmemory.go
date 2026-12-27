@@ -3,6 +3,7 @@ package stats
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
-	"github.com/gofrs/flock"
 )
 
 // Host memory is local to the machine deciding placement. The index is built
@@ -97,12 +98,12 @@ func hostMemoryRelevant(r Record) bool {
 	return r.Kind == KindStep && (r.HostGitRule != 0 || strings.HasPrefix(r.Here, hostWrotePrefix) && !r.HostRemembered)
 }
 
-func hostMemoryLock(path string) (*flock.Flock, error) {
+func hostMemoryLock(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating host memory directory: %w", err)
 	}
-	lock := flock.New(path + ".host-memory.lock")
-	if err := lock.Lock(); err != nil {
+	lock, err := filelock.Lock(context.Background(), path+".host-memory.lock", filelock.Exclusive) //nolint:context-first // Journal APIs have no caller context.
+	if err != nil {
 		return nil, fmt.Errorf("locking host memory: %w", err)
 	}
 	return lock, nil
@@ -185,7 +186,7 @@ func LoadHostMemory(path string) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Unlock()
+	defer filelock.Unlock(lock)
 	idx, err := readHostMemory(path)
 	if err == nil {
 		return compactHostMemory(idx.Records, time.Now()), nil
@@ -195,11 +196,11 @@ func LoadHostMemory(path string) ([]Record, error) {
 	}
 	// Prevent renames during the initial scan. Relevant writers hold the
 	// memory lock, while unrelated writers may still append to the journal.
-	rotation := flock.New(path + ".lock")
-	if err := rotation.Lock(); err != nil {
+	rotation, err := filelock.Lock(context.Background(), path+".lock", filelock.Exclusive) //nolint:context-first // Journal APIs have no caller context.
+	if err != nil {
 		return nil, fmt.Errorf("locking host memory journal: %w", err)
 	}
-	defer rotation.Unlock()
+	defer filelock.Unlock(rotation)
 	files, err := Files(path, time.Now().Add(-Retention))
 	if err != nil {
 		return nil, fmt.Errorf("listing host memory journals: %w", err)
@@ -289,7 +290,7 @@ func MergeHostMemory(path string, indexed, tail []Record) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Unlock()
+	defer filelock.Unlock(lock)
 	idx, err := readHostMemory(path)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errRebuildHostMemory) {
 		// The next reader builds it from the journal, the tail included.

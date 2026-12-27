@@ -1291,6 +1291,25 @@ func TestBudgetIntervalArithmeticSaturates(t *testing.T) {
 	}
 }
 
+func TestBudgetLockWaitsForPlainFlock(t *testing.T) {
+	budget := newBudget(t, time.Minute)
+	path := budget + ".lock"
+	plain := flock.New(path)
+	if ok, err := plain.TryLock(); err != nil || !ok {
+		t.Fatalf("plain flock lock = %v, %v", ok, err)
+	}
+	defer plain.Unlock()
+
+	waiter := flock.New(path)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	err := lockBudgetWithTryFor(ctx, waiter, time.Second, waiter.TryLock)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("budget lock error = %v; want deadline exceeded", err)
+	}
+	_ = waiter.Close()
+}
+
 func TestBudgetParallelExhaustion(t *testing.T) {
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 3*time.Minute)}
 	base := time.Unix(1_800_000_000, 0)

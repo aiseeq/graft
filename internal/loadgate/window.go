@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/pressure"
-	"github.com/gofrs/flock"
 )
 
 type runnableSample struct {
@@ -96,13 +96,13 @@ func readWindow(path string) (runnableWindow, error) {
 // just the sample update so that neither head can overwrite the other's data.
 func (m *machine) capture(ctx context.Context, loadPath string, initial bool) (err error) {
 	path := loadPath + ".runnable"
-	guard := flock.New(path + ".lock")
-	if ok, err := guard.TryLockContext(ctx, 5*time.Millisecond); err != nil {
-		return fmt.Errorf("locking runnable window: %w", err)
-	} else if !ok {
-		return errors.New("runnable window lock unavailable")
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	guard, lockErr := filelock.Lock(waitCtx, path+".lock", filelock.Exclusive)
+	if lockErr != nil {
+		return fmt.Errorf("runnable window lock unavailable: %w", lockErr)
 	}
-	defer func() { err = errors.Join(err, guard.Unlock()) }()
+	defer filelock.Unlock(guard)
 	w, err := readWindow(path)
 	if err != nil {
 		return err

@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/gofrs/flock"
+	"github.com/aiseeq/akit/v2/filelock"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 )
@@ -59,11 +60,11 @@ func AppendHeavySample(statsPath, kind, key string, sample HeavySample) error {
 	if err := os.Chmod(historyRoot, 0o700); err != nil {
 		return fmt.Errorf("making heavy history root private: %w", err)
 	}
-	lock := flock.New(filepath.Join(historyRoot, ".lock"))
-	if err := lock.Lock(); err != nil {
+	lock, err := filelock.Lock(context.Background(), filepath.Join(historyRoot, ".lock"), filelock.Exclusive) //nolint:context-first // History append has no caller context.
+	if err != nil {
 		return fmt.Errorf("locking heavy history: %w", err)
 	}
-	defer lock.Unlock()
+	defer filelock.Unlock(lock)
 	rows, err := readHeavySamples(path)
 	if err != nil {
 		return err

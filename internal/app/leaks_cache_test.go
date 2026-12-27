@@ -183,7 +183,7 @@ func TestLeakRulesCacheKeepsOnlyLatestFilteredKey(t *testing.T) {
 	firstKey := strings.Repeat("a", 64)
 	firstCorpusKey := firstKey + "-corpus-" + strings.Repeat("c", 64)
 	secondCorpusKey := strings.Repeat("b", 64) + "-corpus-" + strings.Repeat("d", 64)
-	if err := writeLeakRulesCache(firstCorpusKey, "test-version", rules); err != nil {
+	if err := writeLeakRulesCache(context.Background(), firstCorpusKey, "test-version", rules); err != nil {
 		t.Fatal(err)
 	}
 	// A filtered cache write also removes raw rules left by older versions.
@@ -194,7 +194,7 @@ func TestLeakRulesCacheKeepsOnlyLatestFilteredKey(t *testing.T) {
 	if err := os.WriteFile(legacyPath, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeLeakRulesCache(secondCorpusKey, "test-version", rules); err != nil {
+	if err := writeLeakRulesCache(context.Background(), secondCorpusKey, "test-version", rules); err != nil {
 		t.Fatal(err)
 	}
 	path, err := leakRulesCachePath(secondCorpusKey, "test-version")
@@ -242,7 +242,7 @@ func TestLeakRulesCacheIsKeptPerVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writeLeakRulesCache(key, version, rules); err != nil {
+		if err := writeLeakRulesCache(context.Background(), key, version, rules); err != nil {
 			t.Fatal(err)
 		}
 		keys[version] = key
@@ -275,7 +275,7 @@ func TestLeakRulesOfAnUnusedVersionAreRemoved(t *testing.T) {
 	kept := map[string]bool{"unused": false, "recent": true, "current": true}
 	dirs := map[string]string{}
 	for _, version := range []string{"unused", "recent"} {
-		if err := writeLeakRulesCache(key, version, rules); err != nil {
+		if err := writeLeakRulesCache(context.Background(), key, version, rules); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -295,7 +295,7 @@ func TestLeakRulesOfAnUnusedVersionAreRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := writeLeakRulesCache(key, "current", rules); err != nil {
+	if err := writeLeakRulesCache(context.Background(), key, "current", rules); err != nil {
 		t.Fatal(err)
 	}
 	for version, want := range kept {
@@ -315,7 +315,7 @@ func TestLeakRulesCacheUsesPrivatePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeLeakRulesCache("permission-check", "test-version", rules); err != nil {
+	if err := writeLeakRulesCache(context.Background(), "permission-check", "test-version", rules); err != nil {
 		t.Fatal(err)
 	}
 	path, err := leakRulesCachePath("permission-check", "test-version")
@@ -457,7 +457,7 @@ func TestLeakRulesCacheRejectsDifferentGraftVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "version-check"
-	if err := writeLeakRulesCache(key, "old-version", rules); err != nil {
+	if err := writeLeakRulesCache(context.Background(), key, "old-version", rules); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readLeakRulesCache(key, "old-version"); err != nil {
@@ -996,7 +996,7 @@ func TestLeakRulesCacheWriteWaitsForWriteLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- writeLeakRulesCache(key, "test-version", rules) }()
+	go func() { done <- writeLeakRulesCache(context.Background(), key, "test-version", rules) }()
 	select {
 	case err := <-done:
 		_ = held.Unlock()
