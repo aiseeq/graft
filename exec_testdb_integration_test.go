@@ -213,7 +213,7 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 		t.Fatalf("graft testdb server = %q, %v, want the port\n%s", stdout, err, stderr)
 	}
 	calls := readFile(t, log)
-	if !strings.Contains(calls, "run -d --name projecta-test --restart unless-stopped") || !strings.Contains(calls, "-p 127.0.0.1:5433:5432 postgres:16-alpine -c fsync=off POSTGRES_PASSWORD=set") ||
+	if !strings.Contains(calls, "run -d --name projecta-test --restart unless-stopped") || !strings.Contains(calls, "-p 127.0.0.1:5433:5432 postgres:16-alpine -c min_wal_size=32MB -c fsync=off POSTGRES_PASSWORD=set") ||
 		!strings.Contains(calls, "exec projecta-test pg_isready") || strings.Contains(calls, password) {
 		t.Errorf("docker calls:\n%s", calls)
 	}
