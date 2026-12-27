@@ -678,12 +678,12 @@ host is not noticed. graft sends glint's user configuration and its
 `tickets_dir` along, also through `WORKER_PC_TREES`: without it the host must
 have the same configuration, or the step runs here. It also stays here with
 `--cpuprofile`, a relative path to glint, a `GOWORK` or `go.work` module outside
-the tree, a Markdown file or link that leads out of it, or a `worktree.link`
-directory that cannot go along, even in a task with `remote: true`. graft takes
-the links from `glint md-links`; if that command fails, as in a glint before
-1.87.0, a tree with Markdown files keeps the step here. A glint started from a
-shell or a nested graft is not checked: with `remote: true` that is yours to
-keep here.
+the tree, a `.glint.yaml` found only above it, a Markdown file or link that
+leads out of it, or a `worktree.link` directory that cannot go along, even in a
+task with `remote: true`. graft takes the links from `glint md-links`; if that
+command fails, as in a glint before 1.87.0, a tree with Markdown files keeps the
+step here. A glint started from a shell or a nested graft is not checked: with
+`remote: true` that is yours to keep here.
 
 **A jest report** (`tests: jest`) comes back with the step. If it is missing or
 damaged, the step runs here again.

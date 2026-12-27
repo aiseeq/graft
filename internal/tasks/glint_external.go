@@ -45,6 +45,9 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 	if why := r.glintGitExcludes(root); why != "" {
 		return why
 	}
+	if why := glintConfigAbove(r.Root); why != "" {
+		return why
+	}
 	if !workOff {
 		if why := glintWorkspace(root); why != "" {
 			return why
@@ -92,6 +95,31 @@ func glintWorkOff(env func(string) string, configDir string) (off bool, why stri
 		}
 	}
 	return off, ""
+}
+
+// glintConfigAbove is why the configuration of glint is not in the host copy:
+// without one at the root glint takes the nearest one above it.
+func glintConfigAbove(root string) string {
+	dir, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "cannot inspect glint configuration: " + err.Error()
+	}
+	for at := dir; ; at = filepath.Dir(at) {
+		for _, name := range []string{".glint.yaml", "glint.yaml"} {
+			path := filepath.Join(at, name)
+			if _, err := os.Stat(path); err == nil {
+				if at == dir {
+					return ""
+				}
+				return "glint takes its configuration from " + path + ", outside the host copy"
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return "cannot inspect glint configuration: " + err.Error()
+			}
+		}
+		if at == filepath.Dir(at) {
+			return ""
+		}
+	}
 }
 
 // glintGitExcludes checks that the tree's info/exclude is no link.
@@ -173,16 +201,16 @@ func (r *Runner) glintMarkdown(root *os.Root, t *config.Task) string {
 			continue
 		}
 		asked = append(asked, step.Argv[0])
-		if err := r.glintMarkdownLinks(root, step.Argv[0]); err != nil {
+		if err := r.glintLinksInCopy(root, step.Argv[0]); err != nil {
 			return err.Error()
 		}
 	}
 	return ""
 }
 
-// glintMarkdownLinks checks the files that the links of the Markdown files
+// glintLinksInCopy checks the files that the links of the Markdown files
 // name.
-func (r *Runner) glintMarkdownLinks(root *os.Root, glint string) error {
+func (r *Runner) glintLinksInCopy(root *os.Root, glint string) error {
 	// glint answers with absolute paths below the root it has resolved.
 	dir, err := filepath.EvalSymlinks(r.Root)
 	if err != nil {

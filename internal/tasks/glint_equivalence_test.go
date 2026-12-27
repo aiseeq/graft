@@ -14,7 +14,7 @@ import (
 )
 
 func TestGlintExternalInputs(t *testing.T) {
-	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "markdown_code_text", "markdown_linked_document", "markdown_code_block", "markdown_linked_root", "markdown_unlisted", "gowork_off", "goenv_gowork_off", "worktree", "worktree_git_link", "clean"} {
+	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "markdown_code_text", "markdown_linked_document", "markdown_code_block", "markdown_linked_root", "markdown_unlisted", "parent_config", "gowork_off", "goenv_gowork_off", "worktree", "worktree_git_link", "clean"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			root := filepath.Join(t.TempDir(), "projectA")
@@ -173,6 +173,12 @@ func TestGlintExternalInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 				root, p.root = link, link
+			case "parent_config":
+				// glint takes the configuration above the tree, which the copy
+				// does not have, and with it leaves README.md out.
+				file("../.glint.yaml", "settings:\n  exclude: [\"**/*.md\"]\n")
+				file("../projectA-notes.md", "Notes\n")
+				file("README.md", "[notes](../projectA-notes.md)\n")
 			case "markdown_unlisted":
 				// A glint without md-links cannot say what the links name.
 				file("README.md", "Notes\n")
