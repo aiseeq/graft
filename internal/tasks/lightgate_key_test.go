@@ -16,7 +16,7 @@ func TestLightGateKeyConfigFieldsAreClassified(t *testing.T) {
 	}
 	included := map[string]bool{}
 	for _, name := range []string{
-		"schema", "graft", "gate", "go_vet", "go_fix", "staticcheck", "go_fmt", "modules",
+		"schema", "graft", "gate", "go_run", "go_vet", "go_fix", "staticcheck", "go_fmt", "modules",
 		"hooks", "lock", "envs", "dotenv", "dotenv_template", "dotenv_sets",
 		"tasks", "verify", "cache_exclude", "services", "test_db", "tools", "remote_heavy", "MinGraft",
 	} {
@@ -85,13 +85,18 @@ func TestLightGateKeyTracksOnlyGateRelevantConfig(t *testing.T) {
 	}
 	// A project without verify must retain its gate history across the upgrade.
 	before, err := json.Marshal(base)
-	if err != nil || strings.Contains(string(before), `"Verify":`) {
-		t.Fatalf("absent verify section changed serialized config: %s, %v", before, err)
+	if err != nil || strings.Contains(string(before), `"Verify":`) || strings.Contains(string(before), `"GoRun":`) {
+		t.Fatalf("absent verify or go_run section changed serialized config: %s, %v", before, err)
 	}
 	verifyChange := *base
 	verifyChange.Verify = &config.Verify{Full: []string{"inner"}}
 	if key(base) == key(&verifyChange) {
 		t.Fatal("verify change did not change the key")
+	}
+	goRunChange := *base
+	goRunChange.GoRun.Remote = []string{"./cmd/tool"}
+	if key(base) == key(&goRunChange) {
+		t.Fatal("go_run change did not change the key")
 	}
 	modulesChange := *base
 	modulesChange.Modules.HoldBranches = []string{"fix/*-hotfix"}

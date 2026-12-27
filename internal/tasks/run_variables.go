@@ -47,6 +47,7 @@ func SharedVariables() []SharedVariable {
 		{"GOROOT", "set for go run and go test with -trimpath unless the caller set it"},
 		{HeavyEnv, "graft's when " + HeavyByEnv + " is set; a user sets it to local too"},
 		{PassEnvEnv, "the names of variables that go to the host with a step; graft exec --env adds to the caller's"},
+		{NoCacheEnv, "set for a step on the host as the caller's run has it, --no-cache included; a user sets it too"},
 		{ModulesHoldEnv, "set to 1 for a release step of an install; a user sets it too"},
 	}
 }
