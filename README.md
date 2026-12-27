@@ -590,9 +590,9 @@ text and the scripts it starts, and keeps it here when it:
 - redirects output to a file, or uses `tee` with one. A target in a variable
   (`> "$log"`), or in a directory only the run knows, does not count;
 - runs a program with `go run`, which may need this machine. Exception: a
-  package of `go_run.remote` in `.graft.yaml`, unless the command also names
-  `localhost` or a path up out of the tree in a flag, a variable or a
-  redirection;
+  package of `go_run.remote` in `.graft.yaml`, unless the step, a script it
+  starts or the task's `env` also names `localhost` or a path up out of the
+  tree in a flag, a variable or a redirection;
 - writes files: `go build`, `go install`, `go generate`, `go mod`,
   `go get`, `go fix` without `-diff`, `gofmt -w`, `goimports -w`, or `go test`
   and `go vet` with an output flag (`-o`, `-c`, `-coverprofile` and other
