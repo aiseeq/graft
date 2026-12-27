@@ -253,8 +253,10 @@ type Runner struct {
 	lintCache    string
 	lintCacheErr error
 	// goEnvFlags is GOFLAGS of the go env file, once read: goEnvRead.
-	goEnvFlags string
-	goEnvRead  bool
+	goEnvFlags          string
+	goEnvRead           bool
+	goCachesRead        bool
+	goCache, goModCache string
 	// memoryProject is what Git said of memoryRoot for hostWroteMemoryProject.
 	memoryRoot, memoryProject string
 	version                   *string
@@ -3939,9 +3941,12 @@ func (r *Runner) commandStep(ctx context.Context, s config.Step, t *config.Task,
 			report = hostReportPath()
 		}
 	}
-	vars, env, err := r.stepEnv(ctx, t, report, threads)
+	vars, env, own, err := r.stepEnv(ctx, t, report, threads)
 	if err != nil {
 		return err
+	}
+	if !r.onHost() {
+		env = r.withGoCaches(ctx, r.taskDir(t), env, own)
 	}
 	if inInstall, _ := ctx.Value(installTreeContextKey{}).(bool); inInstall && runsRelease(s) {
 		// The install raised the modules already. A second raise, over a
@@ -4350,14 +4355,14 @@ func (p *vetProbe) replay(stdout, stderr io.Writer) error {
 
 // stepEnv is the variables and the environment of a step of t, threads its
 // heavy thread count.
-func (r *Runner) stepEnv(ctx context.Context, t *config.Task, report, threads string) (map[string]string, []string, error) {
+func (r *Runner) stepEnv(ctx context.Context, t *config.Task, report, threads string) (map[string]string, []string, []string, error) {
 	vars, err := r.vars(ctx, t, report)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	env, own, err := r.env(t, vars)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	env, err = r.heavyEnv(env, own, t, threads)
 	if len(r.frames) > 0 && r.frames[0].rerun != nil {
@@ -4366,7 +4371,7 @@ func (r *Runner) stepEnv(ctx context.Context, t *config.Task, report, threads st
 	if parent := r.stepLightParent(); err == nil && parent != "" {
 		env = append(env, LightParentEnv+"="+parent)
 	}
-	return vars, env, err
+	return vars, env, own, err
 }
 
 // stepLightParent names the light task whose steps get LightParentEnv, or "".
@@ -4860,6 +4865,9 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	env, own, err := r.env(t, vars)
 	if err != nil {
 		return nil, err
+	}
+	if !remote {
+		env = r.withGoCaches(ctx, dir, env, own)
 	}
 	if env, err = r.heavyEnv(env, own, t, threads); err != nil {
 		return nil, err
@@ -6087,6 +6095,52 @@ func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string,
 		return env, own, nil
 	}
 	return append(env, lintcache.Env+"="+r.lintCache), own, nil
+}
+
+// withGoCaches names Go's caches to a local step, so a test that changes HOME
+// and builds a program does not build and download everything anew. go is asked
+// once, in the environment of graft itself. A task that moves a cache, by HOME
+// too, keeps its choice. Without an answer of go the environment stays.
+func (r *Runner) withGoCaches(ctx context.Context, dir string, env, own []string) []string {
+	owned := make(map[string]bool, len(own))
+	for _, kv := range own {
+		name, _, _ := strings.Cut(kv, "=")
+		owned[name] = true
+	}
+	keepGoCache := owned["GOCACHE"] || owned["HOME"] || owned["XDG_CACHE_HOME"] || owned["GOENV"]
+	keepGoModCache := owned["GOMODCACHE"] || owned["GOPATH"] || owned["HOME"] || owned["GOENV"]
+	needGoCache := !keepGoCache
+	if _, ok := lookupEnv(env, "GOCACHE"); ok {
+		needGoCache = false
+	}
+	needGoModCache := !keepGoModCache
+	if _, ok := lookupEnv(env, "GOMODCACHE"); ok {
+		needGoModCache = false
+	}
+	if !needGoCache && !needGoModCache {
+		return env
+	}
+	if !r.goCachesRead {
+		r.goCachesRead = true
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", "env", "GOCACHE", "GOMODCACHE")
+		cmd.Dir, cmd.Env = dir, asksGo(r.base)
+		out, err := cmd.Output()
+		if err == nil {
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+			if len(lines) == 2 {
+				r.goCache, r.goModCache = strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
+			}
+		}
+	}
+	if needGoCache && r.goCache != "" {
+		env = append(env, "GOCACHE="+r.goCache)
+	}
+	if needGoModCache && r.goModCache != "" {
+		env = append(env, "GOMODCACHE="+r.goModCache)
+	}
+	return env
 }
 
 // lookLintCache finds the work tree's golangci-lint cache, once.

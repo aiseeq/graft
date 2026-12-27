@@ -1,0 +1,210 @@
+package tasks
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestLocalStepGetsGoCaches(t *testing.T) {
+	dir := t.TempDir()
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GOENV=off"}
+	cmd := exec.Command("go", "env", "GOCACHE", "GOMODCACHE")
+	cmd.Dir, cmd.Env = dir, env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Split(strings.TrimSpace(string(out)), "\n")
+	got := (&Runner{base: slices.Clone(env)}).withGoCaches(context.Background(), dir, env, nil)
+	if lookupEnvValue(got, "GOCACHE") != want[0] || lookupEnvValue(got, "GOMODCACHE") != want[1] {
+		t.Fatalf("cache env = %q, want go env values %q", got, want)
+	}
+	for _, pair := range []string{"GOCACHE=off", "GOMODCACHE=/custom/modules"} {
+		name, value, _ := strings.Cut(pair, "=")
+		preserved := (&Runner{base: slices.Clone(env)}).withGoCaches(context.Background(), dir, append(slices.Clone(env), pair), []string{pair})
+		if got := lookupEnvValue(preserved, name); got != value {
+			t.Errorf("%s = %q, want preserved %q", name, got, value)
+		}
+	}
+}
+
+func TestLocalStepGoCachesUnderForeignHome(t *testing.T) {
+	root := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			mode := os.FileMode(0o600)
+			if entry.IsDir() {
+				mode = 0o700
+			}
+			_ = os.Chmod(path, mode)
+			return nil
+		})
+	})
+	foreignHome := filepath.Join(root, "foreign-home")
+	if err := os.MkdirAll(foreignHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gopath := filepath.Join(root, "gopath")
+	buildCache := filepath.Join(root, "build-cache")
+	r := &Runner{base: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GOENV=off", "GOPATH=" + gopath, "GOCACHE=" + buildCache}}
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GOENV=off", "GOPATH=" + gopath, "GOCACHE=" + buildCache}
+	got := r.withGoCaches(context.Background(), root, env, nil)
+	if lookupEnvValue(got, "GOCACHE") == "" || lookupEnvValue(got, "GOMODCACHE") == "" {
+		t.Fatalf("Go caches not passed: %q", got)
+	}
+	if strings.HasPrefix(lookupEnvValue(got, "GOCACHE"), foreignHome) || strings.HasPrefix(lookupEnvValue(got, "GOMODCACHE"), foreignHome) {
+		t.Fatalf("Go cache unexpectedly under task HOME: %q", got)
+	}
+
+	module := fmt.Sprintf("example.com/graftcache%d", os.Getpid())
+	const version = "v1.0.0"
+	var requests atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests.Add(1)
+		switch req.URL.Path {
+		case "/" + module + "/@v/" + version + ".info":
+			_, _ = io.WriteString(w, `{"Version":"`+version+`","Time":"2025-01-01T00:00:00Z"}`)
+		case "/" + module + "/@v/" + version + ".mod":
+			_, _ = io.WriteString(w, "module "+module+"\n\ngo 1.23\n")
+		case "/" + module + "/@v/" + version + ".zip":
+			var data bytes.Buffer
+			zw := zip.NewWriter(&data)
+			f, err := zw.Create(module + "@" + version + "/dep.go")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = io.WriteString(f, "package dep\nfunc Value() int { return 42 }\n")
+			if err := zw.Close(); err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = w.Write(data.Bytes())
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer proxy.Close()
+	project := filepath.Join(root, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(project, "go.mod"), "module example.com/main\n\ngo 1.23\n\nrequire "+module+" "+version+"\n")
+	writeTestFile(t, filepath.Join(project, "main.go"), "package main\nimport \""+module+"\"\nfunc main() { _ = dep.Value() }\n")
+	buildEnv := append(slices.Clone(got), "HOME="+foreignHome, "GOPROXY="+proxy.URL, "GOSUMDB=off", "GOFLAGS=-mod=mod")
+	runBuild := func() string {
+		cmd := exec.Command("go", "build", "-x", "-o", filepath.Join(project, "app"), ".")
+		cmd.Dir, cmd.Env = project, buildEnv
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go build: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	runBuild()
+	firstRequests := requests.Load()
+	if firstRequests == 0 {
+		t.Fatal("first build did not fetch the external module from the local GOPROXY")
+	}
+	second := runBuild()
+	if requests.Load() != firstRequests {
+		t.Fatalf("second build fetched module again: requests %d -> %d", firstRequests, requests.Load())
+	}
+	if strings.Contains(second, "/compile ") {
+		t.Fatalf("second build did not use the build cache:\n%s", second)
+	}
+}
+
+func TestLocalStepGoCachesKeepStepChoice(t *testing.T) {
+	dir := t.TempDir()
+	base := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GOENV=off"}
+	cmd := exec.Command("go", "env", "GOCACHE", "GOMODCACHE")
+	cmd.Dir, cmd.Env = dir, base
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for _, tc := range []struct {
+		name string
+		own  string
+		want string
+	}{
+		{"HOME", "HOME=/tmp/step-home", ""},
+		{"GOPATH", "GOPATH=/tmp/step-go", ""},
+		{"XDG_CACHE_HOME", "XDG_CACHE_HOME=/tmp/step-cache", ""},
+		{"GOENV", "GOENV=off", ""},
+		{"GOCACHE", "GOCACHE=off", "off"},
+		{"GOMODCACHE", "GOMODCACHE=/tmp/step-mod", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (&Runner{base: slices.Clone(base)}).withGoCaches(context.Background(), dir, append(slices.Clone(base), tc.own), []string{tc.own})
+			wantCache := machine[0]
+			if tc.name == "GOCACHE" {
+				wantCache = tc.want
+			}
+			if tc.name == "HOME" || tc.name == "XDG_CACHE_HOME" || tc.name == "GOENV" {
+				if value := lookupEnvValue(got, "GOCACHE"); value != "" {
+					t.Errorf("GOCACHE = %q, want unset", value)
+				}
+			} else if value := lookupEnvValue(got, "GOCACHE"); value != wantCache {
+				t.Errorf("GOCACHE = %q, want %q", value, wantCache)
+			}
+			if tc.name == "HOME" || tc.name == "GOPATH" || tc.name == "GOENV" {
+				if value := lookupEnvValue(got, "GOMODCACHE"); value != "" {
+					t.Errorf("GOMODCACHE = %q, want unset", value)
+				}
+			} else if tc.name == "GOMODCACHE" {
+				if value := lookupEnvValue(got, "GOMODCACHE"); value != "/tmp/step-mod" {
+					t.Errorf("GOMODCACHE = %q, want the task value", value)
+				}
+			} else if value := lookupEnvValue(got, "GOMODCACHE"); value != machine[1] {
+				t.Errorf("GOMODCACHE = %q, want machine value %q", value, machine[1])
+			}
+		})
+	}
+}
+
+func TestLocalStepGoCachesNotFromFirstStep(t *testing.T) {
+	dir := t.TempDir()
+	base := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GOENV=off"}
+	cmd := exec.Command("go", "env", "GOCACHE", "GOMODCACHE")
+	cmd.Dir, cmd.Env = dir, base
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Split(strings.TrimSpace(string(out)), "\n")
+	r := &Runner{base: slices.Clone(base)}
+	first := append(slices.Clone(base), "GOPATH="+filepath.Join(dir, "first-gopath"), "XDG_CACHE_HOME="+filepath.Join(dir, "first-cache"))
+	_ = r.withGoCaches(context.Background(), dir, first, []string{first[len(base)], first[len(base)+1]})
+	second := r.withGoCaches(context.Background(), dir, base, nil)
+	if got := []string{lookupEnvValue(second, "GOCACHE"), lookupEnvValue(second, "GOMODCACHE")}; !slices.Equal(got, want) {
+		t.Fatalf("second step caches = %q, want runner go env %q", got, want)
+	}
+}
+
+func TestLocalStepWithoutGo(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	env := []string{"PATH=" + bin}
+	got := (&Runner{base: slices.Clone(env)}).withGoCaches(context.Background(), t.TempDir(), env, nil)
+	if len(got) != len(env) {
+		t.Fatalf("without go, env changed: %q", got)
+	}
+}
