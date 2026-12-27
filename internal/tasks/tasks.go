@@ -7659,9 +7659,6 @@ func shortRevision(rev string) string {
 }
 
 func installAtomic(dest string, data []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return fmt.Errorf("creating destination directory: %w", err)
-	}
 	if err := atomicfile.Write(dest, data, mode); err != nil {
 		return fmt.Errorf("replacing destination: %w", err)
 	}
