@@ -135,6 +135,23 @@ func TestExecForm(t *testing.T) {
 	}
 }
 
+func TestExecFormShellParameters(t *testing.T) {
+	for _, argv := range [][]string{
+		{"bash", "-c", "--", "go test $1", "_", "./api"},
+		{"bash", "--rcfile", "rc", "-c", "go test $1", "_", "./api"},
+		{"bash", "-oc", "pipefail", "go test"},
+	} {
+		class, form := execForm(argv)
+		wantForm := "go test ./api"
+		if argv[1] == "-oc" {
+			wantForm = "go test"
+		}
+		if class != "go test" || form != wantForm {
+			t.Errorf("execForm(%q) = %q, %q; want %q, %q", argv, class, form, "go test", wantForm)
+		}
+	}
+}
+
 func TestExecFormOfShellPrograms(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, class, form string

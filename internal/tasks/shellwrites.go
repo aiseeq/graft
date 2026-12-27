@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -17,6 +18,15 @@ var descriptor = regexp.MustCompile(`^(?:[0-9]+-?|-)$`)
 
 // writes is why a redirection in the text writes a file here.
 func (c *callReader) writes() string {
+	if calls, err := shellcmd.Calls(c.text); err == nil {
+		for i := range calls {
+			if why := c.callRedirectionWrites(&calls[i]); why != "" {
+				return why
+			}
+		}
+	}
+	// Writes also includes in-place edits; this check is only for redirections.
+	// Calls omits redirections on groups and calls with no command.
 	why := ""
 	syntax.Walk(c.tree.file, func(node syntax.Node) bool {
 		stmt, ok := node.(*syntax.Stmt)
@@ -36,6 +46,21 @@ func (c *callReader) writes() string {
 		return why == ""
 	})
 	return why
+}
+
+func (c *callReader) callRedirectionWrites(call *shellcmd.Call) string {
+	writes := make(map[string]bool)
+	for _, write := range call.Writes() {
+		writes[write.Path] = true
+	}
+	for _, redir := range call.Redirs {
+		if writes[redir.Target] {
+			if why := c.writesTo(redir.Target, call.Offset); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
 }
 
 // writesTo is why a file the command at offset opens to write keeps the step

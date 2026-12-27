@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -290,14 +292,39 @@ func (c *Config) sideEffect(name string, seen map[string]bool) string {
 			words = strings.Fields(s.Shell)
 		}
 		for i := 0; i+1 < len(words); i++ {
+			// Calls cannot see a git command inside an invoked script.
 			if slices.Contains(sideEffects[words[i]], words[i+1]) {
 				return fmt.Sprintf("task %s runs %s %s", name, words[i], words[i+1])
 			}
+		}
+		if action := commandSideEffect(s.Shell, s.Argv); action != "" {
+			return fmt.Sprintf("task %s runs %s", name, action)
 		}
 		for _, inner := range c.GraftTasks(s) {
 			if e := c.sideEffect(inner, seen); e != "" {
 				return fmt.Sprintf("task %s runs graft %s: %s", name, inner, e)
 			}
+		}
+	}
+	return ""
+}
+
+func commandSideEffect(shell string, argv []string) string {
+	calls, err := shellcmd.Calls(shell)
+	if err != nil { //nolint:silent-error-handling // The neighbouring-word scan remains authoritative for unreadable shell text.
+		return ""
+	}
+	if shell == "" && len(argv) > 0 {
+		calls = append(calls, shellcmd.Call{Name: filepath.Base(argv[0]), Args: argv[1:]})
+	}
+	for i := range calls {
+		call := &calls[i]
+		index := 0
+		if call.Name == "git" {
+			index = shellcmd.GitSubcommand(call.Args)
+		}
+		if index < len(call.Args) && slices.Contains(sideEffects[call.Name], call.Args[index]) {
+			return fmt.Sprintf("%s %s", call.Name, call.Args[index])
 		}
 	}
 	return ""

@@ -1148,7 +1148,7 @@ type shellRun struct {
 }
 
 // shellOptions are the options that change what a shell runs.
-type shellOptions struct{ text, input, interactive, checks bool }
+type shellOptions struct{ interactive bool }
 
 // set reads the letters of one argument, -euo or +x. words is how many of the
 // next arguments are their values, ok false when graft does not know a letter.
@@ -1160,14 +1160,8 @@ func (o *shellOptions) set(shell, arg string) (words int, ok bool) {
 			words++ // the option's name
 		case !strings.ContainsRune(shellOptionLetters, letter):
 			return 0, false
-		case letter == 'c':
-			o.text = on
-		case letter == 's':
-			o.input = on
 		case letter == 'i':
 			o.interactive = on
-		case letter == 'n':
-			o.checks = on
 		}
 	}
 	return words, true
@@ -1176,7 +1170,21 @@ func (o *shellOptions) set(shell, arg string) (words int, ok bool) {
 // readShellArgs reads the arguments of a shell as the shell does: the options
 // with their values, then the script or, after -c, its text.
 func readShellArgs(shell string, args []string) shellRun {
-	var run shellRun
+	original := args
+	source, index, script := shellcmd.ShellScript(shell, args)
+	run, args, stop := readShellOptions(shell, args)
+	if stop {
+		return run
+	}
+	if isKornShellName(shell) && source == shellcmd.ScriptFile && index < len(original) && len(args) > 0 && script != args[0] {
+		// ShellScript does not consume the value in a clustered ksh -eo option.
+		index = len(original) - len(args)
+		script = args[0]
+	}
+	return shellScriptRun(run, source, index, script, original)
+}
+
+func readShellOptions(shell string, args []string) (run shellRun, remaining []string, stop bool) {
 	var options shellOptions
 	for len(args) > 0 && len(args[0]) > 1 && (args[0][0] == '-' || args[0][0] == '+') && args[0] != "--" {
 		arg := args[0]
@@ -1189,14 +1197,14 @@ func readShellArgs(shell string, args []string) shellRun {
 				run.rcFile = args[0]
 			}
 		case arg == "--version" || arg == "--help":
-			return shellRun{}
+			return shellRun{}, nil, true
 		case strings.HasPrefix(arg, "--"):
 			ok = slices.Contains(shellLongOptions, arg)
 		default:
 			words, ok = options.set(shell, arg)
 		}
 		if !ok {
-			return shellRun{unread: shell + "'s option " + arg + " is not a known one"}
+			return shellRun{unread: shell + "'s option " + arg + " is not a known one"}, nil, true
 		}
 		args = args[min(words, len(args)):]
 	}
@@ -1206,22 +1214,26 @@ func readShellArgs(shell string, args []string) shellRun {
 	if !options.interactive {
 		run.rcFile = ""
 	}
-	options.operands(&run, args)
-	return run
+	return run, args, false
 }
 
-// operands puts what the shell runs, of the arguments after its options, in run.
-func (o shellOptions) operands(run *shellRun, args []string) {
-	switch {
-	case o.checks, o.text && len(args) == 0:
-		// -n only checks the script.
-	case o.text:
-		run.from, run.script, run.params = shellRunsText, args[0], args[1:]
-	case o.input || len(args) == 0:
-		run.from, run.params = shellRunsInput, args
-	default:
-		run.from, run.script, run.params = shellRunsFile, args[0], args[1:]
+func isKornShellName(shell string) bool {
+	return slices.Contains([]string{"ksh", "mksh", "ksh93", "lksh", "rksh", "rksh93", "pdksh"}, shell)
+}
+
+func shellScriptRun(run shellRun, source shellcmd.ScriptSource, index int, script string, args []string) shellRun {
+	params := args[index:]
+	switch source {
+	case shellcmd.NoScript:
+		run.from = shellRunsNothing
+	case shellcmd.ScriptText:
+		run.from, run.script, run.params = shellRunsText, script, params[1:]
+	case shellcmd.ScriptFile:
+		run.from, run.script, run.params = shellRunsFile, script, params[1:]
+	case shellcmd.ScriptStdin:
+		run.from, run.params = shellRunsInput, params
 	}
+	return run
 }
 
 // shellOptionLetters are the one-letter options of the shells but o and O,

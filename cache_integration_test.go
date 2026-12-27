@@ -253,6 +253,16 @@ func TestTaskCacheRefusesSideEffects(t *testing.T) {
 	}
 }
 
+func TestTaskCacheRefusesHiddenPush(t *testing.T) {
+	t.Parallel()
+	for _, script := range []string{"git -C sub push", "(git push)", "./retry.sh git push"} {
+		f := tasksRepo(t, "tasks:\n  ship:\n    cache: tree\n    run:\n      - sh: "+yamlQuote(script)+"\n", nil)
+		if out, code := f.graft("", "tasks"); code == 0 || !strings.Contains(out, "tasks.ship.cache") {
+			t.Errorf("%q: exit %d\n%s", script, code, out)
+		}
+	}
+}
+
 // TestTaskCacheInTheMessageGate checks that a release gate reuses a check
 // from the same base and tree, and that a message-aware task runs for the new
 // message. A check that reads the change base takes no result of a standalone
