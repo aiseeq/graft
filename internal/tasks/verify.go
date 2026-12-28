@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
@@ -65,7 +66,15 @@ func (r *Runner) FailedUnpassed(ctx context.Context, deps []string) ([]string, e
 	if len(names) == 0 {
 		return nil, nil
 	}
-	line, err := r.currentLine()
+	dir, err := taskcache.Dir()
+	if err != nil {
+		return nil, err
+	}
+	tree, err := r.content()
+	if err != nil {
+		return nil, err
+	}
+	line, err := r.lineOn(dir, tree)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +91,7 @@ func (r *Runner) FailedUnpassed(ctx context.Context, deps []string) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		if passed {
+		if passed || r.lastPassed(ctx, dir, name, tree) {
 			continue
 		}
 		commands, err := line.reruns(ctx, name, open.Failed)
@@ -98,20 +107,41 @@ func (r *Runner) FailedUnpassed(ctx context.Context, deps []string) ([]string, e
 			singles = append(singles, why+": run "+command)
 			why = name
 		}
-		whole = append(whole, why+": run "+r.verifyCommand(ctx, name, false))
+		whole = append(whole, why+": run "+r.verifyCommand(ctx, name, true))
 	}
 	return slices.Concat(singles, whole), nil
 }
 
-// passedWhole says that the task of failure passed whole after it on this line
-// of work, not on an older commit. That settles a failed test the tree no longer
-// has or now skips.
+// lastPassed says that the last run of the whole task name with its inputs as
+// they are in tree passed: what failed is not in this tree, as after a revert,
+// and a cached task would not even run. A key that cannot be made says nothing.
+func (r *Runner) lastPassed(ctx context.Context, dir, name string, tree *gitx.Content) bool {
+	stack := ""
+	if r.Config.StackTask(name) {
+		var err error
+		if stack, err = r.stackID(ctx, name); err != nil {
+			return false
+		}
+	}
+	key, err := r.cacheKeyOn(ctx, name, nil, tree, stack)
+	if err != nil {
+		return false
+	}
+	runs, err := taskcache.Runs(dir, name, key.id, 0)
+	whole := slices.IndexFunc(runs, func(e taskcache.Entry) bool { return len(e.Args) == 0 })
+	return err == nil && whole >= 0 && runs[whole].Result == stats.ResultPass
+}
+
+// passedWhole says that the task of failure passed without arguments after it on
+// this line of work, not on an older commit. That settles a failed test the tree
+// no longer has or now skips. A filter in the task's own step is not looked at:
+// the deploy starts the same step.
 func (l workLine) passedWhole(failure taskcache.Entry) (passed bool, err error) {
 	err = taskcache.VisitRuns(l.dir, failure.Task, l.runner.recordRepo(), func(e taskcache.Entry) bool {
 		if !e.Time.After(failure.Time) {
 			return false
 		}
-		passed = e.Full && e.Result == stats.ResultPass && l.includes(e) &&
+		passed = len(e.Args) == 0 && e.Result == stats.ResultPass && l.includes(e) &&
 			(e.Content == l.whole || failure.Dirty && e.Project == failure.Project || l.isAncestor(failure.Head, e.Head))
 		return !passed
 	})

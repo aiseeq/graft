@@ -10,7 +10,7 @@ import (
 func newFailedTestFixture(t *testing.T, rerun string) *deployFixture {
 	t.Helper()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
-		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", `verify: {full: [unit]}
+		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", `verify: {full: [unit], none: ['docs/**']}
 tasks:
   unit:
     tests: jest
@@ -46,7 +46,7 @@ func TestDeployRefusesUntilFailedTestPasses(t *testing.T) {
 	}
 
 	fixFailedTest(d, fullPassReport)
-	single, whole := ": run graft unit --rerun works\n", "unit: run graft unit\n"
+	single, whole := ": run graft unit --rerun works\n", "unit: run graft unit --no-cache\n"
 	for _, args := range [][]string{{"deploy", "check", "test"}, {"deploy", "test"}} {
 		out, code := d.graft("", args...)
 		singleAt, wholeAt := strings.Index(out, single), strings.Index(out, whole)
@@ -77,7 +77,7 @@ func TestDeployNamesTheTaskOfAFailedTestWithoutRerun(t *testing.T) {
 	}
 	fixFailedTest(d, fullPassReport)
 	out, code := d.graft("", "deploy", "check", "test")
-	if code == 0 || !strings.Contains(out, "works, not passed since: run graft unit\n") || strings.Contains(out, "--rerun") {
+	if code == 0 || !strings.Contains(out, "works, not passed since: run graft unit --no-cache\n") || strings.Contains(out, "--rerun") {
 		t.Fatalf("deploy check should name the task, code %d:\n%s", code, out)
 	}
 	d.mustGraft("unit")
@@ -87,13 +87,17 @@ func TestDeployNamesTheTaskOfAFailedTestWithoutRerun(t *testing.T) {
 // A test the fix removed or skips cannot pass: the whole task settles it.
 func TestDeployGoesOnOnceTheTaskPassedWithoutTheFailedTest(t *testing.T) {
 	t.Parallel()
-	for name, report := range map[string]string{
-		"removed": strings.ReplaceAll(fullPassReport, "works", "other"),
-		"skipped": strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(fullSkipReport, "works", "third"), "other platform", "works"), "third", "other"),
+	removed := strings.ReplaceAll(fullPassReport, "works", "other")
+	for name, tc := range map[string]struct{ report, task string }{
+		"removed": {removed, jestRerun},
+		"skipped": {strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(fullSkipReport, "works", "third"), "other platform", "works"), "third", "other"), jestRerun},
+		// Every run of such a task is partial.
+		"filter in the step": {removed, "    deps: [picked]\n  picked:\n    tests: jest\n    cache: {paths: [report, broken]}\n    run: [{sh: 'cp report \"$GRAFT_TEST_REPORT\"; test ! -e broken'}, [true, -t, o]]\n  other:\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			d := newFailedTestFixture(t, jestRerun)
+			report := tc.report
+			d := newFailedTestFixture(t, tc.task)
 			if _, code := d.graft("", "unit"); code == 0 {
 				t.Fatal("red test run passed")
 			}
@@ -105,8 +109,7 @@ func TestDeployGoesOnOnceTheTaskPassedWithoutTheFailedTest(t *testing.T) {
 			if out, code := d.graft("", "deploy", "check", "test"); code != 0 {
 				t.Fatalf("deploy check refuses after the whole task passed, code %d:\n%s", code, out)
 			}
-			d.write("next.txt", "")
-			setVerifyDeployReport(d, report)
+			setVerifyDeployReport(d, strings.ReplaceAll(report, "other", "another"))
 			if out, code := d.graft("", "deploy", "check", "test"); code != 0 {
 				t.Fatalf("the settled failure is back on the next commit, code %d:\n%s", code, out)
 			}
@@ -132,5 +135,33 @@ func TestDeployRefusesAfterAPassOnAnOlderCommit(t *testing.T) {
 	d.git("checkout", "-q", branch)
 	if out, code := d.graft("", "deploy", "check", "test"); code == 0 || !strings.Contains(out, "works, not passed since: run graft unit") {
 		t.Fatalf("a pass on an older commit settled the failure, code %d:\n%s", code, out)
+	}
+}
+
+// After a revert the tree is one the task has passed on: a cached task would not
+// run, and there is nothing to run for the test.
+func TestDeployGoesOnAfterARevertToAGreenTree(t *testing.T) {
+	t.Parallel()
+	d := newFailedTestFixture(t, "    cache: {paths: [broken, report]}\n")
+	fixFailedTest(d, fullPassReport)
+	d.mustGraft("unit")
+	d.write("broken", "")
+	setVerifyDeployReport(d, fullFailReport)
+	if _, code := d.graft("", "deploy", "test"); code == 0 {
+		t.Fatal("the deploy passed a red dep")
+	}
+	d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
+	d.write("docs/unrelated.md", "")
+	d.git("add", "-A")
+	d.git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "docs: unrelated")
+	d.git("push", "-q")
+	if out, code := d.graft("", "deploy", "check", "test"); code != 0 {
+		t.Fatalf("deploy check refuses on a tree the task passed on, code %d:\n%s", code, out)
+	}
+	// The same tree red again, as a flaky test is: its last run counts.
+	d.write("broken", "")
+	setVerifyDeployReport(d, fullFailReport)
+	if out, code := d.graft("", "deploy", "check", "test"); code == 0 {
+		t.Fatalf("deploy check passed the red tree:\n%s", out)
 	}
 }
