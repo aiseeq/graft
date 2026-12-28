@@ -202,7 +202,8 @@ func (d *DB) stateUnused(ctx context.Context, database string) (sourceState, err
 // migrate fails on an unfinished one, the source is created anew, unless it is
 // in use. A source once migrated never is: a run may wait for its turn to use
 // it, and a person may keep data there. A migration the server had no
-// connection for runs again once there is one, under the same lock.
+// connection for runs again once there is one, under the same lock: on a source
+// created anew, or on the ready one as it is.
 func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceState, migrate Migrate) error {
 	held, err := connFile(conn)
 	if err != nil {
@@ -223,19 +224,20 @@ func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceStat
 	}
 	for {
 		failure := run()
-		switch {
-		case failure == nil || ctx.Err() != nil:
+		if failure == nil || ctx.Err() != nil {
 			return failure
-		case errors.Is(failure, ErrNoConnection):
+		}
+		refused := errors.Is(failure, ErrNoConnection)
+		if refused {
 			if err := d.awaitConnection(ctx); err != nil {
 				return errors.Join(failure, err)
 			}
-			if state == empty {
-				state = unfinished
-			}
-		case state == unfinished:
+		}
+		switch {
+		case refused && state == ready:
+		case refused, state == unfinished:
 			if err := d.recreateSource(ctx, conn); err != nil {
-				return fmt.Errorf("%w; an earlier migration of %s did not finish either, and %w", failure, d.Source, err)
+				return fmt.Errorf("%w; %s is left half migrated, and %w", failure, d.Source, err)
 			}
 			state = empty
 		case state == ready:
@@ -255,7 +257,7 @@ func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceStat
 func (d *DB) awaitConnection(ctx context.Context) error {
 	fmt.Fprintf(d.Log, "graft: %s had no connection free for the migration of %s, which runs again once there is one\n", d.Cfg.Container, d.Source)
 	if err := pause.For(ctx, seatRetry); err != nil {
-		return err
+		return fmt.Errorf("waiting for a free connection: %w", err)
 	}
 	conn, err := d.open(ctx)
 	if err != nil {

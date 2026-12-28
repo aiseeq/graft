@@ -74,7 +74,7 @@ var ErrNoConnection = errors.New("the server had no connection free")
 
 // noConnection is what the server says with tooManyConnections, or the code
 // itself in the words of a client library, whatever the language.
-var noConnection = regexp.MustCompile(`too many clients already|remaining connection slots are reserved|too many connections for (role|database)|SQLSTATE[^0-9A-Z]{1,3}` + tooManyConnections)
+var noConnection = regexp.MustCompile(`sorry, too many clients already|remaining connection slots are reserved|too many connections for (role|database)|SQLSTATE[^0-9A-Z]{1,3}` + tooManyConnections)
 
 // RefusedConnection says whether a program that wrote output was refused a
 // connection. Asking the server after the program ended would not tell: the

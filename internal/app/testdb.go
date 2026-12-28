@@ -213,15 +213,15 @@ const migrationShown = 100 * time.Millisecond
 func (a *App) runMigration(cmd *exec.Cmd) (refused bool, err error) {
 	written, err := os.CreateTemp("", "graft-migrate-*")
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("a file for its stderr: %w", err)
 	}
 	defer func() { err = errors.Join(err, written.Close()) }()
 	if err := os.Remove(written.Name()); err != nil {
-		return false, err
+		return false, fmt.Errorf("a file for its stderr: %w", err)
 	}
 	cmd.Stderr = written
 	if err := cmd.Start(); err != nil {
-		return false, err
+		return false, fmt.Errorf("starting it: %w", err)
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()

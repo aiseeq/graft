@@ -309,6 +309,15 @@ func TestTestDBMigrationOnFullServer(t *testing.T) {
 		d := d.in(t)
 		d.use("sets_test_source", "  migrations: migrations\n"+settings)
 		refusedUp(d, "002")
+		starts := 0
+		for _, line := range d.lines("runs.txt") {
+			if strings.HasPrefix(line, "start") {
+				starts++
+			}
+		}
+		if starts != 2 {
+			t.Errorf("%d migrations, want the refused one and one on a source created anew", starts)
+		}
 		d.wantSchema(d.source("sets_test_source"), "a,b,schema_migrations")
 	})
 	t.Run("migrated", func(t *testing.T) {
