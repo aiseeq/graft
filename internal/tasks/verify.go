@@ -51,6 +51,96 @@ func (r *Runner) fullMissing(ctx context.Context, install bool) ([]string, error
 	return missing, err
 }
 
+// FailedUnpassed names what to run before the tasks deps start again: the tests
+// of these tasks that failed on this line of work and have not passed since,
+// one by one as --rerun takes them, then the whole tasks. The items are for a
+// list indented by two spaces.
+func (r *Runner) FailedUnpassed(ctx context.Context, deps []string) ([]string, error) {
+	var names []string
+	r.visitTaskGraph(nil, &config.Task{Deps: deps}, "", false, func(name string, task *config.Task, _ []config.Step) {
+		if task.Tests != "" && r.Config.RecordsRuns(name) {
+			names = append(names, name)
+		}
+	})
+	if len(names) == 0 {
+		return nil, nil
+	}
+	line, err := r.currentLine()
+	if err != nil {
+		return nil, err
+	}
+	var singles, whole []string
+	for _, name := range names {
+		open, err := line.subsetFailure(name)
+		if err != nil {
+			return nil, err
+		}
+		if open.Record == nil {
+			continue
+		}
+		passed, err := line.passedWhole(open)
+		if err != nil {
+			return nil, err
+		}
+		if passed {
+			continue
+		}
+		commands, err := line.reruns(ctx, name, open.Failed)
+		if err != nil {
+			return nil, err
+		}
+		title := rerunTitle(open.Failed[0])
+		if more := len(open.Failed) - 1; more > 0 {
+			title += fmt.Sprintf(" and %d more", more)
+		}
+		why := fmt.Sprintf("%s: %s, not passed since", failedOn(open), title)
+		for _, command := range commands {
+			singles = append(singles, why+": run "+command)
+			why = name
+		}
+		whole = append(whole, why+": run "+r.verifyCommand(ctx, name, false))
+	}
+	return slices.Concat(singles, whole), nil
+}
+
+// passedWhole says that the task of failure passed whole after it on this line
+// of work, not on an older commit. That settles a failed test the tree no longer
+// has or now skips.
+func (l workLine) passedWhole(failure taskcache.Entry) (passed bool, err error) {
+	err = taskcache.VisitRuns(l.dir, failure.Task, l.runner.recordRepo(), func(e taskcache.Entry) bool {
+		if !e.Time.After(failure.Time) {
+			return false
+		}
+		passed = e.Full && e.Result == stats.ResultPass && l.includes(e) &&
+			(e.Content == l.whole || failure.Dirty && e.Project == failure.Project || l.isAncestor(failure.Head, e.Head))
+		return !passed
+	})
+	return passed, err
+}
+
+// reruns are the --rerun commands of task name that repeat a test of open. It
+// goes by the failure --rerun reads, or the command would not find its test.
+func (l workLine) reruns(ctx context.Context, name string, open []taskcache.Test) ([]string, error) {
+	r := l.runner
+	spec := r.Config.Tasks[name].RerunTemplate(name)
+	if spec == nil {
+		return nil, nil
+	}
+	failure, err := l.lastFailure(name)
+	if err != nil || failure.Record == nil {
+		return nil, err
+	}
+	command := r.verifyInvocation(ctx, name, spec.Task, false)
+	var commands []string
+	runs, _ := singleRuns(spec, failure.Failed)
+	for _, run := range runs {
+		if slices.ContainsFunc(run.tests, func(test taskcache.Test) bool { return slices.Contains(open, test) }) {
+			commands = append(commands, command+" --rerun "+envs.Quote(run.selector))
+		}
+	}
+	return commands, nil
+}
+
 // nextRun is a command that brings a task closer to a pass on this tree. The
 // first one of a task says why its passes could not be looked up or do not
 // count, "" when neither holds.

@@ -23,18 +23,29 @@ func (a *App) Verify(ctx context.Context, full bool) (err error) {
 	return r.Verify(ctx, full)
 }
 
+// checkDeployVerify refuses a target with verify: full without the full runs,
+// and any target while a test of its deps that failed has not passed since: the
+// deploy would only tell after all its deps whether the fix helped.
 func (a *App) checkDeployVerify(ctx context.Context, r *deployRun) error {
-	if r.target.Verify != "full" {
-		return nil
+	if r.target.Verify == config.VerifyFull {
+		missing, err := r.tasks.FullMissing(ctx)
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("full verification is missing on this tree:\n  %s", strings.Join(missing, "\n  "))
+		}
 	}
-	missing, err := r.tasks.FullMissing(ctx)
+	frozen := r.freezeForBranch()
+	deps := slices.DeleteFunc(slices.Clone(r.target.Deps), func(task string) bool { return freezeAdvisory(frozen, task) })
+	failed, err := r.tasks.FailedUnpassed(ctx, deps)
 	if err != nil {
 		return err
 	}
-	if len(missing) == 0 {
-		return nil
+	if len(failed) > 0 {
+		return fmt.Errorf("failed tests of its deps have not passed yet:\n  %s", strings.Join(failed, "\n  "))
 	}
-	return fmt.Errorf("full verification is missing on this tree:\n  %s", strings.Join(missing, "\n  "))
+	return nil
 }
 
 func (a *App) checkVerify(cfg *config.Config) {

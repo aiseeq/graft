@@ -3116,6 +3116,12 @@ deploy:
   item's commit or under another file name may go unnoticed.
 - **`verify: full`** names the `verify.full` tasks without a passing full run on
   this tree and does not start them. A pass with skipped tests counts.
+- **Failed tests.** After a test of a task in `deps` failed, every target refuses
+  until that test, or the whole task, has passed on this line of work. The
+  refusal comes before the deps and names the [rerun](#repeating-failed-tests)
+  of the test first, then its task: a minute tells whether the fix helped. It
+  goes by the run records, so the task needs `tests` and `cache` or a place in
+  `verify.full`. Tests a deploy script starts by itself are not looked at.
 
 `merge_into_trunk` (needs `deployed_sha`) pushes a merge that keeps the trunk's
 tree, so the next deploy from the trunk contains what the target runs. The merge
