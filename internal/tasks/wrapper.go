@@ -75,7 +75,7 @@ func (r *Runner) awaitsOuter() bool {
 func (r *Runner) startsEarly(f *frame, name string, t *config.Task) bool {
 	if r.heavy > 0 || r.early != nil || os.Getenv(AdmittedEnv) != "" || f.rerun != nil ||
 		r.LocalOnly || os.Getenv(HeavyEnv) == "local" || r.remoteHeavy == nil ||
-		t.Lock != nil || t.TestDB || t.Confirm != "" || r.Config.StackTask(name) || r.Config.StackBuild(name) {
+		r.keptWhole() || t.Lock != nil || t.TestDB || t.Confirm != "" || r.Config.StackTask(name) || r.Config.StackBuild(name) {
 		return false
 	}
 	return (len(t.Deps) > 0 || len(t.Run) > 0 && admitsItself(t.Run[0])) && !r.holdsThroughQueue(t)

@@ -35,6 +35,9 @@ const (
 	UnknownCoreS = 60
 	// ForecastUnknown is the By of such a forecast.
 	ForecastUnknown = "none"
+	// ForecastPlaced is the By of what the choice of the machine expected, by
+	// the runs of the host too.
+	ForecastPlaced = "placed"
 	// idleCores is what a run that mostly waits counts as: it holds its
 	// place on the machine all the same.
 	idleCores = 0.3
@@ -124,11 +127,11 @@ func ParseCostKey(s string) (CostKey, bool) {
 
 // CostForecast is what a run is expected to take, and by whose runs: "step"
 // for those of the command, "form" and "class" for those of its kinds, "exec"
-// for those of any graft exec, "profile" for those of its profile, "none"
-// without any.
+// for those of any graft exec, "profile" for those of its profile,
+// "placed" for those the choice of its machine went by, "none" without any.
 type CostForecast struct {
-	CoreS float64
-	By    string
+	CoreS float64 `json:"core_s"`
+	By    string  `json:"by"`
 }
 
 func (k CostKey) path(statsPath, step string) string {

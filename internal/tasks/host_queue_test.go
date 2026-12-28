@@ -16,6 +16,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/cpucount"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
@@ -23,7 +24,7 @@ import (
 // minutes of work queued on hostA, a machine of 10 cores.
 func (p *pcFirst) withHostQueue(t *testing.T, minutes float64) {
 	t.Helper()
-	p.withQueueCommand(t, fmt.Sprintf(`echo '{"cores":10,"waits":[{"kind":"rush","alive":true},{"kind":"ticket","alive":false,"cost_core_s":90000},{"kind":"ticket","alive":true,"cost_core_s":%g}]}'`, minutes*600))
+	p.withQueueCommand(t, fmt.Sprintf(`echo '{"cores":10,"waits":[{"kind":"rush","alive":true},{"kind":"ticket","alive":false,"core_s":90000},{"kind":"ticket","alive":true,"core_s":%g}]}'`, minutes*600))
 }
 
 func (p *pcFirst) withQueueCommand(t *testing.T, script string) {
@@ -55,7 +56,7 @@ func queueHere(t *testing.T, minutes float64) {
 		}
 	})
 	cost := minutes * 60 * float64(cpucount.Physical())
-	if err := ticket.SetQueueState(context.Background(), lock.QueueState{CostCoreS: &cost}); err != nil {
+	if err := ticket.SetQueueState(context.Background(), lock.QueueState{CoreS: &cost}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -103,7 +104,11 @@ func TestQueuedWorkChoosesTheMachine(t *testing.T) {
 				c.setup(t, r, task)
 			}
 			remote, why, err := r.placeHeavy(context.Background(), "check", task, p.root, nil)
-			if err != nil || remote == (c.why != "") || why != c.why {
+			reason := c.why
+			if strings.HasPrefix(reason, "hostA has ") {
+				reason = "hostA has much more work queued" // the stats count by it
+			}
+			if err != nil || remote == (c.why != "") || why != reason {
 				t.Fatalf("placement = (%v, %q, %v), want why %q\n%s", remote, why, err, c.why, stderr.String())
 			}
 			if says := c.says; says != "" && !strings.Contains(stderr.String(), says) || c.why != "" && !strings.Contains(stderr.String(), "heavy, on this machine: "+c.why) {
@@ -114,27 +119,34 @@ func TestQueuedWorkChoosesTheMachine(t *testing.T) {
 }
 
 // TestVolleyIsSharedByQueuedWork: tasks started at the same moment see each
-// other's choice, though none stands in a queue yet.
+// other's choice, though none stands in a queue yet, and take their cost from
+// the runs on the host, which this machine has no record of.
 func TestVolleyIsSharedByQueuedWork(t *testing.T) {
 	p := newPCFirst(t)
-	p.withHostQueue(t, 0)
-	host := queuedWork{Cores: cpucount.Physical()}
-	cost := 2 * 60 * float64(cpucount.Physical()) // two minutes of a whole machine
+	cores := cpucount.Physical()
+	// Two minutes of a whole machine, for the one command asked about.
+	p.withQueueCommand(t, fmt.Sprintf(`[ "$#" = 2 ] && [ "$1" = --cost ] || { echo "asked: $*" >&2; exit 2; }
+echo '{"cores":%d,"waits":[],"costs":[{"core_s":%d,"by":"step"}]}'`, cores, 2*60*cores))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	stayed := 0
 	for range 10 {
 		wg.Go(func() {
-			r := p.runner(&config.Config{}, io.Discard, io.Discard)
-			r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
-			why, err := r.chooseByQueue(context.Background(), host, cost)
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			task := &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo x; exit"}}}}
+			f := r.begin(context.Background(), "check")
+			remote, _, err := r.placeHeavy(context.Background(), "check", task, p.root, nil)
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil {
-				t.Error(err)
+			if err != nil || strings.Contains(stderr.String(), "unknown") || strings.Contains(stderr.String(), "not compared") {
+				t.Errorf("placing: %v\n%s", err, stderr.String())
 			}
-			if why != "" {
+			if !remote {
 				stayed++
+				if got := r.forecastCost(f); got.CoreS != float64(2*60*cores) || got.By != stats.ForecastPlaced {
+					t.Errorf("the queue here is told %+v, want the cost by the runs on the host", got)
+				}
 			}
 		})
 	}
@@ -142,6 +154,102 @@ func TestVolleyIsSharedByQueuedWork(t *testing.T) {
 	// 7 of them are 14 minutes on the host and 3 are 6 here.
 	if stayed != 3 {
 		t.Errorf("%d of 10 tasks stayed here, want 3", stayed)
+	}
+}
+
+// TestTaskStaysWholeByQueuedWork: what a task left here by the queues starts
+// stays with it, under its one admission: deps, task steps and a graft in a
+// step. One sent to the host lets its parts choose.
+func TestTaskStaysWholeByQueuedWork(t *testing.T) {
+	part := func() *config.Task {
+		return &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo part"}}}}
+	}
+	tasks := map[string]*config.Task{
+		"a": part(), "b": part(), "c": part(),
+		"deps":  {Heavy: true, Deps: []string{"a", "b", "c"}},
+		"steps": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo own $GRAFT_HEAVY"}}, {Task: "a"}, {Task: "b"}}},
+	}
+	for _, name := range []string{"deps", "steps"} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			p.withHostQueue(t, 30)
+			var stdout, stderr bytes.Buffer
+			r := p.runner(&config.Config{Tasks: tasks}, &stdout, &stderr)
+			r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
+			if err := r.Run(context.Background(), name, nil); err != nil {
+				t.Fatalf("%v\n%s", err, stderr.String())
+			}
+			if p.sent(t) != "" || p.admitted != 1 {
+				t.Errorf("sent %q, admitted here %d times; want all of it here under one admission\n%s", p.sent(t), p.admitted, stderr.String())
+			}
+			if name == "steps" && !strings.Contains(stdout.String(), "own local\n") {
+				t.Errorf("a graft in a step is not told to stay:\n%s", stdout.String())
+			}
+		})
+	}
+	t.Run("on the host", func(t *testing.T) {
+		p := newPCFirst(t)
+		p.withHostQueue(t, 0)
+		r := p.runner(&config.Config{Tasks: tasks}, io.Discard, io.Discard)
+		if err := r.Run(context.Background(), "deps", nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(p.sent(t), "echo part"); got != 3 || p.admitted != 0 {
+			t.Errorf("sent %d parts, admitted here %d times; want 3 and 0", got, p.admitted)
+		}
+	})
+}
+
+// TestStuckChoiceDoesNotHoldTheTask: a graft stopped while it chooses keeps the
+// others for a moment only.
+func TestStuckChoiceDoesNotHoldTheTask(t *testing.T) {
+	p := newPCFirst(t)
+	loadLock, err := LoadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(loadLock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stuck, err := lock.Acquire(context.Background(), filepath.Join(filepath.Dir(loadLock), "placed.json.lock"), time.Second, "graft test", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := stuck.Release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	previous := hostQueueTimeout
+	hostQueueTimeout = 200 * time.Millisecond
+	defer func() { hostQueueTimeout = previous }()
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := r.chooseByQueue(ctx, queuedWork{Cores: 1}, 1, 1); err == nil || ctx.Err() != nil {
+		t.Errorf("chose beside a stuck graft: %v, %v", err, ctx.Err())
+	}
+}
+
+// TestPlacedCost: the machine that has run a command knows its cost, the
+// dearer of two counts, and an unmarked part of unknown cost does not.
+func TestPlacedCost(t *testing.T) {
+	known := func(coreS float64) stats.CostForecast { return stats.CostForecast{CoreS: coreS, By: "step"} }
+	unknown := stats.CostForecast{CoreS: stats.UnknownCoreS, By: stats.ForecastUnknown}
+	commands := []placedCommand{
+		{own: true, heavy: true, here: known(10)},
+		{own: true, heavy: true, here: unknown},
+		{heavy: true, here: unknown},
+		{here: unknown},
+		{here: known(3)},
+	}
+	own, whole := placedCost(commands, []stats.CostForecast{known(200), unknown, known(1000), unknown, unknown})
+	if own != 200+stats.UnknownCoreS || whole != own+1000+3 {
+		t.Errorf("cost = %v of its own, %v in all", own, whole)
+	}
+	if own, whole := placedCost(commands[:2], nil); own != 10+stats.UnknownCoreS || whole != own {
+		t.Errorf("without an answer of the host the cost = %v, %v", own, whole)
 	}
 }
 

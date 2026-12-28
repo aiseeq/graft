@@ -157,6 +157,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	if why := r.userHostStays(t, dir, args); why != "" {
 		return stayBound(why)
 	}
+	if r.keptWhole() {
+		return stay(partStaysHere)
+	}
 	if !r.remoteAsked {
 		r.remoteAsked = true
 		r.remoteDown = r.remoteUp(ctx)
@@ -176,18 +179,20 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		}
 		return stay(rh.Host + " did not answer (" + r.remoteDown + ")")
 	}
-	why, err = r.shorterQueueHere(ctx, name, t)
-	if err != nil {
-		return false, "", err
-	}
-	if why != "" {
-		return stay(why)
-	}
 	if why := r.hostTestDBDown(ctx, t); why != "" {
 		if err := ctx.Err(); err != nil {
 			return false, "", err
 		}
 		return stay(why)
+	}
+	why, err = r.shorterQueueHere(ctx, name, t)
+	if err != nil {
+		return false, "", err
+	}
+	if why != "" {
+		// The numbers differ from run to run, and the stats count by reason.
+		_, _, err := stay(why)
+		return false, rh.Host + " has much more work queued", err
 	}
 	if name == ExecTask {
 		// The command line is the caller's: say what of its environment does

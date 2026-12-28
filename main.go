@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -137,6 +138,24 @@ const quietCommandLimit = time.Second
 // and queue --json, which a program polls.
 func quietCommand(args []string) bool {
 	return len(args) > 0 && args[0] == "help" || len(args) > 1 && (args[0] == "hook" && args[1] == "pre-push" || args[0] == "queue" && args[1] == "--json")
+}
+
+// queueCostKeys reads the --cost arguments of queue --json, the keys of
+// commands as another graft escaped them.
+func queueCostKeys(args []string) ([]stats.CostKey, error) {
+	var keys []stats.CostKey
+	for ; len(args) > 0; args = args[2:] {
+		if args[0] != "--cost" || len(args) == 1 {
+			return nil, usageOf("queue", "graft queue --json [--cost <key>]...")
+		}
+		text, err := url.QueryUnescape(args[1])
+		key, ok := stats.ParseCostKey(text)
+		if err != nil || !ok {
+			return nil, fmt.Errorf("queue --cost %s: not a key of a command", args[1])
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // writeCommandRecord records the command that ends, but for the quick
@@ -751,8 +770,12 @@ func projectCmd(ctx context.Context, a *app.App, cmd string, rest []string) erro
 	case "status":
 		return noArgs(a, cmd, rest, func() error { return a.Status(ctx) })
 	case "locks", "queue":
-		if cmd == "queue" && len(rest) == 1 && rest[0] == "--json" {
-			return a.QueueJSON(ctx)
+		if cmd == "queue" && len(rest) > 0 && rest[0] == "--json" {
+			keys, err := queueCostKeys(rest[1:])
+			if err != nil {
+				return err
+			}
+			return a.QueueJSON(ctx, keys)
 		}
 		return noArgs(a, cmd, rest, func() error { return a.Locks(ctx) })
 	case "logs":

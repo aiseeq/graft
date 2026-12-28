@@ -396,6 +396,10 @@ type frame struct {
 	remote bool
 	heavy  bool
 	here   string
+	// keptWhole marks a task the queues left on this machine with all it
+	// starts, and placedCoreS is what they expected all of it to cost.
+	keptWhole   bool
+	placedCoreS float64
 	// remoteStarted records whether any status-file step in this task frame
 	// proves that its command started on the host.
 	remoteStarted bool
@@ -941,6 +945,8 @@ func (r *Runner) splitGateForHost(ctx context.Context, gate []gateStep) (bool, s
 		return false, "", nil
 	case os.Getenv(HeavyEnv) == "local":
 		return false, heavyLocalReason(), nil
+	case r.keptWhole():
+		return false, partStaysHere, nil
 	}
 	rhCopy := *rh
 	previousRemoteHeavy := r.remoteHeavy
@@ -6863,6 +6869,9 @@ func (r *Runner) heavyAdmissionEnv(env []string) ([]string, error) {
 		if r.heavyPlace.Scope != "" {
 			env = append(env, HeldScopeEnv+"="+r.heavyPlace.Scope)
 		}
+	}
+	if r.keptWhole() {
+		env = append(env, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun), HeavyOriginEnv+"=")
 	}
 	return env, nil
 }

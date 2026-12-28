@@ -543,11 +543,15 @@ while the host has 3 minutes of work or more in its queue and this machine less
 than half of that: `pc has 11m0s of work queued, this machine 40s`. The work is
 the expected cost of the queued tasks (`load.order: cost` on both machines; 60
 core seconds for a task of unknown cost) divided by the physical cores, plus the
-tasks placed in the last 15 seconds. The queue here counts double, as other
-programs take a part of this machine. The task then waits for this machine's
-admission and does not move again. The steps of a deploy, a rush or a split
-gate, a task without `heavy: true`, and one inside an admitted task still go to
-the host. When `queue` fails, the task goes to the host and says why.
+tasks placed in the last 15 seconds. graft adds `--cost <key>` to `queue` for
+each command of the task, and the host answers what it cost there. The queue
+here counts double, as other programs take a part of this machine. The task then
+waits for this machine's admission and does not move again, and all it starts
+stays with it. The steps of a deploy, a rush or a split gate, a task without
+`heavy: true`, and one inside another admitted task still go to the host. When
+`queue` fails or takes 10 seconds, the task goes to the host and says why. Set
+`queue` once both machines have a graft that knows it: an older one refuses the
+key.
 
 A task or command stays here when:
 
@@ -925,8 +929,11 @@ be set without it, so do not remove them unconditionally.
 `waits`, the tickets of the heavy queue head first, then the processes quiet
 mode holds during a rush: `kind` (`ticket` or `rush`), `pid` (0 when the ticket
 names none), `alive` (false for what a dead process left), `holder` of a ticket
-and its `cost_core_s`, the expected core seconds under `load.order: cost`,
-`project` and `ticket` of a rush. It removes nothing.
+and its `core_s`, the expected core seconds under `load.order: cost`,
+`project` and `ticket` of a rush. It removes nothing. With `--cost <key>`, as
+often as there are commands, it also prints `costs`, what this machine expects of
+each: `core_s` and `by`, whose runs tell it (`none` without any). The keys are
+those another graft names its commands by.
 
 `heavy_tasks` holds the tasks marked `heavy: true`, also those that graft lets
 past the queue as light by their history. A light task whose deps or inner

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/app"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/stats"
 	"golang.org/x/sys/unix"
 )
 
@@ -25,7 +28,7 @@ type queueAnswer struct {
 		Project string `json:"project"`
 		Ticket  string `json:"ticket"`
 
-		CostCoreS *float64 `json:"cost_core_s"`
+		CoreS *float64 `json:"core_s"`
 	} `json:"waits"`
 }
 
@@ -72,7 +75,7 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 		}
 	}()
 	cost := 12.5
-	if err := liveTicket.SetQueueState(t.Context(), lock.QueueState{CostCoreS: &cost}); err != nil {
+	if err := liveTicket.SetQueueState(t.Context(), lock.QueueState{CoreS: &cost}); err != nil {
 		t.Fatal(err)
 	}
 	liveHold := filepath.Join(dir, fmt.Sprintf("rush-held.%d", os.Getpid()))
@@ -104,8 +107,8 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 		t.Errorf("the holder of the live ticket: %q", answer.Waits[2].Holder)
 	}
 	for i, w := range answer.Waits {
-		if live := i == 2; live != (w.CostCoreS != nil && *w.CostCoreS == cost) {
-			t.Errorf("wait %d has the cost %v, want 12.5 for the live ticket alone\n%s", i, w.CostCoreS, out)
+		if live := i == 2; live != (w.CoreS != nil && *w.CoreS == cost) {
+			t.Errorf("wait %d has the cost %v, want 12.5 for the live ticket alone\n%s", i, w.CoreS, out)
 		}
 	}
 	for _, name := range []string{deadTicket, garbled, deadHold, liveHold} {
@@ -115,6 +118,24 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 	}
 	if fileExists(filepath.Join(dir, "stats.jsonl")) {
 		t.Error("a polled command left a stats record")
+	}
+	history := filepath.Join(dir, "stats.jsonl")
+	sent := stats.NewCostKey("projectA:it's; heavy", []string{"tool", "run"})
+	sent.Sent = true
+	if err := stats.AddCost(history, sent, 40); err != nil {
+		t.Fatal(err)
+	}
+	other := stats.NewCostKey("projectB:check", nil)
+	out, code := f.exec(outside, "", graftBin, "queue", "--json", "--cost", url.QueryEscape(sent.String()), "--cost", url.QueryEscape(other.String()))
+	var asked struct{ Costs []stats.CostForecast }
+	if err := json.Unmarshal([]byte(out), &asked); err != nil || code != 0 {
+		t.Fatalf("queue --cost: exit %d, %v\n%s", code, err, out)
+	}
+	if len(asked.Costs) != 2 || asked.Costs[0].By != "step" || math.Abs(asked.Costs[0].CoreS-40) > 0.01 || asked.Costs[1].By != stats.ForecastUnknown {
+		t.Errorf("costs %+v, want 40 by the step and one unknown", asked.Costs)
+	}
+	if out, code := f.exec(outside, "", graftBin, "queue", "--json", "--cost", "nokey"); code == 0 {
+		t.Errorf("a damaged key is taken:\n%s", out)
 	}
 	if out, code := f.exec(outside, "", graftBin, "locks", "--json"); code != 2 {
 		t.Errorf("locks --json: exit %d, want a usage error:\n%s", code, out)

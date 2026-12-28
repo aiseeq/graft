@@ -67,6 +67,9 @@ func (r *Runner) forecastCost(f *frame) stats.CostForecast {
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: its cost is not known to the queue: %v\n", f.task, err)
 	}
+	if f.placedCoreS > 0 && (forecast.By == stats.ForecastUnknown || f.placedCoreS > forecast.CoreS) {
+		forecast = stats.CostForecast{CoreS: f.placedCoreS, By: stats.ForecastPlaced}
+	}
 	f.forecast = &forecast
 	return forecast
 }

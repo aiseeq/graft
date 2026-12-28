@@ -199,7 +199,7 @@ func (m *machine) admissionPause() time.Duration {
 // time since the last admission stands.
 func youngestRunning(path string, now bootStamp, sinceLast time.Duration) time.Duration {
 	files, err := lock.LiveDataRaw(filepath.Dir(path), admittedPattern(path))
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling // The full pause since the last admission stands: the safe answer.
 		return sinceLast
 	}
 	age := time.Duration(math.MaxInt64)

@@ -358,11 +358,11 @@ func (m *machine) recordCost(ctx context.Context, ticket *lock.Ticket) {
 	if m.forecast.By == "" {
 		return
 	}
-	if err := ticket.SetQueueState(ctx, lock.QueueState{Profile: m.kind, CostCoreS: m.costCoreS()}); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
+	if err := ticket.SetQueueState(ctx, lock.QueueState{Profile: m.kind, CoreS: m.costCoreS()}); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
 		fmt.Fprintf(m.warnings(), "graft: load queue state not recorded: %v\n", err)
 	}
 }
 
 func (m *machine) queueState(reason string) lock.QueueState {
-	return lock.QueueState{CostCoreS: m.costCoreS(), Profile: m.kind, Reason: reason, Runnable: m.decision.Runnable, LA1: m.decision.LA1, SinceLastS: m.decision.SinceLastS, WaitedS: max(0, m.now().Sub(m.admissionStart).Seconds())}
+	return lock.QueueState{CoreS: m.costCoreS(), Profile: m.kind, Reason: reason, Runnable: m.decision.Runnable, LA1: m.decision.LA1, SinceLastS: m.decision.SinceLastS, WaitedS: max(0, m.now().Sub(m.admissionStart).Seconds())}
 }

@@ -69,8 +69,8 @@ func awaitCosts(t *testing.T, path string, want ...float64) {
 		}
 		got = nil
 		for _, ticket := range tickets {
-			if ticket.CostCoreS != nil {
-				got = append(got, *ticket.CostCoreS)
+			if ticket.CoreS != nil {
+				got = append(got, *ticket.CoreS)
 			}
 		}
 		if slices.Equal(got, want) {
