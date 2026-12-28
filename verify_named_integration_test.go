@@ -27,6 +27,19 @@ tasks:
     cache: {paths: ['web/**'], skip: false}
     run: [{sh: 'echo e2e >> .git/order'}]
   plain: {run: [['true']]}
+  over: {cache: tree, run: [{task: e2e}]}
+  outside:
+    cache: {files: [.git/ext]}
+    run: [{sh: 'test ! -e .git/ext'}]
+  comp: {cache: tree, run: [{task: outside}]}
+  lib:
+    cache: {paths: ['lib/**'], skip: false}
+    tests: go
+    run: [{sh: 'cat .git/events; test ! -e .git/fail-lib'}]
+  app:
+    deps: [lib]
+    cache: {paths: ['lib/**'], skip: false}
+    run: [['true']]
 `
 
 // The caller chooses the tasks by what it is about to do; graft only tells
@@ -69,6 +82,32 @@ func TestVerifyNamedTasks(t *testing.T) {
 		t.Fatalf("unit passed:\n%s", out)
 	}
 	verify(false, "unit", "unit: run graft unit")
+
+	verify(false, "over", "over starts e2e", "name e2e")
+	verify(false, "stack-up", "stack-up keeps no passes")
+
+	// What an inner task reads from outside the tree counts for the outer one.
+	f.mustGraft("comp")
+	verify(true, "comp")
+	f.write(".git/ext", "")
+	verify(false, "comp", "comp: run graft comp")
+
+	// The failure of a dep leaves the pass of the task: it did not start.
+	events := func(result string) {
+		f.write(".git/events", `{"Action":"run","Package":"projectA","Test":"TestOne"}
+{"Action":"`+result+`","Package":"projectA","Test":"TestOne"}
+{"Action":"`+result+`","Package":"projectA"}
+`)
+	}
+	events("pass")
+	f.mustGraft("app")
+	verify(true, "app", "app: passed")
+	events("fail")
+	f.write(".git/fail-lib", "")
+	if out, code := f.graft("", "app"); code == 0 {
+		t.Fatalf("app passed:\n%s", out)
+	}
+	verify(false, "app", "TestOne", "graft lib")
 
 	f.write(".git/label", "N")
 	verify(false, "e2e", "e2e: ", "verify.stack.check", "rebuild with graft stack-up")

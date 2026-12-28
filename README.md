@@ -856,7 +856,7 @@ needs `--heavy`.
 | `graft version bump [--minor\|--major]` | raise the version in the version file and its synced files without a commit, for a script that puts the bump into its own commit; the next `graft commit` raises it again |
 | `graft init` | install the hooks, create `.env` from `dotenv_template` when it is missing, install the pinned tools that fail their check; safe to repeat |
 | `graft verify [--full]` | show which checks passed on this tree and which runs are missing; starts nothing ([Checking tasks](#checking-tasks-and-run-records)) |
-| `graft verify <task>…` | fail unless each of these tasks has passed on its inputs as they are now, and print what to run; starts nothing ([Named tasks](#checking-tasks-and-run-records)) |
+| `graft verify <task>…` | fail unless each of these tasks has passed on its inputs as they are now, and print what to run; starts no task ([Named tasks](#checking-tasks-and-run-records)) |
 | `graft check [--secrets \| --ignored-sources]` | check the staged content and new ignore rules; `--secrets` scans for secrets alone, `--ignored-sources` audits all ignored sources. Works without `.graft.yaml` |
 | `graft leaks <revision>…` | scan commits and their messages for the private names and terms of the user config; merge commits need Git 2.36 or newer |
 | `graft hook pre-commit` / `prepare-commit-msg` / `post-merge` | what the [installed hooks](#hooks) call |
@@ -1418,11 +1418,15 @@ a retry inside the run counts against it. Packages that `go test` answered from
 its cache count, and the report says how many there were.
 
 **Named tasks.** `graft verify unit e2e` exits 0 only if each named task has
-passed, run whole, on the inputs and the stack it has now; otherwise it prints
-what to run. It takes any task with `cache` or in `verify.full`, a partial suite
-too, and counts a pass that `cache.skip: false` would not skip a run for. A
-deploy script that chooses the tasks by what changed checks them with it instead
-of running them, so that a repeated deploy does not repeat the tests.
+passed, run without arguments, on the inputs and the stack it has now, and no
+recorded test of its deps and inner tasks has failed since. Otherwise it prints
+what to run. A task needs `cache` or a place in `verify.full`; its pass counts
+with `cache.skip: false`, with a filter in its own step and with a test that
+passed on a retry too. Name a stack task itself, not a task that starts it. A
+filter from outside is seen only if the task names it: `cache.env: [GOFLAGS]`.
+A deploy script that chooses the tasks by what changed checks them with it
+instead of running them, so a repeated deploy does not repeat the tests. Without
+names the command is a report and exits 0, so refuse an empty choice first.
 
 **`verify: full` of an install task.** The task refuses before its gate, deps
 and steps while a task of `verify.full` has no passing full run on HEAD, the
@@ -1683,7 +1687,8 @@ skipped`. The inputs are
   `cache_exclude` and the project's version;
 - the definitions of the task, its deps and inner tasks, also of a `graft
   <task>` in a step;
-- the values of their `env` and `.env` keys, the arguments and the platform;
+- the values of their `env` and `.env` keys, what their own `cache` names in
+  `env`, `files` and `commands`, the arguments and the platform;
 - in the gate, the commit message and the change base, for tasks that name
   `GRAFT_COMMIT_MESSAGE_FILE` or `GRAFT_GATE_BASE`. If only a script reads the
   base, list `GRAFT_GATE_BASE` in `cache.env`, or a pass against another base

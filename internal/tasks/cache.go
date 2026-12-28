@@ -569,15 +569,14 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	if err := r.keyInputs(ctx, addNamed, r.Config.Tasks[name].Cache); err != nil {
 		return taskKey{}, err
 	}
-	if checking {
-		for _, ref := range slices.Sorted(maps.Keys(seen)) {
-			if ref == name {
-				continue
-			}
-			addInputs("task inputs", ref)
-			if err := r.keyInputs(ctx, addNamed, r.Config.Tasks[ref].Cache); err != nil {
-				return taskKey{}, err
-			}
+	for _, ref := range slices.Sorted(maps.Keys(seen)) {
+		// A key without such inputs stays as it was: its passes still count.
+		if c := r.Config.Tasks[ref].Cache; ref == name || !checking && (c == nil || len(c.Env)+len(c.Files)+len(c.Commands) == 0) {
+			continue
+		}
+		addInputs("task inputs", ref)
+		if err := r.keyInputs(ctx, addNamed, r.Config.Tasks[ref].Cache); err != nil {
+			return taskKey{}, err
 		}
 	}
 	parts := make(map[string]string, len(hashes))
