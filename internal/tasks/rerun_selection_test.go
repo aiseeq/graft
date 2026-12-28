@@ -119,12 +119,12 @@ func TestRerunSameName(t *testing.T) {
 	got := p.verify(false)
 	r := NewRunner(p.root, p.cfg, &strings.Builder{}, &strings.Builder{})
 	defer r.Close()
-	if _, err := r.rerunPlan("e2e", "X"); err == nil {
+	if _, err := r.rerunPlan(t.Context(), "e2e", "X"); err == nil {
 		t.Fatal("accepted ambiguous selection")
 	}
 	for _, pkg := range []string{"projectA", "projectA/sub"} {
 		selector := pkg + "::X"
-		plan, err := r.rerunPlan("e2e", selector)
+		plan, err := r.rerunPlan(t.Context(), "e2e", selector)
 		if !strings.Contains(got, "graft e2e --rerun "+selector) || err != nil || len(plan) != 1 || plan[0].args[2] != pkg {
 			t.Errorf("%s: %v %v\n%s", selector, plan, err, got)
 		}

@@ -76,7 +76,7 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 			if !strings.Contains(got, "1. graft e2e --rerun 'Login Recovery v2.0 accepts a code'") {
 				t.Fatal(got)
 			}
-			plan, err := r.rerunPlan("e2e", "Login Recovery v2.0 accepts a code")
+			plan, err := r.rerunPlan(t.Context(), "e2e", "Login Recovery v2.0 accepts a code")
 			if err != nil || len(plan) != 1 {
 				t.Fatalf("plan: %v %v", plan, err)
 			}
@@ -175,14 +175,14 @@ func TestRerunDefaultAndLimit(t *testing.T) {
 	defer r.Close()
 	for _, name := range []string{"X", "E", "F"} {
 		args := []string{"-run", "^" + name + "$", "projectA"}
-		plan, err := r.rerunPlan("e2e", name)
+		plan, err := r.rerunPlan(t.Context(), "e2e", name)
 		if (err == nil) != (name != "F") || err == nil && (len(plan) != 1 || !slices.Equal(plan[0].args, args)) {
 			t.Errorf("wrong eligibility for %v", args)
 		}
 	}
 	p.record("e2e", 0, stats.ResultFail, []string{"-run", "B"}, failed[2])
-	_, old := r.rerunPlan("e2e", "X")
-	latest, err := r.rerunPlan("e2e", "B")
+	_, old := r.rerunPlan(t.Context(), "e2e", "X")
+	latest, err := r.rerunPlan(t.Context(), "e2e", "B")
 	if old == nil || err != nil || len(latest) != 1 || !slices.Equal(latest[0].args, []string{"-run", "^B$", "projectA"}) {
 		t.Error("only the latest failed record should count")
 	}
@@ -269,7 +269,7 @@ tasks:
 	}
 	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
 	defer r.Close()
-	plan, err := r.rerunPlan("e2e", args[0])
+	plan, err := r.rerunPlan(t.Context(), "e2e", args[0])
 	if err != nil || len(plan) != 1 || plan[0].target != "single" || !slices.Equal(plan[0].args, want) {
 		t.Fatal("wrong target")
 	}
@@ -337,7 +337,7 @@ func TestRerunWorkLine(t *testing.T) {
 			}
 			r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
 			defer r.Close()
-			if _, err := r.rerunPlan("e2e", "X"); (err == nil) != tc.want {
+			if _, err := r.rerunPlan(t.Context(), "e2e", "X"); (err == nil) != tc.want {
 				t.Errorf("want priority %v", tc.want)
 			}
 			if got := p.verify(false); strings.Contains(got, " --rerun ") != tc.want {

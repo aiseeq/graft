@@ -379,7 +379,7 @@ type rerunRequest struct {
 	singleRun
 }
 
-func (r *Runner) rerunPlan(name, selector string) ([]rerunRequest, error) {
+func (r *Runner) rerunPlan(ctx context.Context, name, selector string) ([]rerunRequest, error) {
 	t := r.Config.Tasks[name]
 	if t == nil {
 		return nil, fmt.Errorf("unknown task %q", name)
@@ -399,8 +399,22 @@ func (r *Runner) rerunPlan(name, selector string) ([]rerunRequest, error) {
 	if historyErr != nil && failure.Record == nil {
 		return nil, historyErr
 	}
+	var since time.Time
+	if failure.Record != nil {
+		since = failure.Time
+	}
+	lost, err := line.unrecorded(ctx, name, since)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", name, err)
+	}
 	if failure.Record == nil || len(failure.Failed) == 0 {
+		if lost != "" {
+			return nil, fmt.Errorf("%s: no recorded failed tests on this line of work; %s", name, lost)
+		}
 		return nil, fmt.Errorf("%s: no failed tests on this line of work", name)
+	}
+	if lost != "" {
+		fmt.Fprintf(r.Stderr, "graft: %s: these are the failed tests of an earlier run; %s\n", name, lost)
 	}
 	block, err := r.rerunBlockPath(line.dir, name, spec)
 	if err != nil {
@@ -431,7 +445,7 @@ func (r *Runner) rerunPlan(name, selector string) ([]rerunRequest, error) {
 // Rerun snapshots the failure once so one unsuccessful attempt cannot
 // change which tests the rest of the command selects.
 func (r *Runner) Rerun(ctx context.Context, name, selector string) error {
-	plan, err := r.rerunPlan(name, selector)
+	plan, err := r.rerunPlan(ctx, name, selector)
 	if err != nil {
 		return err
 	}

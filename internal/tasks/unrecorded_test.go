@@ -1,0 +1,159 @@
+package tasks
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/taskcache"
+)
+
+const unrecordedStack = `verify:
+  full: [e2e]
+  stack:
+    tasks: [e2e]
+    build: [stack-up]
+    check: [sh, -c, 'grep -q ^Y .git/stack || { echo stack of another tree >&2; echo rebuild it >&2; exit 1; }']
+    id: [cat, .git/stack]
+tasks:
+  stack-up: {run: [[true]]}
+  e2e:
+    cache: {skip: false}
+    tests: playwright
+    rerun: {task: e2e, args: ['{package}', --grep, '{test_re}']}
+    run: [[sh, run.sh, '{args}']]
+`
+
+const (
+	failingRun = "exit 1\n"
+	passingRun = `echo '{"suites":[]}' > "$GRAFT_TEST_REPORT"` + "\n"
+)
+
+// runTask runs e2e as step does and returns what it printed.
+func (p *recordProject) runTask(step string) string {
+	p.t.Helper()
+	p.write("run.sh", step)
+	p.commitAny()
+	var out bytes.Buffer
+	r := NewRunner(p.root, p.cfg, &out, &out)
+	defer r.Close()
+	if err := r.Run(p.t.Context(), "e2e", nil); (err != nil) != (step != passingRun) {
+		p.t.Fatalf("e2e: %v\n%s", err, out.String())
+	}
+	return out.String()
+}
+
+func (p *recordProject) git(args ...string) {
+	p.t.Helper()
+	gittest.Run(p.t, p.root, args...)
+}
+
+// commitAny commits the tree, also one that has not changed.
+func (p *recordProject) commitAny() {
+	p.t.Helper()
+	p.git("add", "-A")
+	p.git("commit", "-q", "--allow-empty", "-m", "PROJ-123")
+}
+
+// planOf is the error and the output of graft e2e --rerun before it runs.
+func (p *recordProject) planOf() (int, string) {
+	p.t.Helper()
+	var out bytes.Buffer
+	r := NewRunner(p.root, p.cfg, &out, &out)
+	defer r.Close()
+	plan, err := r.rerunPlan(p.t.Context(), "e2e", "")
+	if err != nil {
+		out.WriteString(err.Error())
+	}
+	return len(plan), out.String()
+}
+
+// --rerun takes the failed tests from the records: when the last failed run has
+// none, it says so and why.
+func TestRerunTellsOfAnUnrecordedFailure(t *testing.T) {
+	const (
+		none = "e2e: no failed tests on this line of work"
+		lost = "is not recorded, so its failed tests are unknown"
+	)
+	for _, tc := range []struct {
+		name  string
+		steps func(p *recordProject)
+		want  []string
+		not   string
+		plan  int
+	}{
+		{name: "no run", steps: func(p *recordProject) { p.commitAny() }, want: []string{none}, not: lost},
+		{name: "another stack", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+		}, want: []string{"e2e: no recorded failed tests", lost, "stack of another tree; rebuild it", "rebuild with graft stack-up, then run the whole task: graft e2e"}},
+		{name: "another stack, rebuilt since", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+			p.write(".git/stack", "Y")
+		}, want: []string{lost, "stack of another tree; rebuild it"}},
+		{name: "the stack changed during the run", steps: func(p *recordProject) {
+			p.runTask("echo Y2 > .git/stack; exit 1\n")
+		}, want: []string{lost, "stack changed during the run. To have them, rebuild with graft stack-up, then"}},
+		{name: "the tree changed during the run", steps: func(p *recordProject) {
+			p.runTask("echo more > source.txt; exit 1\n")
+		}, want: []string{lost, "changed while it ran. To have them, run the whole task: graft e2e"}, not: "stack-up"},
+		{name: "a pass on another stack", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(passingRun)
+		}, want: []string{none}, not: lost},
+		{name: "recorded later", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+			p.write(".git/stack", "Y")
+			p.record("e2e", 0, stats.ResultPass, nil)
+		}, want: []string{none}, not: lost},
+		{name: "recorded later with arguments", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+			p.write(".git/stack", "Y")
+			p.record("e2e", 0, stats.ResultPass, []string{"some"})
+		}, want: []string{lost}},
+		{name: "an earlier recorded failure", steps: func(p *recordProject) {
+			p.commitAny()
+			p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"playwright", "a.spec.ts", "[browser] X"})
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+		}, want: []string{"these are the failed tests of an earlier run", lost}, plan: 1},
+		{name: "a later recorded failure", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+			p.write(".git/stack", "Y")
+			p.record("e2e", 0, stats.ResultFail, nil, taskcache.Test{"playwright", "a.spec.ts", "[browser] X"})
+		}, not: lost, plan: 1},
+		{name: "on another branch", steps: func(p *recordProject) {
+			p.commitAny()
+			p.git("checkout", "-qb", "other")
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+			p.git("checkout", "-q", "-")
+		}, want: []string{none}, not: lost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newRecordProject(t, unrecordedStack)
+			p.write(".git/stack", "Y")
+			p.write("run.sh", passingRun)
+			tc.steps(p)
+			plan, got := p.planOf()
+			if plan != tc.plan {
+				t.Errorf("%d reruns, want %d", plan, tc.plan)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("no %q in:\n%s", want, got)
+				}
+			}
+			if tc.not != "" && strings.Contains(got, tc.not) {
+				t.Errorf("%q in:\n%s", tc.not, got)
+			}
+		})
+	}
+}

@@ -103,22 +103,23 @@ func (c *checkRun) recoverCached(history []taskcache.Entry) {
 	}
 }
 
-func (r *Runner) startCheck(ctx context.Context, name string, args []string, prior taskKey) *checkRun {
+func (r *Runner) startCheck(ctx context.Context, name string, args []string, prior taskKey) (*checkRun, *notRecorded) {
 	stack, err := r.stackID(ctx, name)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v. Running for debugging, this run will not count. %s\n", name, err, r.rebuildHint(ctx))
-		return nil
+		return nil, &notRecorded{reason: err.Error(), stack: true}
 	}
 	check, err := r.checkInputs(ctx, name, args, stack)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: cannot record this run: %v\n", name, err)
-		return nil
+		return nil, whyNotRecorded(err)
 	}
 	if stack == "" && prior.id != "" && prior.id != check.Key {
-		fmt.Fprintf(r.Stderr, "graft: %s: %s changed before its steps began, not recorded\n", name, r.changedInputs(name, prior, check.start))
-		return nil
+		why := r.changedInputs(name, prior, check.start) + " changed before its steps began"
+		fmt.Fprintf(r.Stderr, "graft: %s: %s, not recorded\n", name, why)
+		return nil, &notRecorded{reason: why}
 	}
-	return check
+	return check, nil
 }
 
 func (r *Runner) checkInputs(ctx context.Context, name string, args []string, stack string) (*checkRun, error) {
@@ -213,6 +214,7 @@ func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use s
 	}
 	if err := r.keepCheck(ctx, f.task, args, c, use); err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", f.task, err)
+		f.unrecorded = whyNotRecorded(err)
 		return false
 	}
 	if f.rerunPriority && c.RerunOf != "" && len(c.RerunMissed) == 0 {
@@ -224,7 +226,7 @@ func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use s
 func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *checkRun, use stats.Usage) error {
 	stack, err := r.stackID(ctx, name)
 	if err != nil || stack != c.Stack {
-		return fmt.Errorf("stack changed during the run; not recorded")
+		return errStackChanged
 	}
 	if !r.Config.RecordsRuns(name) {
 		return nil

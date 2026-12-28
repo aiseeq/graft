@@ -355,12 +355,14 @@ type inGateContextKey struct{}
 type frame struct {
 	// goSkips is available only to the immediately following inline task.
 	// A nil map means there is no complete report for an inline task.
-	goSkips            map[string][]string
-	placement          stepPlacement
-	firstLocal         stats.Placement
-	stack              *stackHold
-	releaseStack       func() error
-	check              *checkRun
+	goSkips      map[string][]string
+	placement    stepPlacement
+	firstLocal   stats.Placement
+	stack        *stackHold
+	releaseStack func() error
+	check        *checkRun
+	// unrecorded is why this run leaves no record, nil when it does.
+	unrecorded         *notRecorded
 	cut                bool // a later install left steps out
 	rerun              *rerunRequest
 	rerunPriority      bool
@@ -2929,7 +2931,7 @@ func (r *Runner) runPrepared(ctx context.Context, f *frame, t *config.Task, args
 		}
 	}
 	if r.Config.RecordsRuns(f.task) || r.Config.StackTask(f.task) {
-		f.check = r.startCheck(ctx, f.task, args, prior)
+		f.check, f.unrecorded = r.startCheck(ctx, f.task, args, prior)
 		if f.check != nil {
 			f.check.rerun = f.rerun != nil
 		}

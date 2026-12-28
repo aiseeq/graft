@@ -108,7 +108,7 @@ func TestRerunOfASubset(t *testing.T) {
 					}
 					r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
 					defer r.Close()
-					plan, err := r.rerunPlan(tc.task, "")
+					plan, err := r.rerunPlan(t.Context(), tc.task, "")
 					if len(plan) != len(names) || (err == nil) != (len(names) > 0) {
 						t.Fatalf("%s: --rerun runs %d tests, want %v: %v", when, len(plan), names, err)
 					}

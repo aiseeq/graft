@@ -149,6 +149,10 @@ func (r *Runner) keepResult(ctx context.Context, f *frame, key taskKey, args []s
 	case r.NoCache && runErr != nil && ctx.Err() == nil && t.Cache.CanSkip():
 		r.forgetPass(ctx, f.task, args)
 	}
+	failed := runErr != nil || f.check != nil && f.check.Result == stats.ResultFail
+	if failed && f.unrecorded != nil && ctx.Err() == nil && r.Config.RecordsRuns(f.task) {
+		r.noteUnrecorded(f.task, f.unrecorded)
+	}
 	return kept
 }
 

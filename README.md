@@ -1456,8 +1456,14 @@ is now skipped still counts, as `was failing, now skipped`.
 No full run is asked of a task of `verify.subsets`, so `graft verify` lists a
 failed test of it until that test passes, in a rerun or in any other run of the
 task, also in a dirty worktree. A pass on a commit older than the failure does
-not count, nor does a flaky one. `--rerun` of such a task runs the listed tests. `verify --full` and `verify: full` do not
-look at them.
+not count, nor does a flaky one. `--rerun` of such a task runs the listed tests.
+`verify --full` and `verify: full` do not look at them.
+
+`--rerun` knows only the failed tests of recorded runs. When the last failed run
+of the task in this worktree left no record, for instance because
+`verify.stack.check` refused the stack, it says so and why. Rebuild the stack
+with a task of `verify.stack.build` if that was the reason, then run the whole
+task.
 
 `rerun.args` holds the arguments that the runner gets at `{args}`: `{package}`
 is the Go package or the Jest or Playwright file, `{test_re}` the escaped name
@@ -1466,16 +1472,20 @@ for Go, `--grep` or `-g` for Playwright, `-t` or `--testNamePattern` for Jest.
 They take regular expressions, so a raw `{test}` could select neighbours. Go
 runs a top-level test whole, with all its subtests. With `tests: go` and
 `{args}` in a `go test` step the default is `-run {test_re} {package}`. Without
-a template `verify` offers the whole task.
+a template `verify` offers the whole task when it is one of `verify.full`. For a
+task of `verify.subsets` it lists the failed tests and says that `rerun` is not
+declared, with no command: no full run is asked of such a task.
 
 `rerun.task` may name a dedicated runner. It needs the same reporter and must
 keep records: be in `verify.full`, or have `cache` with `tests`.
 
 A rerun has [priority](#priority) in the heavy queue while it runs exactly the
-test it was asked for. After a rerun that ran other tests, or none, or left no
-complete report from each step, its task's reruns wait like any task in all
-worktrees, until you change the template or the task's `run`, `deps`, `dir`,
-`env`, `tests` or `cache`. Tests in deps count too.
+test it was asked for. After a rerun that ran other tests, or none, left no
+complete report from each step, or left no record, as on a stack that
+`verify.stack.check` refuses, its task's reruns wait like any task in all
+worktrees. The priority comes back when you change the template or the task's
+`run`, `deps`, `dir`, `env`, `tests` or `cache`; a rebuilt stack or a later good
+run does not bring it back. Tests in deps count too.
 
 #### Checks against a running stack
 
