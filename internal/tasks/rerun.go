@@ -94,11 +94,13 @@ func singleRuns(spec *config.Rerun, failed []taskcache.Test) ([]singleRun, int) 
 	for i, run := range runs {
 		runs[i].selector = run.title
 		if titles[run.title] > 1 || run.title == "--" || run.title == "--rerun" {
-			runs[i].selector = run.tests[0][1] + "::" + run.title
+			runs[i].selector = run.withPackage()
 		}
 	}
 	return runs, len(seen) - len(runs)
 }
+
+func (s singleRun) withPackage() string { return s.tests[0][1] + "::" + s.title }
 
 func rerunArgs(spec *config.Rerun, test taskcache.Test) []string {
 	file, title := test[1], test[2]
@@ -418,7 +420,8 @@ func (r *Runner) rerunPlan(ctx context.Context, name, selector string) ([]rerunR
 	runs, _ := singleRuns(spec, failure.Failed)
 	var plan []rerunRequest
 	for _, run := range runs {
-		if selector == "" || run.selector == selector {
+		// A command with the package was printed while the name was not alone.
+		if selector == "" || run.selector == selector || run.withPackage() == selector {
 			plan = append(plan, rerunRequest{source: name, target: spec.Task, block: block, singleRun: run})
 		}
 	}

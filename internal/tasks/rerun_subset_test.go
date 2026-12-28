@@ -268,3 +268,25 @@ tasks:
 		})
 	}
 }
+
+// Of two failed tests with one name the first passes: the command printed for
+// the second, with its package, still runs it, and so does the short new one.
+func TestRerunSameNameAfterOnePassed(t *testing.T) {
+	p := newRecordProject(t, subsetRerun)
+	p.commit()
+	a, b := taskcache.Test{"go", "projectA", "X"}, taskcache.Test{"go", "projectA/sub", "X"}
+	p.recordArgs("smoke", 2*time.Minute, nil, []taskcache.Test{a, b})
+	const long = "projectA/sub::X"
+	if got := p.verify(false); !strings.Contains(got, "graft smoke --rerun "+long+"\n") {
+		t.Fatalf("the package is not named:\n%s", got)
+	}
+	p.recordArgs("smoke", time.Minute, []taskcache.Test{a}, nil)
+	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
+	defer r.Close()
+	for selector, want := range map[string]int{long: 1, "X": 1, "projectA::X": 0, "sub::X": 0} {
+		plan, err := r.rerunPlan(t.Context(), "smoke", selector)
+		if len(plan) != want || (err == nil) != (want == 1) || want == 1 && !slices.Equal(plan[0].tests, []taskcache.Test{b}) {
+			t.Errorf("%s: %v, %v, want %d runs of the second test", selector, plan, err, want)
+		}
+	}
+}
