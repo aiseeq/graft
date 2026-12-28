@@ -13,6 +13,8 @@ version:
   mode: git-tag
 # Commits in different worktrees use separate commit locks.
 lock: {scope: worktree}
+# The binaries of build and build-gate do not keep a merged worktree.
+worktree: {disposable: [bin/graft, bin/gate/graft]}
 # graft release refuses a tag over commits whose author or committer is not listed.
 release:
   authors: ["20417799+aiseeq@users.noreply.github.com"]
