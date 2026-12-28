@@ -187,7 +187,7 @@ const (
 // load measured now: all of load.interval unless the machine is known to be
 // calm.
 func (m *machine) admissionPause() time.Duration {
-	if !m.runnableKnown || m.ignoreCPUPressure || max(m.runnable, m.window.lately(freshSpan)) >= calmShare*m.runnableLimit {
+	if !m.runnableKnown || max(m.runnable, m.window.lately(freshSpan)) >= calmShare*m.runnableLimit {
 		return m.l.Interval
 	}
 	return time.Duration(calmPause * float64(m.l.Interval))

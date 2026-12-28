@@ -85,8 +85,8 @@ func queueOf(t *testing.T, n, idle, threads int, ramp, life, until time.Duration
 func TestQueueOpensWithoutAVolley(t *testing.T) {
 	starts, peak := queueOf(t, 8, 6, 5, 4*time.Second, time.Hour, 40*time.Second)
 	t.Logf("starts %v, at most %d ready to run", starts, peak)
-	if len(starts) < 3 || peak > 32 {
-		t.Fatalf("starts %v put %d on the CPU at once, want at least three tasks and at most 32 threads", starts, peak)
+	if len(starts) < 3 || peak > 28 {
+		t.Fatalf("starts %v put %d on the CPU at once, want at least three tasks and at most 28 threads", starts, peak)
 	}
 }
 

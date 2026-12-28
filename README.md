@@ -205,8 +205,8 @@ was clearly calm, one second of samples is enough instead of the whole
 kernel's own counters (`/proc/schedstat`), so the next head does not start its
 window anew. With the defaults, a steady queue starts up to 30 tasks a minute on
 a calm machine and 12 near the limits. A task that starts using CPU late can
-still push the machine over a limit; the queue then delays the next ones. For
-wider spacing set `load.interval` to the value of `load.settle`.
+still push the machine over a limit; the queue then delays the next ones. A
+longer `load.interval` spaces them wider.
 
 A measure the system does not have is reported and skipped, but with a
 `runnable` limit in force an unknown runnable count or load average blocks. The
