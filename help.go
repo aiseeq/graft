@@ -36,7 +36,7 @@ var commands = []command{
 		applies: func(c *config.Config) bool { return c.Version.Mode != config.ModeNone }},
 	{name: "version", syntax: fixed("graft version [--describe]", "graft version bump [--minor|--major]"), summary: text("print the project version; --describe: the build identity, for stamping binaries; bump: raise it in the files without committing (version mode file)")},
 	{name: "init", syntax: fixed("graft init", "graft init --global"), summary: text("install the git hooks and pinned tools; --global: install the leak pre-push hook for all repositories")},
-	{name: "verify", syntax: fixed("graft verify [--full]"), summary: text("show checking tasks and missing runs on this tree, with --full for the exact tree")},
+	{name: "verify", syntax: fixed("graft verify [--full]", "graft verify <task>…"), summary: text("show checking tasks and missing runs on this tree, with --full for the exact tree; with task names fail unless each of them has passed on its inputs as they are now"), details: "It starts nothing."},
 	{name: "check", syntax: fixed("graft check [--secrets | --ignored-sources]"), summary: text("check staged changes and new ignore rules; --secrets or --ignored-sources: audit just that check, even without .graft.yaml")},
 	{name: "leaks", syntax: fixed("graft leaks (--all | <revision>…)"), summary: text("scan commits for the private names and terms of the user config (leaks)")},
 	{name: "gate", syntax: fixed("graft gate [--no-cache]"), summary: text("run the gate (go vet ./... in every Go module first; go_vet.enabled: false or go_vet.exclude skips it)"), details: "What gofmt -l and go fix -diff (go_fix.enabled) would change is printed and does not fail the gate; a file that does not parse or a package that does not compile does."},

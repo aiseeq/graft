@@ -23,6 +23,17 @@ func (a *App) Verify(ctx context.Context, full bool) (err error) {
 	return r.Verify(ctx, full)
 }
 
+// VerifyTasks fails unless each of the named tasks has passed.
+func (a *App) VerifyTasks(ctx context.Context, names []string) (err error) {
+	repo, cfg, err := a.open()
+	if err != nil {
+		return err
+	}
+	r := a.runner(repo, cfg)
+	defer func() { err = errors.Join(err, r.Close()) }()
+	return r.VerifyTasks(ctx, names)
+}
+
 // checkDeployVerify refuses a target with verify: full without the full runs,
 // and any target while a test of its deps that failed has not passed since: the
 // deploy would only tell after all its deps whether the fix helped.

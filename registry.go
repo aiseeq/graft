@@ -121,7 +121,7 @@ var registrySpecs = []registrySpec{
 	{path: "version", rest: "none", source: "version"},
 	{path: "version bump", rest: "none", source: "version bump"},
 	{path: "init", rest: "none", manual: "--global"},
-	{path: "verify", rest: "none", source: "verify"},
+	{path: "verify", rest: "args", source: "verify"},
 	{path: "check", rest: "none", manual: "--secrets --ignored-sources"}, {path: "leaks", rest: "args", manual: "--all"},
 	{path: "gate", rest: "none", source: "gate"}, {path: "hook", rest: "none"},
 	{path: "merge", rest: "args", manual: "--mode --no-deps --reason -m --past-load", values: "--mode --reason -m --past-load"},

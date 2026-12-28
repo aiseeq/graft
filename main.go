@@ -1191,13 +1191,19 @@ func gocacheCmd(ctx context.Context, a *app.App, args []string) error {
 func verifyCmd(ctx context.Context, a *app.App, args []string) error {
 	fs := newFlags(a, "verify")
 	full := fs.Bool("full", false, "require full runs on the exact tree in this report")
-	if err := parse(fs, args); err != nil {
-		return err
+	if recordFlags(fs) {
+		return errFlagRecorded
 	}
-	if fs.NArg() > 0 {
+	if err := fs.Parse(args); err != nil {
+		return parseError(fs, err)
+	}
+	if fs.NArg() == 0 {
+		return a.Verify(ctx, *full)
+	}
+	if *full {
 		return usageOf("verify", "")
 	}
-	return a.Verify(ctx, *full)
+	return a.VerifyTasks(ctx, fs.Args())
 }
 
 func checkCmd(ctx context.Context, a *app.App, args []string) error {

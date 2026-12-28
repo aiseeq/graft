@@ -856,6 +856,7 @@ needs `--heavy`.
 | `graft version bump [--minor\|--major]` | raise the version in the version file and its synced files without a commit, for a script that puts the bump into its own commit; the next `graft commit` raises it again |
 | `graft init` | install the hooks, create `.env` from `dotenv_template` when it is missing, install the pinned tools that fail their check; safe to repeat |
 | `graft verify [--full]` | show which checks passed on this tree and which runs are missing; starts nothing ([Checking tasks](#checking-tasks-and-run-records)) |
+| `graft verify <task>…` | fail unless each of these tasks has passed on its inputs as they are now, and print what to run; starts nothing ([Named tasks](#checking-tasks-and-run-records)) |
 | `graft check [--secrets \| --ignored-sources]` | check the staged content and new ignore rules; `--secrets` scans for secrets alone, `--ignored-sources` audits all ignored sources. Works without `.graft.yaml` |
 | `graft leaks <revision>…` | scan commits and their messages for the private names and terms of the user config; merge commits need Git 2.36 or newer |
 | `graft hook pre-commit` / `prepare-commit-msg` / `post-merge` | what the [installed hooks](#hooks) call |
@@ -1415,6 +1416,13 @@ filter makes a run partial: `-run`, `-skip` or `-short` of Go, also in
 inside a wrapper script or a runner's config. A test that failed and passed on
 a retry inside the run counts against it. Packages that `go test` answered from
 its cache count, and the report says how many there were.
+
+**Named tasks.** `graft verify unit e2e` exits 0 only if each named task has
+passed, run whole, on the inputs and the stack it has now; otherwise it prints
+what to run. It takes any task with `cache` or in `verify.full`, a partial suite
+too, and counts a pass that `cache.skip: false` would not skip a run for. A
+deploy script that chooses the tasks by what changed checks them with it instead
+of running them, so that a repeated deploy does not repeat the tests.
 
 **`verify: full` of an install task.** The task refuses before its gate, deps
 and steps while a task of `verify.full` has no passing full run on HEAD, the

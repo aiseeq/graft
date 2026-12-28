@@ -23,6 +23,51 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 	return err
 }
 
+// VerifyTasks fails unless each named task has a pass that stands for a run
+// without arguments on this tree, also one a cached task would not be skipped
+// by (cache.skip: false). It starts none of them.
+func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
+	dir, err := taskcache.Dir()
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, name := range names {
+		t := r.Config.Tasks[name]
+		if t == nil {
+			return fmt.Errorf("no task %s", name)
+		}
+		if t.Cache == nil && !r.Config.RecordsRuns(name) {
+			return fmt.Errorf("task %s keeps no passes: give it cache", name)
+		}
+		if _, err := r.stackID(ctx, name); err != nil {
+			missing = append(missing, fmt.Sprintf("%s: %v; %s, then run %s", name, err, r.rebuildHint(ctx), r.verifyCommand(ctx, name, false)))
+			continue
+		}
+		key, err := r.cacheKey(ctx, name, nil)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		e, hit, coveredBy, err := r.lookupTaskPass(ctx, dir, name, nil, key)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if !hit {
+			missing = append(missing, name+": run "+r.verifyCommand(ctx, name, false))
+			continue
+		}
+		by := ""
+		if coveredBy != "" {
+			by = " by " + coveredBy
+		}
+		fmt.Fprintf(r.Stdout, "%s: passed%s %s\n", name, by, e.Time.Local().Format(time.RFC3339))
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("not passed on this tree:\n  %s", strings.Join(missing, "\n  "))
+	}
+	return nil
+}
+
 // FullMissing names the tasks that do not have a clean full run on this tree
 // with what to run, in the order Verify lists it, and why a pass could not be
 // looked up, once for all the tasks it holds for. The items are for a list
