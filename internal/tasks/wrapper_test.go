@@ -432,10 +432,16 @@ func TestWrapperVerdictSaysTheReason(t *testing.T) {
 	old := verdictPoll
 	verdictPoll = time.Millisecond
 	t.Cleanup(func() { verdictPoll = old })
-	path, _, err := lock.ReserveNamed(t.TempDir(), "outer.*", []byte(admissionPending))
+	path, forget, err := lock.ReserveNamed(t.TempDir(), "outer.*", []byte(admissionPending))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Dropped, it lets the garbage collector close the file: the task looks gone.
+	t.Cleanup(func() {
+		if err := forget(); err != nil {
+			t.Error(err)
+		}
+	})
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
 	var out bytes.Buffer
