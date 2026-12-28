@@ -64,6 +64,12 @@ func (c *Config) validateVerify() error {
 		if slices.Contains(v.Subsets, name) {
 			return fmt.Errorf("verify: %s is in both full and subsets", name)
 		}
+		// The pass of name does not tell on which stack that task ran, its own does.
+		for _, ref := range c.StartedBy(name) {
+			if c.StackTask(ref) && !slices.Contains(v.Full, ref) {
+				return fmt.Errorf("verify.full: %s starts %s of verify.stack.tasks: add %s to verify.full too", name, ref, ref)
+			}
+		}
 		v.listed = append(v.listed, c.CachePaths(name)...)
 	}
 	for _, g := range []struct {
@@ -106,6 +112,34 @@ func (c *Config) validateVerifyFull(where, value string) error {
 		return fmt.Errorf("%s.verify: full requires verify.full in .graft.yaml", where)
 	}
 	return nil
+}
+
+// StartedBy are the deps and inner tasks of task name, theirs included.
+func (c *Config) StartedBy(name string) []string {
+	seen := map[string]bool{name: true}
+	var refs []string
+	var visit func(t *Task)
+	visit = func(t *Task) {
+		next := slices.Clone(t.Deps)
+		for _, s := range t.Run {
+			if s.Task != "" {
+				next = append(next, s.Task)
+			} else {
+				next = append(next, c.GraftTasks(s)...)
+			}
+		}
+		for _, ref := range next {
+			if !seen[ref] && c.Tasks[ref] != nil {
+				seen[ref] = true
+				refs = append(refs, ref)
+				visit(c.Tasks[ref])
+			}
+		}
+	}
+	if t := c.Tasks[name]; t != nil {
+		visit(t)
+	}
+	return refs
 }
 
 // CheckingTask uses a version-independent cache key.

@@ -1509,6 +1509,10 @@ not stop the run, but it is not recorded. The tests and the tasks of
 `deps`; `graft stack-up` inside a test step is refused, since it would wait for
 its own parent.
 
+A task of `verify.full` that starts a stack task, in `run` or `deps`, needs that
+task in `verify.full` too, or the config is refused: only the pass of the stack
+task tells on which stack it ran.
+
 ## Tasks
 
 Tasks replace Makefile targets. `graft smoke` runs the task `smoke`; a task

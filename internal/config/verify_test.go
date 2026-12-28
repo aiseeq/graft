@@ -49,3 +49,37 @@ verify:
 		}
 	}
 }
+
+// The pass of a task that only starts a stack task does not tell on which stack
+// that one ran, so verify --full would take it from another tree.
+func TestVerifyFullNamesTheStackTasksItStarts(t *testing.T) {
+	for _, c := range []struct {
+		name, all, full string
+		ok              bool
+	}{
+		{"run", "run: [{task: e2e}]", "all", false},
+		{"deps", "deps: [e2e], run: [[true]]", "all", false},
+		{"graft", "run: [[graft, e2e]]", "all", false},
+		{"through another", "run: [{task: middle}]", "all", false},
+		{"both", "run: [{task: middle}]", "all, e2e", true},
+		{"no stack task", "run: [{task: unit}]", "all", true},
+	} {
+		_, err := Parse([]byte(`schema: 1
+version: {mode: none}
+verify:
+  full: [` + c.full + `]
+  stack: {id: [echo, Y], check: ['true'], tasks: [e2e]}
+tasks:
+  unit: {run: [['true']]}
+  e2e: {run: [['true']]}
+  middle: {deps: [e2e], run: [['true']]}
+  all: {` + c.all + `}
+`))
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), "all starts e2e") || !strings.Contains(err.Error(), "add e2e to verify.full")):
+			t.Errorf("%s: want a refusal, got %v", c.name, err)
+		}
+	}
+}

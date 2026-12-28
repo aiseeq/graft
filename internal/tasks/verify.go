@@ -40,7 +40,7 @@ func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
 		if t.Cache == nil && !r.Config.RecordsRuns(name) || r.Config.StackBuild(name) || hasInstallInGraph(r.Config, name) {
 			return fmt.Errorf("task %s keeps no passes: name one that tests, with cache", name)
 		}
-		for _, ref := range r.startedBy(name) {
+		for _, ref := range r.Config.StartedBy(name) {
 			if r.Config.StackTask(ref) && !r.Config.StackTask(name) {
 				return fmt.Errorf("task %s starts %s, and its pass does not tell on which stack: name %s", name, ref, ref)
 			}
@@ -120,29 +120,6 @@ func (r *Runner) passOf(ctx context.Context, dir, name string) (passed, why stri
 		why = "the last run was partial; "
 	}
 	return "", why, nil
-}
-
-// startedBy are the deps and inner tasks of name, theirs included.
-func (r *Runner) startedBy(name string) []string {
-	seen := map[string]bool{name: true}
-	var refs []string
-	var visit func(name string)
-	visit = func(name string) {
-		t := r.Config.Tasks[name]
-		next := slices.Clone(t.Deps)
-		for _, s := range t.Run {
-			next = append(next, r.stepTasks(s)...)
-		}
-		for _, ref := range next {
-			if !seen[ref] && r.Config.Tasks[ref] != nil {
-				seen[ref] = true
-				refs = append(refs, ref)
-				visit(ref)
-			}
-		}
-	}
-	visit(name)
-	return refs
 }
 
 // FullMissing names the tasks that do not have a clean full run on this tree
