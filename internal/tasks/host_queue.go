@@ -118,6 +118,11 @@ func (r *Runner) shorterQueueHere(ctx context.Context, name string, t *config.Ta
 	}
 	if n := len(r.frames); why != "" && n > 0 {
 		r.frames[n-1].keptWhole, r.frames[n-1].placedCoreS = true, whole
+		if r.early != nil {
+			// The part takes the admission the task around it waits for, and
+			// what is left of that task must not hold it in the host's queue.
+			r.early.frame.keptWhole = true
+		}
 	}
 	return why, nil
 }
@@ -199,7 +204,7 @@ func (r *Runner) placedCommands(name string, t *config.Task) []placedCommand {
 			if len(commands) == askedCostsMax || s.Task != "" || len(s.Argv) == 0 && s.Shell == "" || f.task != ExecTask && admitsItself(s) {
 				continue
 			}
-			c := placedCommand{key: r.stepCostKey(f, s), own: own, heavy: f.task == ExecTask || t.Heavy}
+			c := placedCommand{key: r.stepCostKey(f, t, s), own: own, heavy: f.task == ExecTask || t.Heavy}
 			c.here = stats.CostForecast{By: stats.ForecastUnknown}
 			if pathErr == nil {
 				if forecast, err := stats.ForecastCost(path, c.key); err == nil {
@@ -227,21 +232,23 @@ func (r *Runner) placedCommands(name string, t *config.Task) []placedCommand {
 	return commands
 }
 
-// stepCostKey is the key the host keeps the cost of step s of f by, or that
-// of the task alone when its command is not known yet.
-func (r *Runner) stepCostKey(f *frame, s config.Step) stats.CostKey {
-	args := f.argv
+// stepCostKey is the key the host keeps the cost of step s of f, a frame of t,
+// by, or that of the task alone when its command is not known yet.
+func (r *Runner) stepCostKey(f *frame, t *config.Task, s config.Step) stats.CostKey {
 	if f.task == ExecTask {
-		args = nil // its step is the whole command
+		return r.commandCostKey(f, s.Argv) // the caller's words, nothing to fill in
+	}
+	if filled, _, err := r.threadsForLocation(s, t, true); err == nil {
+		s = filled
 	}
 	var argv []string
 	var err error
 	if s.Shell != "" {
 		var line string
-		line, err = envs.ShellArgs(s.Shell, args, nil)
+		line, err = envs.ShellArgs(s.Shell, f.argv, nil)
 		argv = []string{"sh", "-c", line}
 	} else {
-		argv, err = envs.ExpandArgv(s.Argv, args, r.lookup)
+		argv, err = envs.ExpandArgv(s.Argv, f.argv, r.lookup)
 	}
 	if err != nil { //nolint:silent-error-handling // The key of the task alone finds the cost by its profile.
 		argv = nil

@@ -38,7 +38,7 @@ type queueWait struct {
 
 // QueueJSON prints who waits for this machine as one JSON object, the tickets
 // first in the order of the queue, and what the commands of the keys are
-// expected to cost on this machine as steps sent to it. It needs no project
+// expected to cost on this machine as steps sent to it, an empty key unknown. It needs no project
 // and removes nothing.
 func (a *App) QueueJSON(ctx context.Context, keys []stats.CostKey) error {
 	path, err := tasks.LoadLock()
@@ -83,6 +83,10 @@ func sentCosts(keys []stats.CostKey) ([]stats.CostForecast, error) {
 	}
 	costs := make([]stats.CostForecast, 0, len(keys))
 	for _, key := range keys {
+		if key == (stats.CostKey{}) {
+			costs = append(costs, stats.CostForecast{CoreS: stats.UnknownCoreS, By: stats.ForecastUnknown})
+			continue
+		}
 		key.Sent = true
 		cost, err := stats.ForecastCost(path, key)
 		if err != nil {

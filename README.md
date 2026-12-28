@@ -547,7 +547,8 @@ tasks placed in the last 15 seconds. graft adds `--cost <key>` to `queue` for
 each command of the task, and the host answers what it cost there. The queue
 here counts double, as other programs take a part of this machine. The task then
 waits for this machine's admission and does not move again, and all it starts
-stays with it. The steps of a deploy, a rush or a split gate, a task without
+stays with it. A part left here takes the admission its bound outer task waits for,
+and the rest of that task stays too. The steps of a deploy, a rush or a split gate, a task without
 `heavy: true`, and one inside another admitted task still go to the host. When
 `queue` fails or takes 10 seconds, the task goes to the host and says why. Set
 `queue` once both machines have a graft that knows it: an older one refuses the

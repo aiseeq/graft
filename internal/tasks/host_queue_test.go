@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,9 +168,10 @@ func TestTaskStaysWholeByQueuedWork(t *testing.T) {
 	tasks := map[string]*config.Task{
 		"a": part(), "b": part(), "c": part(),
 		"deps":  {Heavy: true, Deps: []string{"a", "b", "c"}},
+		"bound": {Heavy: true, Remote: new(false), Deps: []string{"a", "b", "c"}},
 		"steps": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo own $GRAFT_HEAVY"}}, {Task: "a"}, {Task: "b"}}},
 	}
-	for _, name := range []string{"deps", "steps"} {
+	for _, name := range []string{"deps", "steps", "bound"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			p.withHostQueue(t, 30)
@@ -196,6 +198,68 @@ func TestTaskStaysWholeByQueuedWork(t *testing.T) {
 		}
 		if got := strings.Count(p.sent(t), "echo part"); got != 3 || p.admitted != 0 {
 			t.Errorf("sent %d parts, admitted here %d times; want 3 and 0", got, p.admitted)
+		}
+	})
+}
+
+// TestStepCostKeyIsTheOneSent: the host is asked by the key it will keep the
+// step by, whatever the command holds.
+func TestStepCostKeyIsTheOneSent(t *testing.T) {
+	keyOf := func(t *testing.T, p *pcFirst) string {
+		t.Helper()
+		_, sent, _ := strings.Cut(p.sent(t), costEnv+"=")
+		if key, _, ok := strings.Cut(sent, " env "); ok {
+			return key
+		}
+		t.Fatalf("no key was sent: %q", p.sent(t))
+		return ""
+	}
+	asked := func(t *testing.T, p *pcFirst) (says func() string) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "asked")
+		p.withQueueCommand(t, `printf '%s' "$2" > '`+out+`'; echo '{"cores":1,"waits":[]}'`)
+		return func() string {
+			data, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := url.QueryUnescape(string(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := stats.ParseCostKey(key); !ok {
+				t.Errorf("the host cannot read the key %q", key)
+			}
+			return key
+		}
+	}
+	for name, step := range map[string]config.Step{
+		"plain":   {Argv: []string{"sh", "-c", "echo x"}},
+		"threads": {Argv: []string{"sh", "-c", "echo x{threads}"}},
+		"shell":   {Shell: "echo x{threads}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			says := asked(t, p)
+			r := p.runner(&config.Config{Tasks: map[string]*config.Task{"check": {Heavy: true, Run: []config.Step{step}}}}, io.Discard, io.Discard)
+			if err := r.Run(context.Background(), "check", nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := says(), keyOf(t, p); got != want {
+				t.Errorf("asked for %q, sent %q", got, want)
+			}
+		})
+	}
+	t.Run("exec with an expansion", func(t *testing.T) {
+		p := newPCFirst(t)
+		says := asked(t, p)
+		r := p.runner(&config.Config{}, io.Discard, io.Discard)
+		r.ExecForm, r.ExecClass = "sh -c", "sh"
+		if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "i=ax; echo ${i%x} pre{args}"}, true, false); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := says(), keyOf(t, p); got != want {
+			t.Errorf("asked for %q, sent %q", got, want)
 		}
 	})
 }

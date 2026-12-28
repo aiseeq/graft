@@ -149,10 +149,12 @@ func queueCostKeys(args []string) ([]stats.CostKey, error) {
 			return nil, usageOf("queue", "graft queue --json [--cost <key>]...")
 		}
 		text, err := url.QueryUnescape(args[1])
-		key, ok := stats.ParseCostKey(text)
-		if err != nil || !ok {
-			return nil, fmt.Errorf("queue --cost %s: not a key of a command", args[1])
+		if err != nil {
+			return nil, fmt.Errorf("queue --cost %s: %w", args[1], err)
 		}
+		// A key this graft does not read has no cost here, and the queue
+		// is told all the same.
+		key, _ := stats.ParseCostKey(text)
 		keys = append(keys, key)
 	}
 	return keys, nil

@@ -126,16 +126,16 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := stats.NewCostKey("projectB:check", nil)
-	out, code := f.exec(outside, "", graftBin, "queue", "--json", "--cost", url.QueryEscape(sent.String()), "--cost", url.QueryEscape(other.String()))
+	out, code := f.exec(outside, "", graftBin, "queue", "--json", "--cost", url.QueryEscape(sent.String()), "--cost", url.QueryEscape(other.String()), "--cost", "nokey")
 	var asked struct{ Costs []stats.CostForecast }
 	if err := json.Unmarshal([]byte(out), &asked); err != nil || code != 0 {
 		t.Fatalf("queue --cost: exit %d, %v\n%s", code, err, out)
 	}
-	if len(asked.Costs) != 2 || asked.Costs[0].By != "step" || math.Abs(asked.Costs[0].CoreS-40) > 0.01 || asked.Costs[1].By != stats.ForecastUnknown {
-		t.Errorf("costs %+v, want 40 by the step and one unknown", asked.Costs)
+	if len(asked.Costs) != 3 || asked.Costs[0].By != "step" || math.Abs(asked.Costs[0].CoreS-40) > 0.01 || asked.Costs[1].By != stats.ForecastUnknown || asked.Costs[2].By != stats.ForecastUnknown {
+		t.Errorf("costs %+v, want 40 by the step and two unknown", asked.Costs)
 	}
-	if out, code := f.exec(outside, "", graftBin, "queue", "--json", "--cost", "nokey"); code == 0 {
-		t.Errorf("a damaged key is taken:\n%s", out)
+	if out, code := f.exec(outside, "", graftBin, "queue", "--json", "--cost"); code != 2 {
+		t.Errorf("--cost without a key: exit %d, want a usage error:\n%s", code, out)
 	}
 	if out, code := f.exec(outside, "", graftBin, "locks", "--json"); code != 2 {
 		t.Errorf("locks --json: exit %d, want a usage error:\n%s", code, out)
