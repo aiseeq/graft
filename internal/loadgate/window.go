@@ -69,6 +69,22 @@ func (w runnableWindow) remaining(length time.Duration) time.Duration {
 	return max(0, length-(w.Updated-w.Since))
 }
 
+// lately is the mean runnable count over the last span of the window.
+func (w runnableWindow) lately(span time.Duration) float64 {
+	var sum float64
+	var n int
+	for _, s := range w.Samples {
+		if w.Updated-s.At < span {
+			sum += float64(s.Sum) / float64(s.Readings)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
 func readWindow(path string) (runnableWindow, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

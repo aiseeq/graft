@@ -246,7 +246,7 @@ func LimitSettingsFor(project config.ProjectLimits) (LimitSelection, error) {
 // MachineLoad tunes how heavy tasks run on this machine. Pressure limits
 // come from akit's pressure settings; graft keeps its task queue controls
 // here. Settle sets the sliding window for runnable tasks. Interval sets
-// the minimum time between admissions, even if the previous task finished.
+// the pause after an admission, shorter while the measured load is low.
 type MachineLoad struct {
 	Threads  int           `yaml:"threads"`
 	Settle   time.Duration `yaml:"settle"`

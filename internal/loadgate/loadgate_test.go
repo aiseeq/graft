@@ -1648,7 +1648,7 @@ func TestQueueFirstDeployStillWaitsForLoad(t *testing.T) {
 }
 
 func TestQueueFirstRushIntervalAndOrdinaryWait(t *testing.T) {
-	fakeMachine(t)
+	aboveCalm(t)
 	setLoadavg(t, 30)
 	l := testLoad
 	l.Interval = 40 * time.Millisecond

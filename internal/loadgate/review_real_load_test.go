@@ -67,7 +67,7 @@ func TestReviewRealWindow(t *testing.T) {
 }
 
 func TestReviewRealClock(t *testing.T) {
-	fakeMachine(t)
+	aboveCalm(t)
 	for _, shift := range []time.Duration{-30 * time.Second, 30 * time.Second} {
 		path := filepath.Join(t.TempDir(), "load.lock")
 		now := time.Unix(1800000000, 0)
@@ -199,7 +199,7 @@ func TestWarmWindowNoExtraWait(t *testing.T) {
 // A probe can't repair the stamp outside load.lock. Once the real head
 // repairs it, cancelling that head must not restart the interval.
 func TestRepairSurvivesCancelledHead(t *testing.T) {
-	fakeMachine(t)
+	aboveCalm(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	if err := os.WriteFile(path+".last", []byte("broken"), 0600); err != nil {
 		t.Fatal(err)

@@ -80,7 +80,7 @@ worktree_clean:                  # what goes from the remotes by content (see Wo
 load:                            # the queue of heavy tasks (see The load queue); 0 means the default
   threads: 4                     # default 4: {threads}, GRAFT_THREADS and GOMAXPROCS in heavy tasks
   settle: 10s                    # default 10s: window for the mean runnable count
-  interval: 5s                   # default 5s: minimum gap between admissions on this machine
+  interval: 5s                   # default 5s: pause after an admission; 0.4 of it on a calm machine
   poll: 5s                       # default 5s; without a disk state source a shorter poll waits 5s too
   order: arrival                 # default arrival; cost: cheap tasks first
 limits:                          # graft stats marks tasks over them, by median without the waits; a run over one says so as it ends
@@ -187,10 +187,11 @@ of this holds:
   busy with such reads of a slice the task does not go to;
 - quiet mode is off. `busy --quiet-until TIME` or `busy --quiet DURATION` turns
   it on, `busy --quiet-off` ends it;
-- `load.interval` has passed since the last admission, or the task admitted last
-  has already ended, or the tasks admitted since that pause are too cheap to show:
-  with `order: cost`, their forecasts add up to fewer core seconds than the
-  runnable limit.
+- the pause since the last admission is over. It lets the load of the admitted
+  task show: `load.interval`, or 0.4 of it while the mean number of runnable
+  tasks, over `load.settle` and over the last 3 seconds alike, is below 0.6 of
+  the limit. Once the task admitted last has ended, the pause counts from the
+  youngest one that still runs. What a task is expected to cost does not matter.
 
 These limits are shared with akit's `busy` and belong in
 `<user config dir>/akit/pressure.yaml`, not in `load:`; see the [keys and
@@ -202,10 +203,10 @@ The count covers the whole machine, containers included. When the last minute
 was clearly calm, one second of samples is enough instead of the whole
 `load.settle`. A pause between two queue heads is filled from the
 kernel's own counters (`/proc/schedstat`), so the next head does not start its
-window anew. With the defaults, a steady queue below the limits starts up to
-12 tasks a minute. A task that starts using CPU late can still push the machine
-over a limit; the queue then delays the next ones. For wider spacing set
-`load.interval` to the value of `load.settle`.
+window anew. With the defaults, a steady queue starts up to 30 tasks a minute on
+a calm machine and 12 near the limits. A task that starts using CPU late can
+still push the machine over a limit; the queue then delays the next ones. For
+wider spacing set `load.interval` to the value of `load.settle`.
 
 A measure the system does not have is reported and skipped, but with a
 `runnable` limit in force an unknown runnable count or load average blocks. The

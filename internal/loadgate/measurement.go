@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/graft/v2/internal/lock"
-	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 // The pressure meter compares both instantaneous CPU measures with the
@@ -100,11 +100,6 @@ type bootStamp struct {
 type lastAdmission struct {
 	bootStamp
 	Admitted string `json:"admitted,omitempty"`
-	// UnseenCoreS is the work, by its forecast, of this admission and of those
-	// it followed without the interval, BeforeCoreS that of the latter alone.
-	// Zero is unknown.
-	UnseenCoreS float64 `json:"unseen_core_s,omitempty"`
-	BeforeCoreS float64 `json:"before_core_s,omitempty"`
 }
 
 func writeStamp(path string, stamp bootStamp) error {
@@ -122,14 +117,10 @@ func writeLast(path string, last lastAdmission) error {
 // Only a queue head holding load.lock repairs an unreadable timestamp.
 // A placement probe never writes. A valid stamp from another boot means
 // there has been no local admission this boot, even if every probe so far
-// has sent the task elsewhere. The interval lets the load of the last
-// admitted task show in the readings; once that task has ended, by its
-// released or dead admission marker, there is no load left to show and the
-// interval does not hold the next one. Nor does it after cheap tasks, while
-// their work together is too small to show: under a core-second for each task
-// of the runnable limit. Otherwise a stream of them would take one admission
-// after another, and the dear tasks behind would wait on an idle machine. The
-// load measures hold in both cases.
+// has sent the task elsewhere. The pause lets the load of the last admitted
+// task show in the readings; once that task has ended, by its released or
+// dead admission marker, there is no load left to show, and the pause counts
+// from the youngest task that still runs. The load measures hold in any case.
 func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	data, err := os.ReadFile(path + ".last")
 	if errors.Is(err, os.ErrNotExist) {
@@ -159,31 +150,67 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	m.decision.SinceLastS = new(elapsed.Seconds())
 	m.lastAdmittedAt = last.At
 	m.lastEnded = lastEnded(path, last.Admitted)
-	if m.heldByInterval(elapsed, last) {
+	pause := m.admissionPause()
+	if m.lastEnded {
+		elapsed = youngestRunning(path, now, elapsed)
+	}
+	if elapsed < pause {
 		if b.why == "" {
-			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
+			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", pause)}
 		}
 		if b.why == WhySettle || b.why == WhyLoad {
-			b.retryAt = m.now().Add(m.l.Interval - elapsed)
+			b.retryAt = m.now().Add(pause - elapsed)
 		}
 	}
 	return b, nil
 }
 
-// heldByInterval tells whether the load of the tasks admitted elapsed ago may
-// not show yet and is worth waiting for. One that has ended takes its own work
-// with it, not that of the tasks before it.
-func (m *machine) heldByInterval(elapsed time.Duration, last lastAdmission) bool {
-	m.unseen = 0
-	if elapsed >= m.l.Interval {
-		return false
+// calmShare is the share of the runnable limit under which the machine has
+// room for a few tasks whose load has not shown yet, and calmPause the share
+// of load.interval that keeps them apart then. freshSpan is how far back the
+// load of the tasks just admitted is looked for: the mean over the whole
+// window shows a rise too late.
+//
+// The shares come from a replay of 137 tasks with their CPU use second by
+// second. Half of a task's load shows two seconds after its admission, in
+// nine of ten within six. The whole interval all the time left the machine
+// idle behind a stream of small tasks, and a short one all the time let in a
+// volley whenever the queue opened. What a task is expected to cost does not
+// count: one in three of those taken for cheap was not.
+const (
+	calmShare = 0.6
+	calmPause = 0.4
+	freshSpan = 3 * time.Second
+)
+
+// admissionPause is how long after an admission the next one waits, by the
+// load measured now: all of load.interval unless the machine is known to be
+// calm.
+func (m *machine) admissionPause() time.Duration {
+	if !m.runnableKnown || m.ignoreCPUPressure || max(m.runnable, m.window.lately(freshSpan)) >= calmShare*m.runnableLimit {
+		return m.l.Interval
 	}
-	if m.lastEnded {
-		m.unseen = last.BeforeCoreS
-		return m.unseen > 0 && m.unseen >= m.runnableLimit
+	return time.Duration(calmPause * float64(m.l.Interval))
+}
+
+// youngestRunning is how long ago the youngest admitted task that still runs
+// was admitted: load.interval and more when there is none. A marker that
+// cannot be read or has no boot time may be of a task just started, and the
+// time since the last admission stands.
+func youngestRunning(path string, now bootStamp, sinceLast time.Duration) time.Duration {
+	files, err := lock.LiveDataRaw(filepath.Dir(path), admittedPattern(path))
+	if err != nil {
+		return sinceLast
 	}
-	m.unseen = last.UnseenCoreS
-	return m.unseen <= 0 || m.unseen >= m.runnableLimit
+	age := time.Duration(math.MaxInt64)
+	for _, file := range files {
+		var a liveAdmission
+		if json.Unmarshal(file.Data, &a) != nil || a.BootID != now.BootID || a.At > now.At {
+			return sinceLast
+		}
+		age = min(age, now.At-a.At)
+	}
+	return age
 }
 
 // lastEnded reports whether the marker of the last admission is known to be
@@ -321,21 +348,12 @@ func (m *machine) publishAdmission(path string, at time.Time) (func() error, err
 	}
 	stamp, err := m.bootNow()
 	if err == nil {
-		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker), UnseenCoreS: m.unseenWith(m.forecast), BeforeCoreS: m.unseen})
+		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker)})
 	}
 	if err != nil {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil
-}
-
-// unseenWith is the work not seen yet once a task of forecast f starts, zero
-// when the history does not know it.
-func (m *machine) unseenWith(f stats.CostForecast) float64 {
-	if f.CoreS <= 0 || f.By == stats.ForecastUnknown {
-		return 0
-	}
-	return m.unseen + f.CoreS
 }
 
 func liveAdmissions(path string) (map[string]liveAdmission, error) {

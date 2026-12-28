@@ -128,7 +128,7 @@ func TestKernelCountersCoverTheGap(t *testing.T) {
 		{name: "long calm gap", gap: 50 * time.Second, work: 100},
 		{name: "calm, then thirty for ten seconds", gap: 40 * time.Second, work: 30*2 + 10*30, want: full},
 		{name: "gap shorter than the window", gap: 7 * time.Second, work: 50, kept: true},
-		{name: "gap no longer than the interval", gap: 2 * time.Second, work: 14, want: 3 * time.Second, kept: true},
+		{name: "gap no longer than the pause", gap: time.Second, work: 7, want: time.Second, kept: true},
 		// Three seconds of one and seven of thirty: the mean falls below
 		// sixteen as the head samples one more of its own.
 		{name: "short gap over the limit", gap: 7 * time.Second, work: 210, want: 5 * time.Second, kept: true},
@@ -227,7 +227,7 @@ func TestVolleyWithKernelCounters(t *testing.T) {
 	k.write(t)
 	got := volley(t, path, &now, 5, func(int) {})
 	t.Logf("five tasks on an idle machine with kernel counters start at %v", got)
-	if want := []time.Duration{0, 10 * time.Second, 15 * time.Second, 20 * time.Second, 25 * time.Second}; !slices.Equal(got, want) {
+	if want := []time.Duration{0, 10 * time.Second, 12 * time.Second, 14 * time.Second, 16 * time.Second}; !slices.Equal(got, want) {
 		t.Fatalf("starts %v, want %v", got, want)
 	}
 }

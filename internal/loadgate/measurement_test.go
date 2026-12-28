@@ -57,7 +57,7 @@ func measuredMachine(t *testing.T, now *time.Time, path string) *machine {
 }
 
 func TestMeasuredAdmissionInterval(t *testing.T) {
-	fakeMachine(t)
+	aboveCalm(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	now := time.Unix(1_800_000_000, 0)
 	var previous time.Time
@@ -90,7 +90,7 @@ func TestMeasuredAdmissionInterval(t *testing.T) {
 	}
 	lines := admissions(t)
 	last := lines[len(lines)-1]
-	if last.Verdict != "admitted" || field(last.SinceLastS) != 13 || field(last.Runnable) != 1 || field(last.LA1) != 0 || last.WaitedS != 13 || last.Waits[WhySettle] != 13 {
+	if last.Verdict != "admitted" || field(last.SinceLastS) != 13 || field(last.Runnable) != 14 || field(last.LA1) != 0 || last.WaitedS != 13 || last.Waits[WhySettle] != 13 {
 		t.Fatalf("last decision %+v", last)
 	}
 }
@@ -410,7 +410,7 @@ func TestIntervalEndsWithLastTask(t *testing.T) {
 		{"last task running", false, 5 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeMachine(t)
+			aboveCalm(t)
 			path := filepath.Join(t.TempDir(), "load.lock")
 			now := time.Unix(1_800_000_000, 0)
 			first, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", measuredMachine(t, &now, path))

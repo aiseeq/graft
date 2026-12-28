@@ -25,6 +25,14 @@ func idleMachine(t *testing.T) (path string, now time.Time, setRunnable func(int
 	return path, now, setRunnable
 }
 
+// aboveCalm is fakeMachine with 14 tasks ready to run of the 22 allowed: the
+// pause after an admission is the whole of load.interval.
+func aboveCalm(t *testing.T) {
+	t.Helper()
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(14)
+}
+
 func syntheticStamp(at time.Time) bootStamp {
 	return bootStamp{BootID: "synthetic", At: time.Duration(at.UnixNano())}
 }
@@ -67,13 +75,13 @@ func volley(t *testing.T, path string, now *time.Time, n int, started func(int))
 }
 
 // The first task of an idle machine does not collect the whole window: LA1
-// has seen the last minute. The tasks behind it keep the old pace, as the
-// load of the first one has not reached LA1 yet.
+// has seen the last minute. The second fills the window, as the load of the
+// first one has not reached LA1 yet, and the others follow at the short pause.
 func TestVolleyOnIdleMachine(t *testing.T) {
 	path, now, _ := idleMachine(t)
 	got := volley(t, path, &now, 5, func(int) {})
 	t.Logf("five tasks on an idle machine start at %v", got)
-	want := []time.Duration{time.Second, 10 * time.Second, 15 * time.Second, 20 * time.Second, 25 * time.Second}
+	want := []time.Duration{time.Second, 10 * time.Second, 12 * time.Second, 14 * time.Second, 16 * time.Second}
 	if !slices.Equal(got, want) {
 		t.Fatalf("starts %v, want %v", got, want)
 	}
@@ -241,10 +249,10 @@ func TestLastTaskEndsInsideThePause(t *testing.T) {
 		{"runs on", 13 * time.Second, time.Hour, 13 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeMachine(t)
+			aboveCalm(t)
 			path := filepath.Join(t.TempDir(), "load.lock")
 			now := time.Unix(1_800_000_000, 0)
-			r3Seed(t, path, "synthetic", now, 1)
+			r3Seed(t, path, "synthetic", now, 14)
 			first, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", measuredMachine(t, &now, path))
 			if err != nil {
 				t.Fatal(err)
