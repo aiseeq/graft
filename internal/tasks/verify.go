@@ -91,7 +91,11 @@ func (r *Runner) FailedUnpassed(ctx context.Context, deps []string) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		if passed || r.lastPassed(ctx, dir, name, tree) {
+		var unread error
+		if !passed {
+			passed, unread = r.lastPassed(ctx, dir, name, tree)
+		}
+		if passed {
 			continue
 		}
 		commands, err := line.reruns(ctx, name, open.Failed)
@@ -103,6 +107,9 @@ func (r *Runner) FailedUnpassed(ctx context.Context, deps []string) ([]string, e
 			title += fmt.Sprintf(" and %d more", more)
 		}
 		why := fmt.Sprintf("%s: %s, not passed since", failedOn(open), title)
+		if unread != nil {
+			why += fmt.Sprintf(" (passes on this tree not looked up: %s)", strings.Join(strings.Fields(unread.Error()), " "))
+		}
 		for _, command := range commands {
 			singles = append(singles, why+": run "+command)
 			why = name
@@ -114,22 +121,25 @@ func (r *Runner) FailedUnpassed(ctx context.Context, deps []string) ([]string, e
 
 // lastPassed says that the last run of the whole task name with its inputs as
 // they are in tree passed: what failed is not in this tree, as after a revert,
-// and a cached task would not even run. A key that cannot be made says nothing.
-func (r *Runner) lastPassed(ctx context.Context, dir, name string, tree *gitx.Content) bool {
+// and a cached task would not even run.
+func (r *Runner) lastPassed(ctx context.Context, dir, name string, tree *gitx.Content) (bool, error) {
 	stack := ""
 	if r.Config.StackTask(name) {
 		var err error
 		if stack, err = r.stackID(ctx, name); err != nil {
-			return false
+			return false, err
 		}
 	}
 	key, err := r.cacheKeyOn(ctx, name, nil, tree, stack)
 	if err != nil {
-		return false
+		return false, err
 	}
 	runs, err := taskcache.Runs(dir, name, key.id, 0)
+	if err != nil {
+		return false, err
+	}
 	whole := slices.IndexFunc(runs, func(e taskcache.Entry) bool { return len(e.Args) == 0 })
-	return err == nil && whole >= 0 && runs[whole].Result == stats.ResultPass
+	return whole >= 0 && runs[whole].Result == stats.ResultPass, nil
 }
 
 // passedWhole says that the task of failure passed without arguments after it on

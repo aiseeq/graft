@@ -165,3 +165,17 @@ func TestDeployGoesOnAfterARevertToAGreenTree(t *testing.T) {
 		t.Fatalf("deploy check passed the red tree:\n%s", out)
 	}
 }
+
+// A key that cannot be made hides the passes: the refusal says why.
+func TestDeployTellsWhyPassesWereNotLookedUp(t *testing.T) {
+	t.Parallel()
+	d := newFailedTestFixture(t, "    cache: {commands: [[sh, -c, 'test ! -e .git/no-key']]}\n")
+	if _, code := d.graft("", "unit"); code == 0 {
+		t.Fatal("red test run passed")
+	}
+	d.write(".git/no-key", "")
+	out, code := d.graft("", "deploy", "check", "test")
+	if code == 0 || !strings.Contains(out, "passes on this tree not looked up: ") || !strings.Contains(out, "run graft unit --no-cache\n") {
+		t.Fatalf("the refusal hides why no pass was found, code %d:\n%s", code, out)
+	}
+}
