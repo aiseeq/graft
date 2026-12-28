@@ -180,7 +180,10 @@ tasks:
     # test-race, not test-race-full: a pass is kept under the name of the choice.
     cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]], covered_by: [test-race]}
     run:
-      - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
+      # -parallel 4: only the root package runs its tests in parallel, and it ends
+      # long before internal/tasks. With 16 at once they crowd each other out:
+      # a tenth more CPU for the run, which ends no sooner (28.12, three rounds each).
+      - [go, test, -json, -p, '{threads}', -parallel, '4', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   smoke:
     desc: the commit gate
     heavy: true
