@@ -353,8 +353,10 @@ func TestParentOfTicketCommit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, repo, _ := mergeApp(t, "")
 			root := repo.Root
-			gittest.Run(t, root, "config", "diff.ignoreSubmodules", "all")
-			commitFiles(t, root, "docs: old", map[string]string{"docs/tasks/old.md": "old\n"})
+			commitFiles(t, root, "docs: old", map[string]string{
+				"docs/tasks/old.md": "old\n",
+				".gitmodules":       "[submodule \"lib\"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n",
+			})
 			parent := gittest.Run(t, root, "rev-parse", "HEAD")
 			blob := gittest.Run(t, root, "rev-parse", "HEAD:docs/tasks/old.md")
 			for _, entry := range tc.index {
