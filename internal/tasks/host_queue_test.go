@@ -340,7 +340,7 @@ func TestUnknownHostQueueSendsTheTask(t *testing.T) {
 	for name, c := range map[string]struct{ script, says string }{
 		"fails": {"echo no such command >&2; exit 2", "no such command"},
 		"text":  {"echo queue", "does not print graft queue --json"},
-		"older": {`echo '{"waits":[]}'`, "the graft there is older"},
+		"older": {`echo '{"waits":[]}'`, "it is of an older version"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)

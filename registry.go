@@ -151,7 +151,7 @@ var registrySpecs = []registrySpec{
 	{path: "reap", rest: "after-dashdash"},
 	{path: "cancel", rest: "args"},
 	{path: "stats", rest: "none", source: "stats"},
-	{path: "status", rest: "none"}, {path: "locks", rest: "none"}, {path: "queue", rest: "none", manual: "--json"},
+	{path: "status", rest: "none"}, {path: "locks", rest: "none"}, {path: "queue", rest: "none", manual: "--json --cost"},
 	{path: "testdb", rest: "none"}, {path: "testdb up", rest: "none"},
 	{path: "testdb down", rest: "none"}, {path: "testdb status", rest: "none"},
 	{path: "testdb recreate", rest: "none"}, {path: "testdb server", rest: "none"},

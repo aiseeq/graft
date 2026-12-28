@@ -174,7 +174,7 @@ func (r *Runner) hostQueue(ctx context.Context, commands []placedCommand) (queue
 		return work, fmt.Errorf("%s does not print graft queue --json: %w", strings.Join(argv, " "), err)
 	}
 	if work.Cores <= 0 {
-		return work, fmt.Errorf("%s names no cores: the graft there is older", strings.Join(argv, " "))
+		return work, fmt.Errorf("%s names no cores: it is of an older version", strings.Join(argv, " "))
 	}
 	return work, nil
 }
@@ -293,7 +293,7 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("creating the directory of placed tasks: %w", err)
 	}
-	guard, err := lock.Acquire(ctx, path+".lock", hostQueueTimeout, "graft (choosing the machine of a heavy task)", io.Discard)
+	guard, err := lock.Acquire(ctx, path+".lock", hostQueueTimeout, "another run that chooses its machine", io.Discard)
 	if err != nil {
 		return "", err
 	}
