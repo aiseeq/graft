@@ -24,8 +24,8 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 }
 
 // VerifyTasks fails unless each named task has a pass that stands for a run
-// without arguments on this tree, also with cache.skip: false, and no test of
-// its deps and inner tasks failed after that. It starts none of them.
+// without arguments on this tree, also with cache.skip: false, and no recorded
+// run of its deps and inner tasks failed after that. It starts none of them.
 func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
 	dir, err := taskcache.Dir()
 	if err != nil {
@@ -44,7 +44,7 @@ func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
 			if r.Config.StackTask(ref) && !r.Config.StackTask(name) {
 				return fmt.Errorf("task %s starts %s, and its pass does not tell on which stack: name %s", name, ref, ref)
 			}
-			if !slices.Contains(names, ref) {
+			if !slices.Contains(names, ref) && !slices.Contains(inner, ref) {
 				inner = append(inner, ref)
 			}
 		}
@@ -61,6 +61,24 @@ func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
 	failed, err := r.FailedUnpassed(ctx, inner)
 	if err != nil {
 		return err
+	}
+	// A run that failed without naming a test, as a build does, is not in failed.
+	for _, ref := range inner {
+		again := r.verifyCommand(ctx, ref, true)
+		if !r.Config.RecordsRuns(ref) || slices.ContainsFunc(failed, func(f string) bool { return strings.HasSuffix(f, ": run "+again) }) {
+			continue
+		}
+		key, err := r.cacheKey(ctx, ref, nil)
+		if err != nil {
+			return fmt.Errorf("%s: %w", ref, err)
+		}
+		runs, err := taskcache.Runs(dir, ref, key.id, 1)
+		if err != nil {
+			return err
+		}
+		if len(runs) > 0 && runs[0].Result == stats.ResultFail {
+			failed = append(failed, ref+": the last run failed; run "+again)
+		}
 	}
 	if missing = append(failed, missing...); len(missing) > 0 {
 		return fmt.Errorf("not passed on this tree:\n  %s", strings.Join(missing, "\n  "))

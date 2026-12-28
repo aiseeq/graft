@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -108,6 +110,23 @@ func TestVerifyNamedTasks(t *testing.T) {
 		t.Fatalf("app passed:\n%s", out)
 	}
 	verify(false, "app", "TestOne", "graft lib")
+
+	// A failure without a test name, as of a build.
+	f.write("lib/a", "2")
+	f.write(".git/events", `{"Action":"pass","Package":"projectA"}
+`)
+	if err := os.Remove(filepath.Join(f.work, ".git/fail-lib")); err != nil {
+		t.Fatal(err)
+	}
+	f.mustGraft("app")
+	verify(true, "app")
+	f.write(".git/events", `{"Action":"fail","Package":"projectA"}
+`)
+	f.write(".git/fail-lib", "")
+	if out, code := f.graft("", "app"); code == 0 {
+		t.Fatalf("app passed:\n%s", out)
+	}
+	verify(false, "app", "lib: the last run failed; run graft lib")
 
 	f.write(".git/label", "N")
 	verify(false, "e2e", "e2e: ", "verify.stack.check", "rebuild with graft stack-up")

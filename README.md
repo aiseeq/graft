@@ -1419,7 +1419,7 @@ its cache count, and the report says how many there were.
 
 **Named tasks.** `graft verify unit e2e` exits 0 only if each named task has
 passed, run without arguments, on the inputs and the stack it has now, and no
-recorded test of its deps and inner tasks has failed since. Otherwise it prints
+recorded run of its deps and inner tasks has failed since. Otherwise it prints
 what to run. A task needs `cache` or a place in `verify.full`; its pass counts
 with `cache.skip: false`, with a filter in its own step and with a test that
 passed on a retry too. Name a stack task itself, not a task that starts it. A
