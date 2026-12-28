@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -66,6 +68,18 @@ const (
 	tooManyConnections = "53300"
 	cannotConnectNow   = "57P03"
 )
+
+// ErrNoConnection is of a migration that failed for want of a free connection.
+var ErrNoConnection = errors.New("the server had no connection free")
+
+// noConnection is what the server says with tooManyConnections, or the code
+// itself in the words of a client library, whatever the language.
+var noConnection = regexp.MustCompile(`too many clients already|remaining connection slots are reserved|too many connections for (role|database)|SQLSTATE[^0-9A-Z]{1,3}` + tooManyConnections)
+
+// RefusedConnection says whether a program that wrote output was refused a
+// connection. Asking the server after the program ended would not tell: the
+// connections it lacked may be free again.
+func RefusedConnection(output io.RuneReader) bool { return noConnection.MatchReader(output) }
 
 func (d *DB) openOnce(ctx context.Context, database string) (*pgx.Conn, error) {
 	attempt, cancel := context.WithTimeout(ctx, connectLimit)

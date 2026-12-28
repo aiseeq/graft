@@ -23,6 +23,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sys/unix"
 
+	"github.com/aiseeq/akit/v2/pause"
+
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/testdbowner"
@@ -199,24 +201,18 @@ func (d *DB) stateUnused(ctx context.Context, database string) (sourceState, err
 // state. A migration tool may refuse a source an earlier migration broke: when
 // migrate fails on an unfinished one, the source is created anew, unless it is
 // in use. A source once migrated never is: a run may wait for its turn to use
-// it, and a person may keep data there.
+// it, and a person may keep data there. A migration the server had no
+// connection for runs again once there is one, under the same lock.
 func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceState, migrate Migrate) error {
 	held, err := connFile(conn)
 	if err != nil {
 		return err
 	}
 	defer held.Close()
-	if state == ready {
-		err := migrate(ctx, held)
-		if err != nil && ctx.Err() == nil {
-			// Not graft testdb recreate: that takes the databases of other runs
-			// too, and only on this machine.
-			return fmt.Errorf("%w; if %s is broken itself, DROP DATABASE IF EXISTS %s, then %s, in %s on %s: the next run creates them, without the data",
-				err, d.Source, templateOf(d.Source), d.Source, d.Cfg.Container, dockerMachine())
-		}
-		return err
-	}
 	run := func() error {
+		if state == ready {
+			return migrate(ctx, held)
+		}
 		if err := d.setMark(ctx, conn, "SET "+unfinishedMark+" = 'on'"); err != nil {
 			return err
 		}
@@ -225,14 +221,47 @@ func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceStat
 		}
 		return d.setMark(ctx, conn, "RESET "+unfinishedMark)
 	}
-	failure := run()
-	if failure == nil || state != unfinished || ctx.Err() != nil {
-		return failure
+	for {
+		failure := run()
+		switch {
+		case failure == nil || ctx.Err() != nil:
+			return failure
+		case errors.Is(failure, ErrNoConnection):
+			if err := d.awaitConnection(ctx); err != nil {
+				return errors.Join(failure, err)
+			}
+			if state == empty {
+				state = unfinished
+			}
+		case state == unfinished:
+			if err := d.recreateSource(ctx, conn); err != nil {
+				return fmt.Errorf("%w; an earlier migration of %s did not finish either, and %w", failure, d.Source, err)
+			}
+			state = empty
+		case state == ready:
+			// Not graft testdb recreate: that takes the databases of other runs
+			// too, and only on this machine.
+			return fmt.Errorf("%w; if %s is broken itself, DROP DATABASE IF EXISTS %s, then %s, in %s on %s: the next run creates them, without the data",
+				failure, d.Source, templateOf(d.Source), d.Source, d.Cfg.Container, dockerMachine())
+		default:
+			return failure
+		}
 	}
-	if err := d.recreateSource(ctx, conn); err != nil {
-		return fmt.Errorf("%w; an earlier migration of %s did not finish either, and %w", failure, d.Source, err)
+}
+
+// awaitConnection returns once the server takes a connection again. The pause
+// before keeps a migration that needs more connections than the server has
+// from running without a break.
+func (d *DB) awaitConnection(ctx context.Context) error {
+	fmt.Fprintf(d.Log, "graft: %s had no connection free for the migration of %s, which runs again once there is one\n", d.Cfg.Container, d.Source)
+	if err := pause.For(ctx, seatRetry); err != nil {
+		return err
 	}
-	return run()
+	conn, err := d.open(ctx)
+	if err != nil {
+		return err
+	}
+	return conn.Close(context.WithoutCancel(ctx))
 }
 
 // recreateSource creates the source anew, its template dropped with it: that

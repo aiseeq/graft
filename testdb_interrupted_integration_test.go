@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,27 +11,39 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // fakeMigrate is a migration tool that marks its database dirty for the time
 // of a file and refuses a dirty one, over a new connection for each step. At
-// 002 it waits while the file hold exists.
+// the place the file hold names, start or a version, it waits while that exists.
 const fakeMigrate = `#!/bin/sh
 db=${1#*:app@/}; db=${db%%\?*}
 sql() { docker exec -i "$CONTAINER" psql -h 127.0.0.1 -U app -d "$db" -v ON_ERROR_STOP=1 -qtA "$@"; }
+pause() {
+  [ "$(cat hold 2>/dev/null)" = "$1" ] || return 0
+  : > held
+  while [ -e hold ]; do sleep 0.05; done
+}
 echo "start $$" >> runs.txt
-sql -c 'create table if not exists schema_migrations(version int, dirty bool)' 2>/dev/null || exit 1
-if [ -n "$(sql -c 'select 1 from schema_migrations where dirty')" ]; then
+pause start
+sql -c 'create table if not exists schema_migrations(version int, dirty bool)' || exit 1
+if ! dirty=$(sql -c 'select 1 from schema_migrations where dirty'); then
+  echo "end $$" >> runs.txt; exit 1
+fi
+if [ -n "$dirty" ]; then
   echo "Dirty database version" >&2; echo "end $$" >> runs.txt; exit 1
 fi
 for f in migrations/*.sql; do
   v=$(basename "$f" .sql)
-  [ -z "$(sql -c "select 1 from schema_migrations where version >= $v")" ] || continue
-  sql -c "delete from schema_migrations; insert into schema_migrations values ($v, true)" || exit 1
-  if [ "$v" = 002 ] && [ -e hold ]; then
-    : > held
-    while [ -e hold ]; do sleep 0.05; done
+  if ! applied=$(sql -c "select 1 from schema_migrations where version >= $v"); then
+    echo "end $$" >> runs.txt; exit 1
   fi
+  [ -z "$applied" ] || continue
+  sql -c "delete from schema_migrations; insert into schema_migrations values ($v, true)" || exit 1
+  pause "$v"
   sql < "$f" || { echo "end $$" >> runs.txt; exit 1; }
   sql -c 'update schema_migrations set dirty = false' || exit 1
 done
@@ -105,10 +119,10 @@ func (d *interruptedDB) wantSchema(source, want string) {
 	}
 }
 
-// heldUp starts graft testdb up and returns once its migration waits in 002.
-func (d *interruptedDB) heldUp() *runningGraft {
+// heldUp starts graft testdb up and returns once its migration waits at place.
+func (d *interruptedDB) heldUp(place string) *runningGraft {
 	d.t.Helper()
-	d.write("hold", "")
+	d.write("hold", place)
 	if err := os.RemoveAll(d.path("held")); err != nil {
 		d.t.Fatal(err)
 	}
@@ -118,7 +132,7 @@ func (d *interruptedDB) heldUp() *runningGraft {
 			return g
 		}
 		if time.Now().After(deadline) {
-			d.t.Fatalf("the migration did not reach 002:\n%s", g.out.String())
+			d.t.Fatalf("the migration did not reach %s:\n%s", place, g.out.String())
 		}
 	}
 }
@@ -144,7 +158,7 @@ func TestTestDBInterruptedMigration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := d.in(t)
 			d.use(tc.database, tc.more)
-			g := d.heldUp()
+			g := d.heldUp("002")
 			if err := g.cmd.Process.Signal(syscall.SIGTERM); err != nil { //nolint:raw-process-kill // The test verifies what a graft stopped by this very signal leaves.
 				t.Fatal(err)
 			}
@@ -175,7 +189,12 @@ func TestTestDBBrokenMigration(t *testing.T) {
 		d.t.Helper()
 		d.write(file, "create tabel c(n int);\n")
 		for run := 1; run <= 3; run++ {
-			if out, code := d.graft("", "testdb", "up"); code == 0 || !strings.Contains(out, `syntax error at or near "tabel"`) {
+			d.write("runs.txt", "")
+			out, code := d.graft("", "testdb", "up")
+			if ran := len(d.lines("runs.txt")); run == 1 && ran != 2 {
+				d.t.Errorf("the first run with a broken %s did not migrate once: %d lines\n%s", file, ran, out)
+			}
+			if code == 0 || !strings.Contains(out, `syntax error at or near "tabel"`) {
 				d.t.Errorf("run %d with a broken %s: exit %d\n%s", run, file, code, out)
 			}
 		}
@@ -210,7 +229,7 @@ func TestTestDBBrokenMigration(t *testing.T) {
 func TestTestDBKilledDuringMigration(t *testing.T) {
 	d := newInterruptedDB(t)
 	d.use("sets_test_source", "  migrations: migrations\n")
-	g := d.heldUp()
+	g := d.heldUp("002")
 	if err := g.cmd.Process.Kill(); err != nil { //nolint:raw-process-kill // The test kills graft alone: its migration must stay alive.
 		t.Fatal(err)
 	}
@@ -256,6 +275,75 @@ func TestTestDBReadySourceStays(t *testing.T) {
 				t.Errorf("the migrations did not run each time: %q", runs)
 			}
 		})
+	}
+}
+
+// TestTestDBMigrationOnFullServer: a migration refused a connection runs again
+// once the server has one: a new source, left half migrated, is whole after
+// that, and a migrated one keeps its data.
+func TestTestDBMigrationOnFullServer(t *testing.T) {
+	d := newInterruptedDB(t)
+	settings := "  settings: [fsync=off, max_connections=8]\n"
+	refusedUp := func(d *interruptedDB, place string) {
+		d.t.Helper()
+		g := d.heldUp(place)
+		release := d.fillServer()
+		d.letGo()
+		for deadline := time.Now().Add(graftRunLimit); !strings.Contains(g.out.String(), "had no connection free"); time.Sleep(20 * time.Millisecond) {
+			select {
+			case err := <-g.done:
+				d.t.Fatalf("up did not wait for a connection: %v\n%s", err, g.out.String())
+			default:
+			}
+			if time.Now().After(deadline) {
+				d.t.Fatalf("up says nothing of the refusal:\n%s", g.out.String())
+			}
+		}
+		release()
+		g.end(d.t)
+		if !strings.Contains(g.out.String(), "too many clients already") {
+			d.t.Errorf("up does not show the words of the server:\n%s", g.out.String())
+		}
+	}
+	t.Run("new", func(t *testing.T) {
+		d := d.in(t)
+		d.use("sets_test_source", "  migrations: migrations\n"+settings)
+		refusedUp(d, "002")
+		d.wantSchema(d.source("sets_test_source"), "a,b,schema_migrations")
+	})
+	t.Run("migrated", func(t *testing.T) {
+		d := d.in(t)
+		d.use("conf_test_source", settings)
+		d.mustGraft("testdb", "up")
+		d.psql("conf_test_source", "insert into a values (42)")
+		refusedUp(d, "start")
+		if got := d.psql("conf_test_source", "select n from a"); got != "42" {
+			t.Errorf("the data after a refused run: %q", got)
+		}
+	})
+}
+
+// fillServer takes every connection the server has left, until release.
+func (d *interruptedDB) fillServer() (release func()) {
+	d.t.Helper()
+	var taken []*pgx.Conn
+	release = func() {
+		for _, conn := range taken {
+			_ = conn.Close(context.Background())
+		}
+		taken = nil
+	}
+	d.t.Cleanup(release)
+	dsn := fmt.Sprintf("host=%s user=app password=app dbname=postgres", filepath.Join(d.cache, "graft", "testdb", d.container))
+	for {
+		conn, err := pgx.Connect(d.t.Context(), dsn)
+		if refusal, ok := errors.AsType[*pgconn.PgError](err); ok && refusal.Code == "53300" {
+			return release
+		}
+		if err != nil {
+			d.t.Fatal(err)
+		}
+		taken = append(taken, conn)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -96,8 +97,12 @@ const (
 	leaveSeat = "SELECT pg_advisory_unlock(1735551604, 3)"
 )
 
-// seatRetry is how long a graft without the seat stays away.
-const seatRetry = 500 * time.Millisecond
+// A graft without the seat stays away for seatRetry and up to seatJitter more:
+// those started together do not come back together.
+const (
+	seatRetry  = 500 * time.Millisecond
+	seatJitter = 500 * time.Millisecond
+)
 
 // Hold takes holdLock on the server and returns the connection that has it
 // until closed: grafts in different sandboxes migrate one at a time. It waits
@@ -122,7 +127,7 @@ func (d *DB) Hold(ctx context.Context, interval time.Duration) (*pgx.Conn, error
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, err), closeErr)
 		}
-		if err := pause.For(ctx, seatRetry); err != nil {
+		if err := pause.For(ctx, seatRetry+time.Duration(rand.Int64N(int64(seatJitter)))); err != nil {
 			return nil, fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, err)
 		}
 	}

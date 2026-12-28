@@ -291,6 +291,7 @@ func (d *DB) tmpfsMatches(got map[string]string) bool {
 // Migrate runs the project's migration of the source. The connection behind
 // lock holds the migration lock: whatever keeps lock open, as the program's
 // reaper does, keeps other grafts from migrating, this one's death included.
+// The error is ErrNoConnection when the server refused the program one.
 type Migrate func(ctx context.Context, lock *os.File) error
 
 // Up makes sure the container runs, is ready and is migrated.

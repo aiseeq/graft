@@ -1,16 +1,19 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
@@ -190,11 +193,56 @@ func (a *App) migration(ctx context.Context, root string, cfg *config.Config, ds
 		cmd := command(ctx)
 		proc.HoldInReaper(cmd, held)
 		proc.StopOnCancel(cmd, proc.StopGrace, func(err error) { fmt.Fprintf(a.Stderr, "graft: stopping test_db.migrate: %v\n", err) })
-		if err := cmd.Run(); err != nil {
+		refused, err := a.runMigration(cmd)
+		if err != nil && refused {
+			err = fmt.Errorf("%w: %w", testdb.ErrNoConnection, err)
+		}
+		if err != nil {
 			return fmt.Errorf("test_db.migrate %q: %w", m.Source, err)
 		}
 		return nil
 	}, nil
+}
+
+// migrationShown is how often graft shows what a migration has written.
+const migrationShown = 100 * time.Millisecond
+
+// runMigration runs cmd and says whether the server refused it a connection,
+// by its stderr. That goes through a file, not a pipe: a migration outlives a
+// graft killed outright, and must not die of a write nobody reads.
+func (a *App) runMigration(cmd *exec.Cmd) (refused bool, err error) {
+	written, err := os.CreateTemp("", "graft-migrate-*")
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, written.Close()) }()
+	if err := os.Remove(written.Name()); err != nil {
+		return false, err
+	}
+	cmd.Stderr = written
+	if err := cmd.Start(); err != nil {
+		return false, err
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	shown := int64(0)
+	show := func() error {
+		n, err := io.Copy(a.Stderr, io.NewSectionReader(written, shown, math.MaxInt64-shown))
+		shown += n
+		return err
+	}
+	ticker := time.NewTicker(migrationShown)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if err := show(); err != nil {
+				return false, errors.Join(err, <-ended)
+			}
+		case err := <-ended:
+			return testdb.RefusedConnection(bufio.NewReader(io.NewSectionReader(written, 0, math.MaxInt64))), errors.Join(err, show())
+		}
+	}
 }
 
 func (a *App) syncDotEnvDSN(root string, cfg *config.Config, dsn string) error {
