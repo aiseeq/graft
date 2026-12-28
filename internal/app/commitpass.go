@@ -89,7 +89,8 @@ func lookupCommitPass(repo *gitx.Repo, state gatePassState, base string, now tim
 // commitPassCovers reports whether the gate of p saw all that changed in its
 // commit since want. It did when its base is want or before it. Else a pass of
 // the base itself carries on from its own base, and so on back to want: as
-// behind a version tag, what passed is not checked again.
+// behind a version tag, what passed is not checked again. A commit of tickets
+// alone, which goes to the trunk past a merge, carries on from its parent.
 func commitPassCovers(repo *gitx.Repo, p gatePassEntry, want string) (bool, error) {
 	args := []string{"rev-list", p.Head, "--not", want}
 	if empty, err := emptyTree(repo); err != nil {
@@ -124,8 +125,41 @@ func commitPassCovers(repo *gitx.Repo, p gatePassEntry, want string) (bool, erro
 		for _, link := range passes {
 			queue = append(queue, link.Base)
 		}
+		if len(passes) > 0 {
+			continue
+		}
+		parent, err := parentOfTicketCommit(repo, base)
+		if err != nil {
+			return false, err
+		}
+		if parent != "" {
+			queue = append(queue, parent)
+		}
 	}
 	return false, nil
+}
+
+// parentOfTicketCommit is the parent of a commit that changes Markdown files of
+// tickets and nothing else, "" for any other commit.
+func parentOfTicketCommit(repo *gitx.Repo, commit string) (string, error) {
+	parents, err := repo.Git("rev-parse", commit+"^@")
+	if err != nil {
+		return "", fmt.Errorf("reading the parents of %s: %w", commit, err)
+	}
+	parent := strings.TrimSpace(parents)
+	if len(strings.Fields(parent)) != 1 {
+		return "", nil
+	}
+	out, err := repo.Git("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", parent, commit)
+	if err != nil {
+		return "", fmt.Errorf("listing the files of %s: %w", commit, err)
+	}
+	for file := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
+		if !ticketPath(file) || !strings.HasSuffix(file, ".md") {
+			return "", nil
+		}
+	}
+	return parent, nil
 }
 
 func storeCommitPass(state gatePassState, p gatePassEntry) error {

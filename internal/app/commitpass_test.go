@@ -95,6 +95,33 @@ func TestReleaseAndInstallTakeTheGateOfTheMerge(t *testing.T) {
 			mergeChange(t, a, repo, "first")
 			commitUngated(t, repo)
 		}},
+		"tickets alone since the tag": {next: install, runs: 1, before: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
+			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"docs/tasks/first.md": "text\n"})
+		}},
+		"tickets alone between two merges": {next: install, runs: 2, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
+			mergeChange(t, a, repo, "first")
+			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"docs/tasks/first.md": "text\n", "docs/tasks-archive/second.md": "text\n"})
+			gittest.Run(t, repo.Root, "mv", "docs/tasks/first.md", "docs/tasks-archive/first.md")
+			gittest.Run(t, repo.Root, "commit", "-m", "docs: close")
+		}},
+		"a ticket and another file between two merges": {next: install, runs: 3, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
+			mergeChange(t, a, repo, "first")
+			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"docs/tasks/first.md": "text\n", "docs/guide.md": "text\n"})
+		}},
+		"code beside the tickets between two merges": {next: install, runs: 3, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
+			mergeChange(t, a, repo, "first")
+			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"docs/tasks/probe.txt": "text\n"})
+		}},
+		"a file moved to the tickets between two merges": {next: install, runs: 3, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
+			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"guide.md": "text\n"})
+			gittest.Run(t, repo.Root, "tag", "-f", "v1.0.0")
+			mergeChange(t, a, repo, "first")
+			if err := os.MkdirAll(filepath.Join(repo.Root, "docs", "tasks"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			gittest.Run(t, repo.Root, "mv", "guide.md", "docs/tasks/guide.md")
+			gittest.Run(t, repo.Root, "commit", "-m", "docs: move")
+		}},
 		"no gate saw the last commit": {next: release, runs: 2, after: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
 			commitUngated(t, repo)
 		}},
