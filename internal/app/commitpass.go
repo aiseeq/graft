@@ -71,11 +71,13 @@ func lookupCommitPass(repo *gitx.Repo, state gatePassState, base string, now tim
 	if err != nil {
 		return gatePassEntry{}, false, err
 	}
+	// A step that looks at what changed since the base may look at tickets.
+	ticketsPass := !strings.Contains(string(state.config), tasks.GateBaseEnv)
 	for _, p := range passes {
 		if p.Parts[commitPart] != state.commitKey || p.Tree != state.tree || !p.fresh(now) || state.install && p.LeftFiles {
 			continue
 		}
-		covers, err := commitPassCovers(repo, p, base)
+		covers, err := commitPassCovers(repo, p, base, ticketsPass)
 		if err != nil {
 			return gatePassEntry{}, false, err
 		}
@@ -90,8 +92,9 @@ func lookupCommitPass(repo *gitx.Repo, state gatePassState, base string, now tim
 // commit since want. It did when its base is want or before it. Else a pass of
 // the base itself carries on from its own base, and so on back to want: as
 // behind a version tag, what passed is not checked again. A commit of tickets
-// alone, which goes to the trunk past a merge, carries on from its parent.
-func commitPassCovers(repo *gitx.Repo, p gatePassEntry, want string) (bool, error) {
+// alone, which goes to the trunk past a merge, carries on from its parent when
+// ticketsPass.
+func commitPassCovers(repo *gitx.Repo, p gatePassEntry, want string, ticketsPass bool) (bool, error) {
 	args := []string{"rev-list", p.Head, "--not", want}
 	if empty, err := emptyTree(repo); err != nil {
 		return false, err
@@ -125,7 +128,7 @@ func commitPassCovers(repo *gitx.Repo, p gatePassEntry, want string) (bool, erro
 		for _, link := range passes {
 			queue = append(queue, link.Base)
 		}
-		if len(passes) > 0 {
+		if len(passes) > 0 || !ticketsPass {
 			continue
 		}
 		parent, err := parentOfTicketCommit(repo, base)
@@ -139,8 +142,8 @@ func commitPassCovers(repo *gitx.Repo, p gatePassEntry, want string) (bool, erro
 	return false, nil
 }
 
-// parentOfTicketCommit is the parent of a commit that changes Markdown files of
-// tickets and nothing else, "" for any other commit.
+// parentOfTicketCommit is the parent of a commit that changes plain Markdown
+// files of tickets and nothing else, "" for any other commit.
 func parentOfTicketCommit(repo *gitx.Repo, commit string) (string, error) {
 	parents, err := repo.Git("rev-parse", commit+"^@")
 	if err != nil {
@@ -150,17 +153,30 @@ func parentOfTicketCommit(repo *gitx.Repo, commit string) (string, error) {
 	if len(strings.Fields(parent)) != 1 {
 		return "", nil
 	}
-	out, err := repo.Git("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", parent, commit)
+	out, err := repo.Git("diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z", parent, commit)
 	if err != nil {
 		return "", fmt.Errorf("listing the files of %s: %w", commit, err)
 	}
-	for file := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
-		if !ticketPath(file) || !strings.HasSuffix(file, ".md") {
+	// :<old mode> <mode> <old id> <id> <status>, then the path.
+	records := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	if len(records)%2 != 0 {
+		return "", nil // an empty commit
+	}
+	for i := 0; i < len(records); i += 2 {
+		modes := strings.Fields(strings.TrimPrefix(records[i], ":"))
+		if len(modes) < 2 || !plainOrAbsent(modes[0]) || !plainOrAbsent(modes[1]) {
+			return "", nil
+		}
+		if file := records[i+1]; !ticketPath(file) || !strings.HasSuffix(file, ".md") {
 			return "", nil
 		}
 	}
 	return parent, nil
 }
+
+// plainOrAbsent reports whether mode is of a file that is no program, link or
+// submodule, or of no file at all.
+func plainOrAbsent(mode string) bool { return mode == "100644" || mode == "000000" }
 
 func storeCommitPass(state gatePassState, p gatePassEntry) error {
 	dir, err := commitPassesDir(state.head)

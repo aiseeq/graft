@@ -1336,10 +1336,12 @@ the checkout. They take its pass from any checkout: the gate of `graft merge`, o
 the module raise or of another worktree. Its base may be a later one when gates
 within the last 30 days saw all that changed before it, back to the base asked
 for, as when every commit since the version tag came by `graft merge`. A commit
-that changes only Markdown files in `docs/tasks` or `docs/tasks-archive` needs
-no gate of its own there. The gate runs when the tree of the pass had an ignored
-source, when a step names `GRAFT_COMMIT_MESSAGE_FILE`, and for an install also
-when that tree had any ignored file after its gate: the clone would lack it.
+that changes only plain Markdown files in `docs/tasks` or `docs/tasks-archive`
+needs no gate of its own there, unless `.graft.yaml` names `GRAFT_GATE_BASE`: a
+step may look at the tickets changed since the base. The gate runs when the tree
+of the pass had an ignored source, when a step names
+`GRAFT_COMMIT_MESSAGE_FILE`, and for an install also when that tree had any
+ignored file after its gate: the clone would lack it.
 
 The pass does not see the project version (`GRAFT_VERSION`), tags and other
 refs, ignored files, undeclared `.env` keys, the network and other tools. So a

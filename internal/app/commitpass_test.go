@@ -108,9 +108,13 @@ func TestReleaseAndInstallTakeTheGateOfTheMerge(t *testing.T) {
 			mergeChange(t, a, repo, "first")
 			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"docs/tasks/first.md": "text\n", "docs/guide.md": "text\n"})
 		}},
-		"code beside the tickets between two merges": {next: install, runs: 3, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
+		"a file beside the tickets between two merges": {next: install, runs: 3, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
 			mergeChange(t, a, repo, "first")
 			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"docs/tasks/probe.txt": "text\n"})
+		}},
+		"tickets alone between two merges, a step that takes the base": {next: install, runs: 3, step: `: "$GRAFT_GATE_BASE"`, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
+			mergeChange(t, a, repo, "first")
+			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"docs/tasks/first.md": "text\n"})
 		}},
 		"a file moved to the tickets between two merges": {next: install, runs: 3, before: func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo) {
 			commitFiles(t, repo.Root, "docs: by hand", map[string]string{"guide.md": "text\n"})
@@ -312,7 +316,7 @@ func TestCommitPassCoversALongChain(t *testing.T) {
 		}
 		base = head
 	}
-	if covers, err := commitPassCovers(repo, last, want); err != nil || !covers {
+	if covers, err := commitPassCovers(repo, last, want, false); err != nil || !covers {
 		t.Fatalf("a chain of %d passes covers = %v, %v", links, covers, err)
 	}
 	middle := strings.Fields(gittest.Run(t, repo.Root, "rev-list", last.Head))[links/2]
@@ -323,7 +327,62 @@ func TestCommitPassCoversALongChain(t *testing.T) {
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if covers, err := commitPassCovers(repo, last, want); err != nil || covers {
+	if covers, err := commitPassCovers(repo, last, want, false); err != nil || covers {
 		t.Errorf("a chain with a gap covers = %v, %v", covers, err)
+	}
+}
+
+// Only a commit that changes plain Markdown tickets carries passes on, whatever
+// the configuration of git hides.
+func TestParentOfTicketCommit(t *testing.T) {
+	const oid = "1111111111111111111111111111111111111111"
+	for name, tc := range map[string]struct {
+		index []string // what the commit does: mode, object and path, or removed and path
+		want  bool
+	}{
+		"a new ticket":                     {index: []string{"100644 BLOB\tdocs/tasks/a.md"}, want: true},
+		"an odd name":                      {index: []string{"100644 BLOB\tdocs/tasks/a b \u044f.md"}, want: true},
+		"a ticket moved to the archive":    {index: []string{"removed\tdocs/tasks/old.md", "100644 BLOB\tdocs/tasks-archive/old.md"}, want: true},
+		"an empty commit":                  {},
+		"a ticket moved out":               {index: []string{"removed\tdocs/tasks/old.md", "100644 BLOB\told.md"}},
+		"a program":                        {index: []string{"100755 BLOB\tdocs/tasks/a.md"}},
+		"a link":                           {index: []string{"120000 BLOB\tdocs/tasks/a.md"}},
+		"a submodule named as a ticket":    {index: []string{"160000 " + oid + "\tdocs/tasks/a.md"}},
+		"a ticket and a submodule of code": {index: []string{"100644 BLOB\tdocs/tasks/a.md", "160000 " + oid + "\tlib"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, repo, _ := mergeApp(t, "")
+			root := repo.Root
+			gittest.Run(t, root, "config", "diff.ignoreSubmodules", "all")
+			commitFiles(t, root, "docs: old", map[string]string{"docs/tasks/old.md": "old\n"})
+			parent := gittest.Run(t, root, "rev-parse", "HEAD")
+			blob := gittest.Run(t, root, "rev-parse", "HEAD:docs/tasks/old.md")
+			for _, entry := range tc.index {
+				if path, removed := strings.CutPrefix(entry, "removed\t"); removed {
+					gittest.Run(t, root, "update-index", "--force-remove", path)
+					continue
+				}
+				entry = strings.Replace(entry, "BLOB", blob, 1)
+				info, path, _ := strings.Cut(entry, "\t")
+				mode, id, _ := strings.Cut(info, " ")
+				gittest.Run(t, root, "update-index", "--add", "--cacheinfo", mode+","+id+","+path)
+			}
+			tree := gittest.Run(t, root, "write-tree")
+			want := ""
+			if tc.want {
+				want = parent
+			}
+			commit := gittest.Run(t, root, "commit-tree", "-p", parent, "-m", name, tree)
+			if got, err := parentOfTicketCommit(repo, commit); err != nil || got != want {
+				t.Errorf("parentOfTicketCommit = %q, %v; want %q", got, err, want)
+			}
+			merge := gittest.Run(t, root, "commit-tree", "-p", parent, "-p", parent+"^", "-m", name, tree)
+			first := gittest.Run(t, root, "commit-tree", "-m", name, tree)
+			for _, other := range []string{merge, first} {
+				if got, err := parentOfTicketCommit(repo, other); err != nil || got != "" {
+					t.Errorf("a merge or a first commit: %q, %v; want none", got, err)
+				}
+			}
+		})
 	}
 }
