@@ -146,7 +146,7 @@ func queueCostKeys(args []string) ([]stats.CostKey, error) {
 	var keys []stats.CostKey
 	for ; len(args) > 0; args = args[2:] {
 		if args[0] != "--cost" || len(args) == 1 {
-			return nil, usageOf("queue", "graft queue --json [--cost <key>]...")
+			return nil, usageOf("queue", "graft queue")
 		}
 		text, err := url.QueryUnescape(args[1])
 		if err != nil {
