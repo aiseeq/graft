@@ -1,0 +1,222 @@
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/cpucount"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
+)
+
+// withHostQueue gives the user's remote_heavy a queue command that prints
+// minutes of work queued on hostA, a machine of 10 cores.
+func (p *pcFirst) withHostQueue(t *testing.T, minutes float64) {
+	t.Helper()
+	p.withQueueCommand(t, fmt.Sprintf(`echo '{"cores":10,"waits":[{"kind":"rush","alive":true},{"kind":"ticket","alive":false,"cost_core_s":90000},{"kind":"ticket","alive":true,"cost_core_s":%g}]}'`, minutes*600))
+}
+
+func (p *pcFirst) withQueueCommand(t *testing.T, script string) {
+	t.Helper()
+	queue := filepath.Join(t.TempDir(), "queue.sh")
+	writeTestFile(t, queue, script+"\n")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, strings.Replace(string(data), "remote_heavy: {", "remote_heavy: {queue: [sh, '"+queue+"'], ", 1))
+}
+
+// queueHere puts a ticket with minutes of work for this machine in its queue.
+func queueHere(t *testing.T, minutes float64) {
+	t.Helper()
+	path, err := LoadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := lock.JoinFIFO(context.Background(), path, "graft test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := ticket.Leave(); err != nil {
+			t.Error(err)
+		}
+	})
+	cost := minutes * 60 * float64(cpucount.Physical())
+	if err := ticket.SetQueueState(context.Background(), lock.QueueState{CostCoreS: &cost}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestQueuedWorkChoosesTheMachine: neither machine gets a task that can go to
+// both while it has more than ten minutes queued and the other one is idle.
+func TestQueuedWorkChoosesTheMachine(t *testing.T) {
+	heavy := func() *config.Task {
+		return &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo x"}}}}
+	}
+	for name, c := range map[string]struct {
+		host, here float64
+		setup      func(*testing.T, *Runner, *config.Task)
+		why        string // of a task that stays
+		says       string
+	}{
+		"both idle":                 {says: "heavy, on hostA"},
+		"host busy, short queue":    {host: 2, says: "heavy, on hostA"},
+		"host has a long queue":     {host: 11, why: "hostA has 11m0s of work queued, this machine 0s"},
+		"long queue here":           {here: 11, says: "heavy, on hostA"},
+		"both have long queues":     {host: 11, here: 8, says: "heavy, on hostA"},
+		"the queue here is shorter": {host: 11, here: 4, why: "hostA has 11m0s of work queued, this machine 4m0s"},
+		"a step of a deploy": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
+			t.Setenv(loadgate.EnvQueueFirst, "deploy")
+		}},
+		"inside an admitted task": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
+			t.Setenv(AdmittedEnv, "1")
+		}},
+		"without a heavy mark": {host: 11, says: "heavy, on hostA", setup: func(_ *testing.T, _ *Runner, task *config.Task) {
+			task.Heavy = false
+		}},
+		"--local": {here: 11, why: "the task must run on this machine", setup: func(_ *testing.T, r *Runner, _ *config.Task) {
+			r.LocalOnly = true
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			p.withHostQueue(t, c.host)
+			if c.here > 0 {
+				queueHere(t, c.here)
+			}
+			var stderr bytes.Buffer
+			r, task := p.runner(&config.Config{}, io.Discard, &stderr), heavy()
+			if c.setup != nil {
+				c.setup(t, r, task)
+			}
+			remote, why, err := r.placeHeavy(context.Background(), "check", task, p.root, nil)
+			if err != nil || remote == (c.why != "") || why != c.why {
+				t.Fatalf("placement = (%v, %q, %v), want why %q\n%s", remote, why, err, c.why, stderr.String())
+			}
+			if says := c.says; says != "" && !strings.Contains(stderr.String(), says) || c.why != "" && !strings.Contains(stderr.String(), "heavy, on this machine: "+c.why) {
+				t.Errorf("the line does not name the machine and why:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestVolleyIsSharedByQueuedWork: tasks started at the same moment see each
+// other's choice, though none stands in a queue yet.
+func TestVolleyIsSharedByQueuedWork(t *testing.T) {
+	p := newPCFirst(t)
+	p.withHostQueue(t, 0)
+	host := queuedWork{Cores: cpucount.Physical()}
+	cost := 2 * 60 * float64(cpucount.Physical()) // two minutes of a whole machine
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	stayed := 0
+	for range 10 {
+		wg.Go(func() {
+			r := p.runner(&config.Config{}, io.Discard, io.Discard)
+			r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
+			why, err := r.chooseByQueue(context.Background(), host, cost)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				t.Error(err)
+			}
+			if why != "" {
+				stayed++
+			}
+		})
+	}
+	wg.Wait()
+	// 7 of them are 14 minutes on the host and 3 are 6 here.
+	if stayed != 3 {
+		t.Errorf("%d of 10 tasks stayed here, want 3", stayed)
+	}
+}
+
+// TestPlacedTaskIsForgotten: once a placed task stands in a queue, only the
+// queue counts it.
+func TestPlacedTaskIsForgotten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "placed.json")
+	now := time.Now()
+	writeTestFile(t, path, fmt.Sprintf(`[{"at":%q,"host":"hostA","core_s":5},{"at":%q,"host":"hostA","core_s":7},{"at":%q,"core_s":9}]`,
+		now.Add(-placedUnseen).Format(time.RFC3339Nano), now.Add(-time.Second).Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano)))
+	if got := recentlyPlaced(path, now); len(got) != 1 || got[0].CoreS != 7 {
+		t.Errorf("recently placed = %v, want the one of 7 core seconds", got)
+	}
+	writeTestFile(t, path, "[{")
+	if got := recentlyPlaced(path, now); got != nil {
+		t.Errorf("a torn file gives %v, want nothing", got)
+	}
+}
+
+// TestUnknownHostQueueSendsTheTask: a host that answers up but not queue, or
+// whose graft is older, takes the task as without the setting; one that is down
+// leaves it here.
+func TestUnknownHostQueueSendsTheTask(t *testing.T) {
+	for name, c := range map[string]struct{ script, says string }{
+		"fails": {"echo no such command >&2; exit 2", "no such command"},
+		"text":  {"echo queue", "does not print graft queue --json"},
+		"older": {`echo '{"waits":[]}'`, "the graft there is older"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			p.withQueueCommand(t, c.script)
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo x"}, true, false); err != nil {
+				t.Fatal(err)
+			}
+			if p.admitted != 0 || !strings.Contains(p.sent(t), "echo x") {
+				t.Errorf("admitted here %d times, sent %q; want it on the host", p.admitted, p.sent(t))
+			}
+			if !strings.Contains(stderr.String(), "the queue of hostA is unknown, the task goes there: ") || !strings.Contains(stderr.String(), c.says) {
+				t.Errorf("the reason is not said:\n%s", stderr.String())
+			}
+		})
+	}
+	t.Run("host down", func(t *testing.T) {
+		p := newPCFirst(t)
+		p.withHostQueue(t, 0)
+		path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, strings.Replace(string(data), "/bin/true", "/bin/false", 1))
+		r := p.runner(&config.Config{}, io.Discard, io.Discard)
+		if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo x"}, true, false); err != nil {
+			t.Fatal(err)
+		}
+		if p.admitted != 1 || p.sent(t) != "" {
+			t.Errorf("admitted here %d times, sent %q; want it here", p.admitted, p.sent(t))
+		}
+	})
+}
+
+// TestExecStaysHereByQueuedWork: a graft exec left here by the queues waits for
+// this machine's admission.
+func TestExecStaysHereByQueuedWork(t *testing.T) {
+	p := newPCFirst(t)
+	p.withHostQueue(t, 30)
+	var stdout bytes.Buffer
+	r := p.runner(&config.Config{}, &stdout, io.Discard)
+	r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
+	if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo here"}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if p.admitted != 1 || p.sent(t) != "" || stdout.String() != "here\n" {
+		t.Errorf("admitted here %d times, sent %q, printed %q; want it here", p.admitted, p.sent(t), stdout.String())
+	}
+}

@@ -16,6 +16,7 @@ import (
 )
 
 type queueAnswer struct {
+	Cores int `json:"cores"`
 	Waits []struct {
 		Kind    string `json:"kind"`
 		PID     int    `json:"pid"`
@@ -23,6 +24,8 @@ type queueAnswer struct {
 		Holder  string `json:"holder"`
 		Project string `json:"project"`
 		Ticket  string `json:"ticket"`
+
+		CostCoreS *float64 `json:"cost_core_s"`
 	} `json:"waits"`
 }
 
@@ -46,7 +49,7 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 		}
 		return answer, out
 	}
-	if answer, out := queue(); out != "{\"waits\":[]}\n" {
+	if answer, out := queue(); answer.Cores < 1 || !strings.HasSuffix(out, ",\"waits\":[]}\n") {
 		t.Errorf("no queue yet: %+v\n%s", answer, out)
 	}
 
@@ -68,6 +71,10 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	cost := 12.5
+	if err := liveTicket.SetQueueState(t.Context(), lock.QueueState{CostCoreS: &cost}); err != nil {
+		t.Fatal(err)
+	}
 	liveHold := filepath.Join(dir, fmt.Sprintf("rush-held.%d", os.Getpid()))
 	writeFile(t, liveHold, fmt.Sprintf(`{"pid":%d,"project":"projectC","ticket":"PROJ-124"}`+"\n", os.Getpid()))
 	hold, err := os.Open(liveHold)
@@ -95,6 +102,11 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 	}
 	if len(answer.Waits) > 2 && !strings.HasPrefix(answer.Waits[2].Holder, "projectA test, pid ") {
 		t.Errorf("the holder of the live ticket: %q", answer.Waits[2].Holder)
+	}
+	for i, w := range answer.Waits {
+		if live := i == 2; live != (w.CostCoreS != nil && *w.CostCoreS == cost) {
+			t.Errorf("wait %d has the cost %v, want 12.5 for the live ticket alone\n%s", i, w.CostCoreS, out)
+		}
 	}
 	for _, name := range []string{deadTicket, garbled, deadHold, liveHold} {
 		if !fileExists(name) {

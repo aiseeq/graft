@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -27,6 +28,7 @@ func TestByCostLetsTheCheapTaskFirst(t *testing.T) {
 	if got := queueHolders(t, path); !slices.Equal(got, []string{"cheap", "dear"}) {
 		t.Fatalf("queue = %v", got)
 	}
+	awaitCosts(t, path, 5, 2500)
 	setRunnable(0)
 	first := receiveOutcome(t, cheap, 10*time.Second, "the cheap task")
 	if first.err != nil {
@@ -53,6 +55,30 @@ func TestByCostLetsTheCheapTaskFirst(t *testing.T) {
 	if got := delays["projectA:cheap/profile"]; got != [2]float64{5, 300} {
 		t.Errorf("journal of the cheap task: forecast and delay %v", got)
 	}
+}
+
+// awaitCosts waits until the tickets of the queue tell these costs, the head
+// first: the one behind the head has no other state.
+func awaitCosts(t *testing.T, path string, want ...float64) {
+	t.Helper()
+	var got []float64
+	for range 100 {
+		tickets, err := lock.QueueTickets(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = nil
+		for _, ticket := range tickets {
+			if ticket.CostCoreS != nil {
+				got = append(got, *ticket.CostCoreS)
+			}
+		}
+		if slices.Equal(got, want) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("costs of the queue = %v, want %v", got, want)
 }
 
 // TestMergeStepHasNoDelay: a dear step of a merge goes ahead of a dear task

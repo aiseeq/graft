@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/aiseeq/graft/v2/internal/cpucount"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -26,6 +27,9 @@ type queueWait struct {
 	Alive bool `json:"alive"`
 	// Holder is the text of a ticket.
 	Holder string `json:"holder,omitempty"`
+	// CostCoreS is what a ticket's task is expected to cost, in core seconds,
+	// under load.order: cost.
+	CostCoreS *float64 `json:"cost_core_s,omitempty"`
 	// Project and Ticket are of the rush.
 	Project string `json:"project,omitempty"`
 	Ticket  string `json:"ticket,omitempty"`
@@ -48,12 +52,14 @@ func (a *App) QueueJSON(ctx context.Context) error {
 	}
 	waits := make([]queueWait, 0, len(tickets)+len(holds))
 	for _, t := range tickets {
-		waits = append(waits, queueWait{Kind: queueTicket, PID: t.PID, Alive: t.Alive, Holder: t.Holder})
+		waits = append(waits, queueWait{Kind: queueTicket, PID: t.PID, Alive: t.Alive, Holder: t.Holder, CostCoreS: t.CostCoreS})
 	}
 	for _, h := range holds {
 		waits = append(waits, queueWait{Kind: queueRush, PID: h.PID, Alive: h.Alive, Project: h.Project, Ticket: h.Ticket})
 	}
 	return json.NewEncoder(a.Stdout).Encode(struct {
+		// Cores is how many physical cores work the queue off.
+		Cores int         `json:"cores"`
 		Waits []queueWait `json:"waits"`
-	}{waits})
+	}{cpucount.Physical(), waits})
 }

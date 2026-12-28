@@ -48,6 +48,10 @@ type QueueState struct {
 	WaitedS    float64  `json:"waited_s,omitempty"`
 	Reason     string   `json:"reason,omitempty"`
 	ReasonText string   `json:"reason_text,omitempty"`
+	// CostCoreS is what the task is expected to cost, in core seconds; every
+	// ticket under load.order: cost has it from the start, the rest is of the
+	// queue's head.
+	CostCoreS *float64 `json:"cost_core_s,omitempty"`
 }
 
 // QueueItem is a live queue ticket and its optional admission state. State is
@@ -145,6 +149,8 @@ type QueueTicket struct {
 	Holder string
 	// Alive tells whether a process still holds the ticket.
 	Alive bool
+	// CostCoreS is the expected cost its state tells, nil without one.
+	CostCoreS *float64
 }
 
 // QueueTickets returns every ticket queued for the lock at path, head first.
@@ -176,7 +182,13 @@ func QueueTickets(ctx context.Context, path string) (tickets []QueueTicket, retE
 			return nil, fmt.Errorf("a queue ticket: %w", err)
 		}
 		holder := strings.TrimSpace(string(data))
-		tickets = append(tickets, QueueTicket{PID: ticketPID(holder), Holder: holder, Alive: !dead})
+		ticket := QueueTicket{PID: ticketPID(holder), Holder: holder, Alive: !dead}
+		// The state only explains the ticket: an unreadable one leaves the
+		// cost unknown.
+		if state, err := readQueueState(name); err == nil && state != nil {
+			ticket.CostCoreS = state.CostCoreS
+		}
+		tickets = append(tickets, ticket)
 	}
 	return tickets, nil
 }

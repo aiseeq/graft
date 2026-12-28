@@ -344,6 +344,25 @@ func (m *machine) recordQueueWait(ctx context.Context, b busyness) {
 	}
 }
 
+// costCoreS is the forecast of load.order: cost for the ticket, nil without it.
+func (m *machine) costCoreS() *float64 {
+	if m.forecast.By == "" {
+		return nil
+	}
+	return &m.forecast.CoreS
+}
+
+// recordCost writes the expected cost beside a ticket that has just joined, so
+// that another machine can tell how much work the queue holds.
+func (m *machine) recordCost(ctx context.Context, ticket *lock.Ticket) {
+	if m.forecast.By == "" {
+		return
+	}
+	if err := ticket.SetQueueState(ctx, lock.QueueState{Profile: m.kind, CostCoreS: m.costCoreS()}); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
+		fmt.Fprintf(m.warnings(), "graft: load queue state not recorded: %v\n", err)
+	}
+}
+
 func (m *machine) queueState(reason string) lock.QueueState {
-	return lock.QueueState{Profile: m.kind, Reason: reason, Runnable: m.decision.Runnable, LA1: m.decision.LA1, SinceLastS: m.decision.SinceLastS, WaitedS: max(0, m.now().Sub(m.admissionStart).Seconds())}
+	return lock.QueueState{CostCoreS: m.costCoreS(), Profile: m.kind, Reason: reason, Runnable: m.decision.Runnable, LA1: m.decision.LA1, SinceLastS: m.decision.SinceLastS, WaitedS: max(0, m.now().Sub(m.admissionStart).Seconds())}
 }

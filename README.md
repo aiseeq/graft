@@ -494,6 +494,7 @@ remote_heavy:
   run_git: [pc-heavy, run, --with-git, --tree, "{root}", --] # optional: the same with Git metadata
   git: false                           # true: run itself carries Git metadata; not together with run_git
   test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server] # optional: brings the test database up there
+  queue: [ssh, -o, BatchMode=yes, pc, graft, queue, --json] # optional: a task stays here while the host has much more work queued
   programs: [mutator]                  # optional: programs of the home directory that may go
   threads: 16                          # {threads}, GRAFT_THREADS and GOMAXPROCS there; 0: unset, and {threads} is refused
   when: always                         # the default and the only value
@@ -536,6 +537,17 @@ An unmarked task inside a task on the host usually follows it there (see
 graft chooses at the start and does not move running work. A heavy task says
 where it runs: `graft: build: heavy, on pc`, or
 `graft: build: heavy, on this machine: <why>`.
+
+With `queue`, a heavy task or `exec --heavy` that may go to the host stays here
+while the host has 3 minutes of work or more in its queue and this machine less
+than half of that: `pc has 11m0s of work queued, this machine 40s`. The work is
+the expected cost of the queued tasks (`load.order: cost` on both machines; 60
+core seconds for a task of unknown cost) divided by the physical cores, plus the
+tasks placed in the last 15 seconds. The queue here counts double, as other
+programs take a part of this machine. The task then waits for this machine's
+admission and does not move again. The steps of a deploy, a rush or a split
+gate, a task without `heavy: true`, and one inside an admitted task still go to
+the host. When `queue` fails, the task goes to the host and says why.
 
 A task or command stays here when:
 
@@ -909,11 +921,12 @@ that gets its database address), `test_db_var`, `run_variables` and
 is nobody's child. `shared` (`name`, `note`) are those graft sets that may also
 be set without it, so do not remove them unconditionally.
 
-`graft queue --json` prints `waits`, the tickets of the heavy queue head first,
-then the processes quiet mode holds during a rush: `kind` (`ticket` or `rush`),
-`pid` (0 when the ticket names none), `alive` (false for what a dead process
-left), `holder` of a ticket, `project` and `ticket` of a rush. It removes
-nothing.
+`graft queue --json` prints `cores`, the physical cores of the machine, and
+`waits`, the tickets of the heavy queue head first, then the processes quiet
+mode holds during a rush: `kind` (`ticket` or `rush`), `pid` (0 when the ticket
+names none), `alive` (false for what a dead process left), `holder` of a ticket
+and its `cost_core_s`, the expected core seconds under `load.order: cost`,
+`project` and `ticket` of a rush. It removes nothing.
 
 `heavy_tasks` holds the tasks marked `heavy: true`, also those that graft lets
 past the queue as light by their history. A light task whose deps or inner

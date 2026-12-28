@@ -176,6 +176,13 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		}
 		return stay(rh.Host + " did not answer (" + r.remoteDown + ")")
 	}
+	why, err = r.shorterQueueHere(ctx, name, t)
+	if err != nil {
+		return false, "", err
+	}
+	if why != "" {
+		return stay(why)
+	}
 	if why := r.hostTestDBDown(ctx, t); why != "" {
 		if err := ctx.Err(); err != nil {
 			return false, "", err

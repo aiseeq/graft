@@ -40,6 +40,10 @@ type RemoteHeavy struct {
 	// nothing else of it: a step that runs one goes to the host while its
 	// copy there is the one install.hosts recorded.
 	Programs []string `yaml:"programs"`
+	// Queue prints the queue of heavy work on the host as graft queue --json
+	// there does: a heavy task that has a choice then stays on this machine
+	// while the host has much more work queued. nil sends every one.
+	Queue []string `yaml:"queue"`
 	// Threads fills {threads} and GRAFT_THREADS of a step run there; 0
 	// leaves them to the host, and a step that uses {threads} is refused.
 	Threads int `yaml:"threads"`
@@ -119,6 +123,8 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
 	case r.TestDB != nil && noProgram(r.TestDB):
 		return errors.New("remote_heavy.test_db: a command that brings the test database up on the host and prints its port or the directory of its socket, such as [ssh, -o, BatchMode=yes, pc, graft, testdb, server]")
+	case r.Queue != nil && noProgram(r.Queue):
+		return errors.New("remote_heavy.queue: a command that prints graft queue --json of the host, such as [ssh, -o, BatchMode=yes, pc, graft, queue, --json]")
 	case r.Threads < 0:
 		return fmt.Errorf("remote_heavy.threads: %d is below 0", r.Threads)
 	case r.When != "always":

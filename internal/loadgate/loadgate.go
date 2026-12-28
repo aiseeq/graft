@@ -758,6 +758,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	var w lock.FIFOWait
 	if err == nil {
 		s.loadTicket = ticket
+		m.recordCost(ctx, ticket)
 		lk, w, err = m.waitTurn(ctx, p, s, ticket, lockPath, start, quiet)
 	}
 	queueWaited := m.loadQueueResult(start, w)
