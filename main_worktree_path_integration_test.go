@@ -67,7 +67,7 @@ func linkedToolRepo(f *fixture, dir, bin string, initArgs ...string) {
 	for name, content := range map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\nworktree:\n  link:\n    - {key: [deps.lock], paths: [deps], setup: deps}\n" +
 			"tasks:\n  deps:\n    run: [[sh, -c, 'mkdir -p deps && echo own > deps/mod.txt']]\n" +
-			"  install:\n    run:\n      - [go, build, -o, bin/tool, .]\n      - {install: bin/tool, to: " + yamlQuote(bin) + "}\n",
+			"  install:\n    run:\n      - {sh: 'mkdir -p bin; cp \"$BUILT_TOOL\" bin/tool || { go build -o bin/tool . && cp bin/tool \"$BUILT_TOOL\"; }'}\n      - {install: bin/tool, to: " + yamlQuote(bin) + "}\n",
 		".gitignore": "deps\nbin/\n",
 		"deps.lock":  "a 1\n",
 		"go.mod":     "module example.com/tool\n\ngo 1.22\n",
@@ -95,6 +95,8 @@ func addLinkedTree(f *fixture, repo string) string {
 // it lists first.
 func TestMainWorktreeOutsideItsGitDirectory(t *testing.T) {
 	t.Parallel()
+	// Built in the linked worktree of the first layout, taken by the others.
+	built := filepath.Join(t.TempDir(), "tool")
 	for _, layout := range mainWorktreeLayouts() {
 		t.Run(layout.name, func(t *testing.T) {
 			f := newRepo(t, nil)
@@ -107,7 +109,7 @@ func TestMainWorktreeOutsideItsGitDirectory(t *testing.T) {
 			main, linked := layout.make(f, bin)
 			writeFile(t, filepath.Join(main, "deps", "mod.txt"), "main\n")
 			cache := t.TempDir()
-			f.env = append(f.env, "XDG_CACHE_HOME="+cache)
+			f.env = append(f.env, "XDG_CACHE_HOME="+cache, "BUILT_TOOL="+built)
 
 			t.Run("setup unlinks", func(t *testing.T) {
 				if err := os.Symlink(filepath.Join(main, "deps"), filepath.Join(linked, "deps")); err != nil {

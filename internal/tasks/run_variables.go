@@ -44,6 +44,8 @@ func SharedVariables() []SharedVariable {
 		{"GOMAXPROCS", "set to the threads of a heavy step"},
 		{goFlagsEnv, "the caller's flags with -p of a heavy step added"},
 		{lintcache.Env, "a cache of the worktree's own, set unless the caller chose one"},
+		{"GOCACHE", "the caller's build cache, named for a local step unless set, so that a test that changes HOME keeps it"},
+		{"GOMODCACHE", "the caller's module cache, named for a local step in the same way"},
 		{"GOROOT", "set for go run and go test with -trimpath unless the caller set it"},
 		{HeavyEnv, "graft's when " + HeavyByEnv + " is set; a user sets it to local too"},
 		{PassEnvEnv, "the names of variables that go to the host with a step; graft exec --env adds to the caller's"},

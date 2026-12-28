@@ -106,10 +106,11 @@ func TestLocalStepGoCachesUnderForeignHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(project, "go.mod"), "module example.com/main\n\ngo 1.23\n\nrequire "+module+" "+version+"\n")
-	writeTestFile(t, filepath.Join(project, "main.go"), "package main\nimport \""+module+"\"\nfunc main() { _ = dep.Value() }\n")
+	// Not a program: into the empty build cache its runtime would be compiled.
+	writeTestFile(t, filepath.Join(project, "lib.go"), "package lib\nimport \""+module+"\"\nvar Value = dep.Value()\n")
 	buildEnv := append(slices.Clone(got), "HOME="+foreignHome, "GOPROXY="+proxy.URL, "GOSUMDB=off", "GOFLAGS=-mod=mod")
 	runBuild := func() string {
-		cmd := exec.Command("go", "build", "-x", "-o", filepath.Join(project, "app"), ".")
+		cmd := exec.Command("go", "build", "-x", ".")
 		cmd.Dir, cmd.Env = project, buildEnv
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -117,7 +118,9 @@ func TestLocalStepGoCachesUnderForeignHome(t *testing.T) {
 		}
 		return string(out)
 	}
-	runBuild()
+	if first := runBuild(); !strings.Contains(first, "/compile ") {
+		t.Fatalf("first build compiled nothing, so the second proves nothing:\n%s", first)
+	}
 	firstRequests := requests.Load()
 	if firstRequests == 0 {
 		t.Fatal("first build did not fetch the external module from the local GOPROXY")

@@ -173,6 +173,8 @@ deploy:
 		}
 	}
 	maps.Copy(places, seen)
+	// Those the machine's own environment names are not seen as graft's.
+	places["GOCACHE"], places["GOMODCACHE"] = "a local step", "a local step"
 
 	list := runVariables(t, f)
 	var shared []string
