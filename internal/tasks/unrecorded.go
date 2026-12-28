@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,10 +17,22 @@ var errStackChanged = errors.New("stack changed during the run; not recorded")
 type notRecorded struct {
 	reason string
 	stack  bool
+	head   string // the commit the run started on
 }
 
-func whyNotRecorded(err error) *notRecorded {
-	return &notRecorded{reason: err.Error(), stack: errors.Is(err, errStackChanged)}
+func whyNotRecorded(err error, head string) *notRecorded {
+	return &notRecorded{reason: err.Error(), stack: errors.Is(err, errStackChanged), head: head}
+}
+
+// headNow is the commit of the work tree, "" when it cannot be read: a run
+// without a record goes on.
+func (r *Runner) headNow() string {
+	tree, err := r.content()
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: the commit of this run is unknown: %v\n", err)
+		return ""
+	}
+	return tree.Head
 }
 
 // noteUnrecorded keeps why the failed run of task name left no record, for
@@ -30,12 +43,8 @@ func (r *Runner) noteUnrecorded(name string, why *notRecorded) {
 		if err != nil {
 			return err
 		}
-		tree, err := r.content()
-		if err != nil {
-			return err
-		}
 		return taskcache.StoreUnrecorded(dir, taskcache.Unrecorded{
-			Project: r.project(), Task: name, Time: time.Now(), Head: tree.Head,
+			Project: r.project(), Task: name, Time: time.Now(), Head: why.head,
 			Reason: oneLine(strings.TrimSuffix(why.reason, "; not recorded")), Stack: why.stack,
 		})
 	}()
@@ -59,10 +68,15 @@ func oneLine(text string) string {
 // of the whole task has a record from later. It is "" for none.
 func (l workLine) unrecorded(ctx context.Context, name string, since time.Time) (string, error) {
 	r := l.runner
-	u, found, err := taskcache.LastUnrecorded(l.dir, r.project(), name)
-	if err != nil || !found || !u.Time.After(since) || u.Head != l.head && !l.isAncestor(u.Head, l.head) {
+	runs, err := taskcache.UnrecordedRuns(l.dir, r.project(), name)
+	if err != nil {
 		return "", err
 	}
+	i := slices.IndexFunc(runs, func(u taskcache.Unrecorded) bool { return u.Head == l.head || l.isAncestor(u.Head, l.head) })
+	if i < 0 || !runs[i].Time.After(since) {
+		return "", nil
+	}
+	u := runs[i]
 	later := false
 	err = taskcache.VisitRuns(l.dir, name, r.recordRepo(), func(e taskcache.Entry) bool {
 		later = e.Time.After(u.Time) && len(e.Args) == 0 && l.includes(e)
@@ -71,7 +85,8 @@ func (l workLine) unrecorded(ctx context.Context, name string, since time.Time) 
 	if err != nil || later {
 		return "", err
 	}
-	advice := "run the whole task: " + r.verifyCommand(ctx, name, false)
+	// An earlier pass of this tree in the cache would skip the run.
+	advice := "run the whole task: " + r.verifyCommand(ctx, name, r.Config.Tasks[name].Cache.CanSkip())
 	if u.Stack {
 		advice = r.rebuildHint(ctx) + ", then " + advice
 	}

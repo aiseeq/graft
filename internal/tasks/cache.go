@@ -150,7 +150,8 @@ func (r *Runner) keepResult(ctx context.Context, f *frame, key taskKey, args []s
 		r.forgetPass(ctx, f.task, args)
 	}
 	failed := runErr != nil || f.check != nil && f.check.Result == stats.ResultFail
-	if failed && f.unrecorded != nil && ctx.Err() == nil && r.Config.RecordsRuns(f.task) {
+	// What a rerun repeats is known from the run before it.
+	if failed && f.unrecorded != nil && f.rerun == nil && ctx.Err() == nil && r.Config.RecordsRuns(f.task) {
 		r.noteUnrecorded(f.task, f.unrecorded)
 	}
 	return kept

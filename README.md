@@ -1463,7 +1463,7 @@ not count, nor does a flaky one. `--rerun` of such a task runs the listed tests.
 of the task in this worktree left no record, for instance because
 `verify.stack.check` refused the stack, it says so and why. Rebuild the stack
 with a task of `verify.stack.build` if that was the reason, then run the whole
-task.
+task, with `--no-cache` if its passes are cached.
 
 `rerun.args` holds the arguments that the runner gets at `{args}`: `{package}`
 is the Go package or the Jest or Playwright file, `{test_re}` the escaped name

@@ -2,6 +2,9 @@ package tasks
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +139,35 @@ func TestRerunTellsOfAnUnrecordedFailure(t *testing.T) {
 			p.runTask(failingRun)
 			p.git("checkout", "-q", "-")
 		}, want: []string{none}, not: lost},
+		{name: "here and then on another branch", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+			p.git("checkout", "-qb", "other")
+			p.runTask(failingRun)
+			p.git("checkout", "-q", "-")
+		}, want: []string{lost, "stack of another tree"}},
+		{name: "the branch changed during the run", steps: func(p *recordProject) {
+			p.runTask("git checkout -q --detach && git commit -q --allow-empty -m PROJ-123 && echo Y2 > .git/stack; exit 1\n")
+			p.git("checkout", "-q", "-")
+		}, want: []string{lost}},
+		{name: "a later recorded failure with arguments", steps: func(p *recordProject) {
+			p.write(".git/stack", "Z")
+			p.runTask(failingRun)
+			p.write(".git/stack", "Y")
+			p.record("e2e", 0, stats.ResultFail, []string{"some"}, taskcache.Test{"playwright", "a.spec.ts", "[browser] X"})
+		}, not: lost, plan: 1},
+		{name: "a rerun on another stack", steps: func(p *recordProject) {
+			p.commitAny()
+			p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"playwright", "a.spec.ts", "[browser] X"})
+			p.write("run.sh", failingRun)
+			p.commitAny()
+			p.write(".git/stack", "Z")
+			r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
+			defer r.Close()
+			if err := r.Rerun(p.t.Context(), "e2e", ""); err == nil {
+				p.t.Fatal("the rerun passed")
+			}
+		}, not: lost, plan: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newRecordProject(t, unrecordedStack)
@@ -155,5 +187,37 @@ func TestRerunTellsOfAnUnrecordedFailure(t *testing.T) {
 				t.Errorf("%q in:\n%s", tc.not, got)
 			}
 		})
+	}
+}
+
+// A task whose passes are cached runs again only with --no-cache.
+func TestUnrecordedFailureOfACachedTask(t *testing.T) {
+	p := newRecordProject(t, strings.Replace(unrecordedStack, "cache: {skip: false}", "cache: tree", 1))
+	p.write(".git/stack", "Z")
+	p.runTask(failingRun)
+	if _, got := p.planOf(); !strings.Contains(got, "run the whole task: graft e2e --no-cache") {
+		t.Errorf("a pass in the cache would skip the run:\n%s", got)
+	}
+}
+
+// A run cut short tells nothing of the tests.
+func TestInterruptedRunIsNoUnrecordedFailure(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		p := newRecordProject(t, unrecordedStack)
+		p.commitAny()
+		r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
+		ctx, cancel := context.WithCancel(t.Context())
+		if interrupted {
+			cancel()
+		}
+		f := &frame{task: "e2e", unrecorded: &notRecorded{reason: "PROJ-123", head: r.headNow()}}
+		r.keepResult(ctx, f, taskKey{}, nil, stats.Usage{}, errors.New("failed"))
+		cancel()
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, got := p.planOf(); strings.Contains(got, "is not recorded") == interrupted {
+			t.Errorf("interrupted %t:\n%s", interrupted, got)
+		}
 	}
 }

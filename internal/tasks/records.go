@@ -107,17 +107,17 @@ func (r *Runner) startCheck(ctx context.Context, name string, args []string, pri
 	stack, err := r.stackID(ctx, name)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v. Running for debugging, this run will not count. %s\n", name, err, r.rebuildHint(ctx))
-		return nil, &notRecorded{reason: err.Error(), stack: true}
+		return nil, &notRecorded{reason: err.Error(), stack: true, head: r.headNow()}
 	}
 	check, err := r.checkInputs(ctx, name, args, stack)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: cannot record this run: %v\n", name, err)
-		return nil, whyNotRecorded(err)
+		return nil, whyNotRecorded(err, r.headNow())
 	}
 	if stack == "" && prior.id != "" && prior.id != check.Key {
 		why := r.changedInputs(name, prior, check.start) + " changed before its steps began"
 		fmt.Fprintf(r.Stderr, "graft: %s: %s, not recorded\n", name, why)
-		return nil, &notRecorded{reason: why}
+		return nil, &notRecorded{reason: why, head: check.Head}
 	}
 	return check, nil
 }
@@ -214,7 +214,7 @@ func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use s
 	}
 	if err := r.keepCheck(ctx, f.task, args, c, use); err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", f.task, err)
-		f.unrecorded = whyNotRecorded(err)
+		f.unrecorded = whyNotRecorded(err, c.Head)
 		return false
 	}
 	if f.rerunPriority && c.RerunOf != "" && len(c.RerunMissed) == 0 {

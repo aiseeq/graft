@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
-// Unrecorded is the last failed run of a task in a work tree that left no
-// record, and why.
+// Unrecorded is the last failed run of a task in a work tree on a commit that
+// left no record, and why.
 type Unrecorded struct {
 	Project string    `json:"project"`
 	Task    string    `json:"task"`
@@ -24,11 +25,14 @@ type Unrecorded struct {
 	Stack bool `json:"stack,omitempty"`
 }
 
-func unrecordedName(project, task string) string {
-	return fmt.Sprintf("unrecorded-%x.json", sha256.Sum256([]byte(project+"\x00"+task)))
+// unrecordedPrefix begins the names of the task in the work tree: one for each
+// commit, so that a run on another branch hides none.
+func unrecordedPrefix(project, task string) string {
+	return fmt.Sprintf("unrecorded-%x-", sha256.Sum256([]byte(project+"\x00"+task)))
 }
 
-// StoreUnrecorded replaces what dir has of the task in the work tree.
+// StoreUnrecorded replaces what dir has of the task in the work tree on that
+// commit.
 func StoreUnrecorded(dir string, u Unrecorded) error {
 	data, err := json.Marshal(u)
 	if err != nil {
@@ -37,27 +41,35 @@ func StoreUnrecorded(dir string, u Unrecorded) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("the task cache: %w", err)
 	}
-	if err := atomicfile.Write(filepath.Join(dir, unrecordedName(u.Project, u.Task)), data, 0o600); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, unrecordedPrefix(u.Project, u.Task)+u.Head+".json"), data, 0o600); err != nil {
 		return fmt.Errorf("the unrecorded run of %s: %w", u.Task, err)
 	}
 	return nil
 }
 
-// LastUnrecorded reads it back.
-func LastUnrecorded(dir, project, task string) (Unrecorded, bool, error) {
-	data, err := os.ReadFile(filepath.Join(dir, unrecordedName(project, task)))
-	if errors.Is(err, os.ErrNotExist) {
-		return Unrecorded{}, false, nil
-	}
+// UnrecordedRuns reads those of the task in the work tree, newest first.
+func UnrecordedRuns(dir, project, task string) ([]Unrecorded, error) {
+	files, err := filepath.Glob(filepath.Join(dir, unrecordedPrefix(project, task)+"*.json"))
 	if err != nil {
-		return Unrecorded{}, false, fmt.Errorf("reading the unrecorded run of %s: %w", task, err)
+		return nil, fmt.Errorf("listing the unrecorded runs of %s: %w", task, err)
 	}
-	var u Unrecorded
-	if err := json.Unmarshal(data, &u); err != nil {
-		return Unrecorded{}, false, fmt.Errorf("the unrecorded run of %s: %w", task, err)
+	var runs []Unrecorded
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // pruned since the listing
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading an unrecorded run of %s: %w", task, err)
+		}
+		var u Unrecorded
+		if err := json.Unmarshal(data, &u); err != nil {
+			return nil, fmt.Errorf("an unrecorded run of %s: %s: %w", task, file, err)
+		}
+		if time.Since(u.Time) <= keep {
+			runs = append(runs, u)
+		}
 	}
-	if u.Project != project || u.Task != task || time.Since(u.Time) > keep {
-		return Unrecorded{}, false, nil
-	}
-	return u, true, nil
+	slices.SortFunc(runs, func(a, b Unrecorded) int { return b.Time.Compare(a.Time) })
+	return runs, nil
 }
