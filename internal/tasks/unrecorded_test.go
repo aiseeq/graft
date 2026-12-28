@@ -210,7 +210,7 @@ func TestInterruptedRunIsNoUnrecordedFailure(t *testing.T) {
 		if interrupted {
 			cancel()
 		}
-		f := &frame{task: "e2e", unrecorded: &notRecorded{reason: "PROJ-123", head: r.headNow()}}
+		f := &frame{task: "e2e", unrecorded: r.notRecordedHere(notRecorded{reason: "PROJ-123"})}
 		r.keepResult(ctx, f, taskKey{}, nil, stats.Usage{}, errors.New("failed"))
 		cancel()
 		if err := r.Close(); err != nil {
@@ -219,5 +219,23 @@ func TestInterruptedRunIsNoUnrecordedFailure(t *testing.T) {
 		if _, got := p.planOf(); strings.Contains(got, "is not recorded") == interrupted {
 			t.Errorf("interrupted %t:\n%s", interrupted, got)
 		}
+	}
+}
+
+// The first commit continues the tree that had none.
+func TestUnrecordedFailureBeforeTheFirstCommit(t *testing.T) {
+	p := newRecordProject(t, unrecordedStack)
+	p.commitAny()
+	p.git("update-ref", "-d", "HEAD")
+	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
+	r.noteUnrecorded("e2e", r.notRecordedHere(notRecorded{reason: "another stack"}))
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"unborn", "committed"} {
+		if _, got := p.planOf(); !strings.Contains(got, "another stack") {
+			t.Errorf("%s:\n%s", state, got)
+		}
+		p.commitAny()
 	}
 }

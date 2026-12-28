@@ -399,22 +399,8 @@ func (r *Runner) rerunPlan(ctx context.Context, name, selector string) ([]rerunR
 	if historyErr != nil && failure.Record == nil {
 		return nil, historyErr
 	}
-	var since time.Time
-	if failure.Record != nil {
-		since = failure.Time
-	}
-	lost, err := line.unrecorded(ctx, name, since)
-	if err != nil {
-		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", name, err)
-	}
-	if failure.Record == nil || len(failure.Failed) == 0 {
-		if lost != "" {
-			return nil, fmt.Errorf("%s: no recorded failed tests on this line of work; %s", name, lost)
-		}
-		return nil, fmt.Errorf("%s: no failed tests on this line of work", name)
-	}
-	if lost != "" {
-		fmt.Fprintf(r.Stderr, "graft: %s: these are the failed tests of an earlier run; %s\n", name, lost)
+	if err := line.tellUnrecorded(ctx, name, failure); err != nil {
+		return nil, err
 	}
 	block, err := r.rerunBlockPath(line.dir, name, spec)
 	if err != nil {
@@ -440,6 +426,29 @@ func (r *Runner) rerunPlan(ctx context.Context, name, selector string) ([]rerunR
 		return nil, fmt.Errorf("%s: no unique failed test %q among the first %d reruns (see graft verify)", name, selector, maxReruns)
 	}
 	return plan, nil
+}
+
+// tellUnrecorded tells of a failed run without a record that came after failure.
+// It is an error when failure has no tests to repeat.
+func (l workLine) tellUnrecorded(ctx context.Context, name string, failure taskcache.Entry) error {
+	r := l.runner
+	var since time.Time
+	if failure.Record != nil {
+		since = failure.Time
+	}
+	lost, err := l.unrecorded(ctx, name, since)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", name, err)
+	}
+	switch known := failure.Record != nil && len(failure.Failed) > 0; {
+	case !known && lost != "":
+		return fmt.Errorf("%s: no recorded failed tests on this line of work; %s", name, lost)
+	case !known:
+		return fmt.Errorf("%s: no failed tests on this line of work", name)
+	case lost != "":
+		fmt.Fprintf(r.Stderr, "graft: %s: these are the failed tests of an earlier run; %s\n", name, lost)
+	}
+	return nil
 }
 
 // Rerun snapshots the failure once so one unsuccessful attempt cannot

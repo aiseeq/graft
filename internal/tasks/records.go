@@ -107,12 +107,12 @@ func (r *Runner) startCheck(ctx context.Context, name string, args []string, pri
 	stack, err := r.stackID(ctx, name)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v. Running for debugging, this run will not count. %s\n", name, err, r.rebuildHint(ctx))
-		return nil, &notRecorded{reason: err.Error(), stack: true, head: r.headNow()}
+		return nil, r.notRecordedHere(notRecorded{reason: err.Error(), stack: true})
 	}
 	check, err := r.checkInputs(ctx, name, args, stack)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: cannot record this run: %v\n", name, err)
-		return nil, whyNotRecorded(err, r.headNow())
+		return nil, r.notRecordedHere(notRecorded{reason: err.Error()})
 	}
 	if stack == "" && prior.id != "" && prior.id != check.Key {
 		why := r.changedInputs(name, prior, check.start) + " changed before its steps began"

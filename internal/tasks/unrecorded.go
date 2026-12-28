@@ -15,30 +15,34 @@ var errStackChanged = errors.New("stack changed during the run; not recorded")
 
 // notRecorded is why a run leaves no record.
 type notRecorded struct {
-	reason string
-	stack  bool
-	head   string // the commit the run started on
+	reason  string
+	stack   bool
+	head    string // the commit the run started on
+	headErr error  // why head is unknown
 }
 
 func whyNotRecorded(err error, head string) *notRecorded {
 	return &notRecorded{reason: err.Error(), stack: errors.Is(err, errStackChanged), head: head}
 }
 
-// headNow is the commit of the work tree, "" when it cannot be read: a run
-// without a record goes on.
-func (r *Runner) headNow() string {
+// notRecordedHere is why for a run that starts on the commit of the work tree.
+func (r *Runner) notRecordedHere(why notRecorded) *notRecorded {
 	tree, err := r.content()
 	if err != nil {
-		fmt.Fprintf(r.Stderr, "graft: the commit of this run is unknown: %v\n", err)
-		return ""
+		why.headErr = err
+		return &why
 	}
-	return tree.Head
+	why.head = tree.Head
+	return &why
 }
 
 // noteUnrecorded keeps why the failed run of task name left no record, for
 // --rerun to tell.
 func (r *Runner) noteUnrecorded(name string, why *notRecorded) {
 	err := func() error {
+		if why.headErr != nil {
+			return why.headErr
+		}
 		dir, err := taskcache.Dir()
 		if err != nil {
 			return err
@@ -72,7 +76,10 @@ func (l workLine) unrecorded(ctx context.Context, name string, since time.Time) 
 	if err != nil {
 		return "", err
 	}
-	i := slices.IndexFunc(runs, func(u taskcache.Unrecorded) bool { return u.Head == l.head || l.isAncestor(u.Head, l.head) })
+	i := slices.IndexFunc(runs, func(u taskcache.Unrecorded) bool {
+		// Before the first commit the head is "": every line of the tree follows it.
+		return u.Head == "" || u.Head == l.head || l.isAncestor(u.Head, l.head)
+	})
 	if i < 0 || !runs[i].Time.After(since) {
 		return "", nil
 	}
