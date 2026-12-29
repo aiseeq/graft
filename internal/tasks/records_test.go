@@ -512,6 +512,204 @@ func TestFilteredAfterBaseline(t *testing.T) {
 	}
 }
 
+func TestVerifyNamesTheInputOfAnUnmatchedPass(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	t.Setenv("GOFLAGS", "")
+	oldInput, hadInput := os.LookupEnv("GRAFT_TEST_INPUT")
+	t.Cleanup(func() {
+		if hadInput {
+			_ = os.Setenv("GRAFT_TEST_INPUT", oldInput)
+		} else {
+			_ = os.Unsetenv("GRAFT_TEST_INPUT")
+		}
+	})
+	if err := os.Unsetenv("GRAFT_TEST_INPUT"); err != nil {
+		t.Fatal(err)
+	}
+	p := newRecordProject(t, `verify: {full: [unit]}
+tasks:
+  unit:
+    tests: go
+    cache: {paths: [go.mod, unit_test.go], env: [GRAFT_TEST_INPUT]}
+    run: [[go, test, -json, .]]
+`)
+	p.write("go.mod", "module projectA\n\ngo 1.23\n")
+	p.write("unit_test.go", `package projectA
+import "testing"
+func TestOne(t *testing.T) {}
+func TestTwo(t *testing.T) {}
+`)
+	if _, set := os.LookupEnv("GRAFT_TEST_INPUT"); set {
+		t.Fatal("test input unexpectedly set")
+	}
+	p.run("unit", false, nil)
+	entry := p.records("unit")[0]
+	if !entry.Full {
+		t.Fatal("the run was not full")
+	}
+	if len(entry.Inputs["$GRAFT_TEST_INPUT"]) != 12 {
+		t.Fatalf("input fingerprint = %v", entry.Inputs)
+	}
+	files, err := os.ReadDir(mustTaskCacheDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if !strings.HasPrefix(file.Name(), "run-") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(mustTaskCacheDir(t), file.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "secret-value") {
+			t.Fatalf("cache entry exposes input value: %s", data)
+		}
+	}
+	t.Setenv("GRAFT_TEST_INPUT", "secret-value")
+	got := p.verify(true)
+	if !strings.Contains(got, "$GRAFT_TEST_INPUT") || strings.Contains(got, "secret-value") {
+		t.Fatalf("verify output = %q", got)
+	}
+	r := NewRunner(p.root, p.cfg, &bytes.Buffer{}, &bytes.Buffer{})
+	missing, err := r.FullMissing(t.Context())
+	if closeErr := r.Close(); err != nil || closeErr != nil || !strings.Contains(strings.Join(missing, "\n"), "$GRAFT_TEST_INPUT") {
+		t.Fatalf("full refusal = %v, err %v, close %v", missing, err, closeErr)
+	}
+	if err := os.Unsetenv("GRAFT_TEST_INPUT"); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.verify(true); !strings.Contains(got, "unit: pass") {
+		t.Fatalf("original input did not pass: %s", got)
+	}
+}
+
+func mustTaskCacheDir(t *testing.T) string {
+	t.Helper()
+	dir, err := taskcache.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestVerifyNamesNoRunOfAnotherTree(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	p := newRecordProject(t, `verify: {full: [unit]}
+tasks:
+  unit: {cache: {env: [GRAFT_TEST_INPUT]}, run: [[true]]}
+`)
+	t.Setenv("GRAFT_TEST_INPUT", "current")
+	r := NewRunner(p.root, p.cfg, &bytes.Buffer{}, &bytes.Buffer{})
+	defer r.Close()
+	tree, err := r.content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := r.cacheKeyOn(t.Context(), "unit", nil, tree, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := r.wholeTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := mustTaskCacheDir(t)
+	for i, tc := range []struct {
+		content string
+		full    bool
+		args    []string
+		result  string
+	}{
+		{content: whole + "other", full: true, result: stats.ResultPass},
+		{content: whole, result: stats.ResultPass},
+		{content: whole, full: true, args: []string{"-run=TestOne"}, result: stats.ResultPass},
+		{content: whole, full: true, result: stats.ResultFail},
+	} {
+		parts := make(map[string]string, len(key.parts))
+		for part, sum := range key.parts {
+			parts[part] = sum
+		}
+		parts["definition"] = fmt.Sprintf("different-%d", i)
+		e := taskcache.Entry{Project: r.project(), Task: "unit", Time: time.Now().Add(time.Duration(i) * time.Second), Parts: parts,
+			Record: &taskcache.Record{Repo: r.recordRepo(), Key: fmt.Sprintf("foreign-%d", i), Content: tc.content, Full: tc.full, Args: tc.args, Result: tc.result}}
+		if err := taskcache.Store(dir, e.Record.Key, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := p.verify(true); !strings.Contains(got, "unit: no pass on this tree") || strings.Contains(got, "another task definition") {
+		t.Fatalf("verify output = %q", got)
+	}
+}
+
+// A task that failed on this tree says so, not that it has no pass.
+func TestVerifyShowsAFailureWithoutTheUnmatchedPass(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	p := newRecordProject(t, `verify: {full: [unit]}
+tasks:
+  unit: {cache: {env: [GRAFT_TEST_INPUT]}, run: [[sh, -c, 'test -z "$GRAFT_TEST_INPUT"']]}
+`)
+	t.Setenv("GRAFT_TEST_INPUT", "")
+	p.run("unit", false, nil)
+	t.Setenv("GRAFT_TEST_INPUT", "x")
+	if got := p.verify(true); !strings.Contains(got, "unit: no pass on this tree: the full run of ") || !strings.Contains(got, "another $GRAFT_TEST_INPUT") {
+		t.Fatalf("before the failure: %s", got)
+	}
+	var out bytes.Buffer
+	r := NewRunner(p.root, p.cfg, &out, &out)
+	r.GraftVersion = "1.0.0"
+	if err := r.Run(t.Context(), "unit", nil); err == nil {
+		t.Fatal("the task passed")
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.verify(true); !strings.Contains(got, "unit: fail at ") || strings.Contains(got, "no pass on this tree") {
+		t.Fatalf("after the failure: %s", got)
+	}
+}
+
+func TestVerifyReadsRecordsWithoutInputs(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	p := newRecordProject(t, `verify: {full: [unit]}
+tasks:
+  unit: {cache: {env: [GRAFT_TEST_INPUT]}, run: [[true]]}
+`)
+	t.Setenv("GRAFT_TEST_INPUT", "new")
+	r := NewRunner(p.root, p.cfg, &bytes.Buffer{}, &bytes.Buffer{})
+	defer r.Close()
+	tree, err := r.content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := r.cacheKeyOn(t.Context(), "unit", nil, tree, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := r.wholeTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := taskcache.Entry{Project: r.project(), Task: "unit", Time: time.Now(), Parts: key.parts,
+		Record: &taskcache.Record{Repo: r.recordRepo(), Key: key.id, Content: whole, Full: true, Result: stats.ResultPass}}
+	if err := taskcache.Store(mustTaskCacheDir(t), key.id, e); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.verify(true); !strings.Contains(got, "unit: pass") {
+		t.Fatalf("old record did not count: %s", got)
+	}
+	key, err = r.cacheKeyOn(t.Context(), "unit", nil, tree, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.id = "different-key"
+	key.parts["inputs"] = "different"
+	why, err := r.otherInputsPass(mustTaskCacheDir(t), "unit", key, whole)
+	if err != nil || !strings.Contains(why, "another set of inputs") {
+		t.Fatalf("old record explanation = %q, err %v", why, err)
+	}
+}
+
 func TestReviewSkippedGoSubtests(t *testing.T) {
 	p := goReportProject(t)
 	run := func(n int) *taskcache.Record {

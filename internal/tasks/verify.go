@@ -348,7 +348,19 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 		if err != nil {
 			return nil, err
 		}
-		if !r.showRuns(out, name, line.whole, runs, full) {
+		if shown, ok := r.showRuns(out, name, line.whole, runs, full); !ok {
+			if !shown {
+				other, err := r.otherInputsPass(dir, name, key, line.whole)
+				if err != nil {
+					return nil, err
+				}
+				none := "no pass on this tree"
+				if other != "" {
+					none += ": " + other
+					why = cmp.Or(why, none)
+				}
+				fmt.Fprintf(out, "%s: %s\n", name, none)
+			}
 			missing, unread[name] = append(missing, name), why
 		} else if required && slices.ContainsFunc(runs, func(e taskcache.Entry) bool {
 			return e.Content == line.whole && len(e.Skipped) > 0
@@ -362,6 +374,42 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 		delete(unread, n.task)
 	}
 	return next, err
+}
+
+// otherInputsPass tells how the last full pass of task name on this content
+// differs from a run now, "" when there is none or it does not differ.
+func (r *Runner) otherInputsPass(dir, name string, key taskKey, content string) (string, error) {
+	var last taskcache.Entry
+	err := taskcache.VisitRuns(dir, name, r.recordRepo(), func(e taskcache.Entry) bool {
+		if !e.Full || e.Result != stats.ResultPass || e.Content != content || len(e.Args) != 0 || e.Key == key.id {
+			return true
+		}
+		last = e
+		return false
+	})
+	if err != nil || last.Record == nil {
+		return "", err
+	}
+	var differs []string
+	for _, part := range taskcache.ChangedParts(last.Parts, key.parts) {
+		switch part {
+		case "inputs":
+			names := ""
+			// A record of an older graft does not name them.
+			if len(last.Inputs) > 0 {
+				names = strings.Join(changedInputNames(last.Inputs, inputFingerprints(key.inputs)), ", ")
+			}
+			differs = append(differs, "another "+cmp.Or(names, "set of inputs"))
+		case "definition":
+			differs = append(differs, "another task definition")
+		case "graft":
+			differs = append(differs, "another graft")
+		}
+	}
+	if len(differs) == 0 {
+		return "", nil
+	}
+	return "the full run of " + last.Time.Local().Format("2006-01-02 15:04") + " had " + strings.Join(differs, " and "), nil
 }
 
 // verifiedRuns are the runs of task name under key that verify judges: the
@@ -418,7 +466,9 @@ func (r *Runner) verifyTasks() []string {
 	return names
 }
 
-func (r *Runner) showRuns(out io.Writer, name, whole string, runs []taskcache.Entry, full bool) bool {
+// showRuns prints the last of the runs that tell of this tree, if there is one.
+// ok is whether the task needs no other run.
+func (r *Runner) showRuns(out io.Writer, name, whole string, runs []taskcache.Entry, full bool) (shown, ok bool) {
 	var current []taskcache.Entry
 	for _, e := range runs {
 		if len(e.Args) == 0 && (!full || e.Content == whole) {
@@ -426,15 +476,14 @@ func (r *Runner) showRuns(out io.Writer, name, whole string, runs []taskcache.En
 		}
 	}
 	if !r.Config.CheckingTask(name) && (len(current) == 0 || current[0].Result != stats.ResultFail) {
-		return true
+		return false, true
 	}
 	if len(current) == 0 {
-		fmt.Fprintf(out, "%s: no pass on this tree\n", name)
-		return false
+		return false, false
 	}
 	e := current[0]
 	r.showRun(out, name, e, full)
-	ok := e.Full && e.Result == stats.ResultPass && (!full || len(e.Flaky) == 0)
+	ok = e.Full && e.Result == stats.ResultPass && (!full || len(e.Flaky) == 0)
 	if full && ok {
 		failed, total := 0, 0
 		for _, v := range current {
@@ -449,7 +498,7 @@ func (r *Runner) showRuns(out io.Writer, name, whole string, runs []taskcache.En
 			fmt.Fprintf(out, "  %s failed on this tree before it passed (%d of %d full runs)\n", name, failed, total)
 		}
 	}
-	return ok
+	return true, ok
 }
 
 // showRun prints the run e of task name with the tests that did not pass in it.

@@ -446,12 +446,7 @@ func (r *Runner) changedInputs(name string, before, after taskKey) string {
 		}
 		var inputs []string
 		if part == "inputs" {
-			for _, input := range slices.Sorted(maps.Keys(after.inputs)) {
-				// One that was not there is new to the key.
-				if sum, was := before.inputs[input]; !was || sum != after.inputs[input] {
-					inputs = append(inputs, input)
-				}
-			}
+			inputs = changedInputNames(before.inputs, after.inputs)
 		}
 		if len(inputs) == 0 {
 			inputs = []string{"its " + part}
@@ -469,6 +464,32 @@ func (r *Runner) changedInputs(name string, before, after taskKey) string {
 		return "the tree"
 	}
 	return strings.Join(named, ", ")
+}
+
+func changedInputNames(before, after map[string]string) []string {
+	var changed []string
+	for _, input := range slices.Sorted(maps.Keys(before)) {
+		if sum, exists := after[input]; !exists || sum != before[input] {
+			changed = append(changed, input)
+		}
+	}
+	for _, input := range slices.Sorted(maps.Keys(after)) {
+		if _, exists := before[input]; !exists {
+			changed = append(changed, input)
+		}
+	}
+	return changed
+}
+
+func inputFingerprints(inputs map[string]string) map[string]string {
+	fingerprints := make(map[string]string, len(inputs))
+	for name, sum := range inputs {
+		if len(sum) > 12 {
+			sum = sum[:12]
+		}
+		fingerprints[name] = sum
+	}
+	return fingerprints
 }
 
 func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (taskKey, error) {

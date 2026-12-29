@@ -55,6 +55,8 @@ type Entry struct {
 	CoveredBy string `json:"covered_by,omitempty"`
 	// Parts are hashes of the components of the key, used to explain a miss.
 	Parts map[string]string `json:"parts,omitempty"`
+	// Inputs are short hashes of named inputs, never their values.
+	Inputs map[string]string `json:"input_fingerprints,omitempty"`
 }
 
 // Dir is where the passes are kept, under the user's cache directory.

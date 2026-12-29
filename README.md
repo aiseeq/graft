@@ -1439,6 +1439,8 @@ filter makes a run partial: `-run`, `-skip` or `-short` of Go, also in
 inside a wrapper script or a runner's config. A test that failed and passed on
 a retry inside the run counts against it. Packages that `go test` answered from
 its cache count, and the report says how many there were.
+When a task has no such run, but passed on the same content with other inputs,
+another definition or another graft, the report names what differs.
 
 **Named tasks.** `graft verify unit e2e` exits 0 only if each named task has
 passed, run without arguments, on the inputs and the stack it has now, and no

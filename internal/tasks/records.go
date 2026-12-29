@@ -263,6 +263,7 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 	}
 	e := r.cacheEntry(name)
 	e.Record, e.Parts = &c.Record, key.parts
+	e.Inputs = inputFingerprints(key.inputs)
 	e.WallS, e.UserS, e.SysS = use.Wall.Seconds(), use.User.Seconds(), use.Sys.Seconds()
 	return taskcache.Store(dir, key.id, e)
 }
