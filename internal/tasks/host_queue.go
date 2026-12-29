@@ -35,6 +35,9 @@ const (
 	// placedUnseen is how long a placed task counts beside the queue: one sent
 	// to the host stands in no queue while its tree is on the way.
 	placedUnseen = 15 * time.Second
+	// loadShows is when the 1-minute load average shows most of the load of a
+	// task placed here.
+	loadShows = time.Minute
 	// askedCostsMax bounds the commands of a task the host is asked the cost of.
 	askedCostsMax = 40
 	// partStaysHere is why a part of a task the queues left here stays with it.
@@ -285,7 +288,8 @@ func placedCost(commands []placedCommand, onHost []stats.CostForecast) (own, who
 // both with the tasks placed a moment ago, and records the choice for a task
 // whose own commands cost own there, and all of whose work costs whole here.
 // One inside an admitted task would start here at once, past the queue and the
-// load: it stays only on a machine with neither.
+// load: it stays only on a machine with neither, where nothing was placed
+// until the load shows it.
 func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole float64, inside bool) (why string, retErr error) {
 	ctx, cancel := context.WithTimeout(ctx, hostQueueTimeout)
 	defer cancel()
@@ -306,19 +310,24 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 	if err != nil {
 		return "", err
 	}
-	hostCoreS, hereCoreS := host.coreS(), 0.0
+	hostCoreS, hereCoreS, quiet := host.coreS(), 0.0, true
 	for _, ticket := range tickets {
 		if ticket.Alive {
 			hereCoreS += ticketCost(ticket.CoreS)
+			quiet = false
 		}
 	}
 	next := placedTask{At: time.Now(), Host: r.remoteHeavy.Host, CoreS: own}
 	placed := recentlyPlaced(path, next.At)
 	for _, p := range placed {
-		switch p.Host {
-		case "":
-			hereCoreS += p.CoreS
-		case r.remoteHeavy.Host:
+		unseen := next.At.Sub(p.At) < placedUnseen
+		switch {
+		case p.Host == "":
+			quiet = false
+			if unseen {
+				hereCoreS += p.CoreS
+			}
+		case p.Host == r.remoteHeavy.Host && unseen:
 			hostCoreS += p.CoreS
 		}
 	}
@@ -329,7 +338,7 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 		if err != nil {
 			return "", fmt.Errorf("reading the load: %w", err)
 		}
-		stays = hereCoreS == 0 && 2*load <= float64(cpucount.Physical())
+		stays = quiet && 2*load <= float64(cpucount.Physical())
 	}
 	if stays {
 		next.Host, next.CoreS = "", whole
@@ -357,7 +366,7 @@ func recentlyPlaced(path string, now time.Time) []placedTask {
 		return nil
 	}
 	for _, p := range all {
-		if age := now.Sub(p.At); age >= 0 && age < placedUnseen {
+		if age := now.Sub(p.At); age >= 0 && age < loadShows {
 			recent = append(recent, p)
 		}
 	}

@@ -71,6 +71,16 @@ func loadHere(t *testing.T, load float64) {
 	t.Setenv(loadavg.FileEnv, path)
 }
 
+// placedBefore records a task left on this machine some time ago.
+func placedBefore(t *testing.T, ago time.Duration, coreS float64) {
+	t.Helper()
+	path, err := LoadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(filepath.Dir(path), "placed.json"), fmt.Sprintf(`[{"at":%q,"core_s":%g}]`, time.Now().Add(-ago).Format(time.RFC3339Nano), coreS))
+}
+
 // TestQueuedWorkChoosesTheMachine: neither machine gets a task that can go to
 // both while it has more than ten minutes queued and the other one is idle.
 func TestQueuedWorkChoosesTheMachine(t *testing.T) {
@@ -107,6 +117,14 @@ func TestQueuedWorkChoosesTheMachine(t *testing.T) {
 		"inside an admitted task, load here": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
 			t.Setenv(AdmittedEnv, "1")
 			loadHere(t, float64(cpucount.Physical()))
+		}},
+		"inside an admitted task, a part of unknown cost just left here": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, r *Runner, _ *config.Task) {
+			r.heavy = 1
+			loadHere(t, 0)
+			placedBefore(t, 30*time.Second, 0)
+		}},
+		"a task left here half a minute ago": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
+			placedBefore(t, 30*time.Second, 90000)
 		}},
 		"without a heavy mark": {host: 11, says: "heavy, on hostA", setup: func(_ *testing.T, _ *Runner, task *config.Task) {
 			task.Heavy = false
@@ -345,7 +363,7 @@ func TestPlacedTaskIsForgotten(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "placed.json")
 	now := time.Now()
 	writeTestFile(t, path, fmt.Sprintf(`[{"at":%q,"host":"hostA","core_s":5},{"at":%q,"host":"hostA","core_s":7},{"at":%q,"core_s":9}]`,
-		now.Add(-placedUnseen).Format(time.RFC3339Nano), now.Add(-time.Second).Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano)))
+		now.Add(-loadShows).Format(time.RFC3339Nano), now.Add(-time.Second).Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano)))
 	if got := recentlyPlaced(path, now); len(got) != 1 || got[0].CoreS != 7 {
 		t.Errorf("recently placed = %v, want the one of 7 core seconds", got)
 	}
