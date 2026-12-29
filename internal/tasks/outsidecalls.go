@@ -117,7 +117,11 @@ func (c *callReader) leavesTree(program string, args []string, offset int) strin
 				}
 				return c.in(c.name + " names " + path + ", outside the work tree, which " + base + " may write")
 			}
-			if _, why := c.readInput(abs, path, false); why != "" {
+			read := c.readOther
+			if base == "go" && !strings.HasSuffix(word, ".go") {
+				read = c.readInput // -overlay
+			}
+			if _, why := read(abs, path, false); why != "" {
 				return c.in(why)
 			}
 		}
@@ -169,7 +173,7 @@ func readsArgument(base string, args []string, i int) bool {
 func (c *callReader) readPath(word string, dirs workDirs) string {
 	for _, path := range dirs.paths(word) {
 		if outsideTree(c.r.Root, path) != "" {
-			if _, why := c.readInput(path, word, false); why != "" {
+			if _, why := c.readOther(path, word, false); why != "" {
 				return c.in(why)
 			}
 		}

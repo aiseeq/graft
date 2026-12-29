@@ -1280,6 +1280,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs, guard, outside)
 	if outside {
 		r.hostLists[remote].outside = ctx // hostCtx may be cancelled by the queue coordinator
+		fmt.Fprintf(r.Stderr, "graft: the step's output comes when it ends: %s first checks the directories of its files from outside the tree\n", r.remoteHeavy.Host)
 	}
 	if controlled {
 		if r.remoteControls == nil {

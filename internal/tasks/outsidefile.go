@@ -29,6 +29,9 @@ type stepInputs struct {
 	refs  []outsideReference
 	files map[string]string // absolute path -> SHA-256 at placement
 	size  int64
+	// Something other than go's -overlay reads an outside file. It may need
+	// a neighbour that stayed here, so its failure there proves nothing.
+	beyondOverlay bool
 }
 
 type outsideReference struct {
@@ -44,8 +47,16 @@ func (s *scriptScan) reference(name, word, path string) {
 }
 
 func (s *scriptScan) input(path string) string {
-	_, why := s.readInput(path, path, false)
+	_, why := s.readOther(path, path, false)
 	return why
+}
+
+// readOther is readInput for a reader other than go's -overlay.
+func (s *scriptScan) readOther(path, word string, keep bool) ([]byte, string) {
+	if s.inputs != nil && !pathWithin(filepath.Clean(path), s.r.Root) {
+		s.inputs.beyondOverlay = true
+	}
+	return s.readInput(path, word, keep)
 }
 
 // readInput hashes the very bytes inspected as code or an overlay. Data
@@ -346,7 +357,7 @@ func (in *stepInputs) hostInputs(root string, trees []string) (paths, words []st
 			return nil, nil, err
 		}
 		words = append(words, "/usr/bin/python3", "-I", "-S", "-c", outsideHostCheck,
-			home, os.TempDir(), os.Getenv("CLAUDE_CODE_TMPDIR"), strconv.Itoa(len(paths)))
+			home, os.TempDir(), os.Getenv("CLAUDE_CODE_TMPDIR"), yesNo(in.beyondOverlay), strconv.Itoa(len(paths)))
 		words = append(words, paths...)
 	}
 	return paths, words, nil

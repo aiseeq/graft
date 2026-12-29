@@ -1242,7 +1242,7 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 	var err error
 	if outside {
 		var why string
-		data, why = s.readInput(path, path, true)
+		data, why = s.readOther(path, path, true)
 		if why != "" {
 			return why
 		}

@@ -67,7 +67,7 @@ def snapshot(roots, parents, scratch):
 
 
 def run():
-    home, tmp, extra, count, *args = sys.argv[1:]
+    home, tmp, extra, retry_failure, count, *args = sys.argv[1:]
     directories = {os.path.dirname(p) for p in args[:int(count)]}
     command = args[int(count):]
     excluded = {"/", "/home", "/tmp", "/var/tmp", os.path.expanduser("~"),
@@ -98,7 +98,7 @@ def run():
                 for path in sorted(before.keys() | after.keys()):
                     if before.get(path) != after.get(path):
                         return code, "changed a path near an outside input: " + ascii(path)
-                if code:
+                if code and retry_failure == "yes":
                     return code, "failed with read-only inputs from outside the tree"
         except Exception:
             if not interrupted:
@@ -107,7 +107,9 @@ def run():
             stream.seek(0)
             shutil.copyfileobj(stream, dest.buffer)
             dest.flush()
-        return 128-code if code < 0 else code, "signal" if interrupted else "ok"
+        if interrupted:
+            return 128-code if code < 0 else code, "signal"
+        return code, "failed" if code else "ok"
 
 
 try:
