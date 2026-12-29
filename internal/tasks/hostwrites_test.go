@@ -758,7 +758,7 @@ func TestExecHeavyWritingNothingStaysOnHost(t *testing.T) {
 	p := newPCFirst(t)
 	var stdout, stderr bytes.Buffer
 	r := p.runner(&config.Config{}, &stdout, &stderr)
-	script := `echo clean; d=__pycache__; mkdir -p "$d"; echo > "$d/m.pyc"; f=.eslintcache; echo > "$f"; printf 'note\036' >&2`
+	script := `echo clean; d=__pycache__; mkdir -p "$d"; echo > "$d/m.pyc"; f=.eslintcache; echo > "$f"; f=tsconfig.tsbuildinfo; echo > "$f"; printf 'note\036' >&2`
 	if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", script}, true, false); err != nil {
 		t.Fatalf("exec: %v\n%s", err, stderr.String())
 	}

@@ -40,8 +40,9 @@ const WhyHostChangedHere = "changed files on the host that changed here meanwhil
 const WhyHostListCut = "its list of changed files did not come whole: "
 
 // hostWroteRule changes when steps remembered as writing on the host should
-// be tried there again: since 1 a file put back as it was is no write.
-const hostWroteRule = 1
+// be tried there again: since 1 a file put back as it was is no write, since 2
+// the *.tsbuildinfo of tsc is a cache.
+const hostWroteRule = 2
 
 // hostGitRule changes when previously recorded Git lookups should be tried again.
 const hostGitRule = 3
@@ -315,7 +316,7 @@ find_tree() {
     [ -n "$git_index" ] || continue
     set -- "$@" -o -path "$git_index"
   done <"$git_indexes"
-  set -- "$@" \) -prune -o ! -name .eslintcache
+  set -- "$@" \) -prune -o ! -name .eslintcache ! -name '*.tsbuildinfo'
   if [ "$mode" = changed ]; then
     find "$root" "$@" ! -type d -cnewer "$m" -print -path "*$nl*" -printf '` + hostLineBreakNote + `\n'
   else

@@ -660,7 +660,8 @@ part of the task writes, make that part a task of its own.
   regular files and 256 MiB are compared by type, permissions, size and SHA-256.
   If such a file has changed here meanwhile, the step runs here this once.
 - Tool caches do not count: `__pycache__`, `.pytest_cache`, `.mypy_cache`,
-  `.ruff_cache`, `node_modules/.cache` and `.eslintcache`.
+  `.ruff_cache`, `node_modules/.cache`, `.eslintcache` and the `*.tsbuildinfo`
+  of an incremental `tsc`.
 - Writes outside the tree, and permission changes of a directory, are not
   noticed. A task with `remote: true`, and any task of a project's own
   `remote_heavy`, is not checked.
