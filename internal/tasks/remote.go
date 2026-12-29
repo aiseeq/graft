@@ -162,24 +162,8 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	if r.keptWhole() {
 		return stay(partStaysHere)
 	}
-	if !r.remoteAsked {
-		r.remoteAsked = true
-		r.remoteDown = r.remoteUp(ctx)
-	}
-	// A stop during the check says nothing about the host.
-	if err := ctx.Err(); err != nil {
-		r.remoteAsked, r.remoteDown = false, ""
-		return false, "", err
-	}
-	if r.remoteDown != "" {
-		if r.userRemote {
-			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, rh.Host, r.remoteDown)
-			if err := r.journalRemoteBroken(name, r.remoteDown); err != nil {
-				return false, "", err
-			}
-			return false, rh.Host + " path broken: " + r.remoteDown, nil
-		}
-		return stay(rh.Host + " did not answer (" + r.remoteDown + ")")
+	if handled, remote, here, err := r.remoteAvailability(ctx, name, rh, stay); handled {
+		return remote, here, err
 	}
 	if why := r.hostTestDBDown(ctx, t); why != "" {
 		if err := ctx.Err(); err != nil {
@@ -198,6 +182,30 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	}
 	r.sayRemote(name, rh.Host)
 	return true, "", nil
+}
+
+func (r *Runner) remoteAvailability(ctx context.Context, name string, rh *config.RemoteHeavy, stay func(string) (bool, string, error)) (bool, bool, string, error) {
+	if !r.remoteAsked {
+		r.remoteAsked = true
+		r.remoteDown = r.remoteUp(ctx)
+	}
+	// A stop during the check says nothing about the host.
+	if err := ctx.Err(); err != nil {
+		r.remoteAsked, r.remoteDown = false, ""
+		return true, false, "", err
+	}
+	if r.remoteDown == "" {
+		return false, false, "", nil
+	}
+	if !r.userRemote {
+		remote, here, err := stay(rh.Host + " did not answer (" + r.remoteDown + ")")
+		return true, remote, here, err
+	}
+	fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, rh.Host, r.remoteDown)
+	if err := r.journalRemoteBroken(name, r.remoteDown); err != nil {
+		return true, false, "", err
+	}
+	return true, false, rh.Host + " path broken: " + r.remoteDown, nil
 }
 
 // sayRemote says that a heavy task runs on the host of remote_heavy.
@@ -1252,6 +1260,33 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		linkArgs = append(linkArgs, strconv.Itoa(len(worktreeLinks)))
 		linkArgs = append(linkArgs, worktreeLinks...)
 	}
+	dir, env, guard, outside := r.remoteInputs(cmd, t, command, key, flagged, glintTrees, worktreeLinks)
+	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs, guard, outside)
+	if outside {
+		r.hostLists[remote].outside = ctx // hostCtx may be cancelled by the queue coordinator
+		fmt.Fprintf(r.Stderr, "graft: the step's output comes when it ends: %s first checks the directories of its files from outside the tree\n", r.remoteHeavy.Host)
+	}
+	if controlled {
+		if r.remoteControls == nil {
+			r.remoteControls = make(map[*exec.Cmd]*workerControl)
+		}
+		r.remoteControls[remote] = control
+	}
+	if statusPath != "" || controlled {
+		r.setRemoteStatusPath(remote, statusPath)
+	}
+	remote.Dir, remote.Env = dir, env
+	if r.snapshot != nil {
+		// The host reads the clone through the client (cloneOwnerFile).
+		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)
+	}
+	proc.StopOnCancel(remote, proc.StopGrace, func(err error) {
+		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)
+	})
+	return remote
+}
+
+func (r *Runner) remoteInputs(cmd *exec.Cmd, t *config.Task, command []string, key string, flagged, glintTrees, worktreeLinks []string) (string, []string, []string, bool) {
 	dir, env := r.Root, append(asksGo(cmd.Environ()), key)
 	for _, name := range flagged {
 		// The name as given: FOO and foo are two variables here.
@@ -1276,30 +1311,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			guard = []string{"sh", "-c", `printf '\036graft-glint-input:outside files not sent\n' >&2; exit 1`, "graft-outside"}
 		}
 	}
-	outside := len(paths) > 0 && err == nil
-	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs, guard, outside)
-	if outside {
-		r.hostLists[remote].outside = ctx // hostCtx may be cancelled by the queue coordinator
-		fmt.Fprintf(r.Stderr, "graft: the step's output comes when it ends: %s first checks the directories of its files from outside the tree\n", r.remoteHeavy.Host)
-	}
-	if controlled {
-		if r.remoteControls == nil {
-			r.remoteControls = make(map[*exec.Cmd]*workerControl)
-		}
-		r.remoteControls[remote] = control
-	}
-	if statusPath != "" || controlled {
-		r.setRemoteStatusPath(remote, statusPath)
-	}
-	remote.Dir, remote.Env = dir, env
-	if r.snapshot != nil {
-		// The host reads the clone through the client (cloneOwnerFile).
-		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)
-	}
-	proc.StopOnCancel(remote, proc.StopGrace, func(err error) {
-		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)
-	})
-	return remote
+	return dir, env, guard, len(paths) > 0 && err == nil
 }
 
 // hostRun is the command that runs argv of dir on the host, run_git for a step that

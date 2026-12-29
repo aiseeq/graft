@@ -679,28 +679,11 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		return err
 	}
 	why := w.glintInput
-	if w.outside != nil {
-		code := cmd.ProcessState.ExitCode()
-		if w.outside.Err() != nil || code < 0 || w.outsideResult == "signal" ||
-			r.remoteBrokenReason != "" || r.remoteBusyReason != "" || r.remoteStatusBlocksFallback {
+	if outsideWhy, outsideDone := r.outsideHostReason(cmd, w); outsideDone {
+		if outsideWhy == "" {
 			return err
 		}
-		if why == "" {
-			switch w.outsideResult {
-			case "":
-				if code > shellSignal && code <= shellSignal+64 {
-					return err
-				}
-				why = "did not finish checking paths near outside inputs"
-			case "failed": // go's own verdict on files that all went along
-			case "ok":
-				if code != 0 {
-					why = "failed with read-only inputs from outside the tree"
-				}
-			default:
-				why = w.outsideResult
-			}
-		}
+		why = outsideWhy
 	}
 	if why == "" {
 		w.settle(r.Root)
@@ -724,6 +707,40 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	}
 	r.rememberHostWrote(r.runningHostWroteKey(source, task), why)
 	return errors.Join(err, errHostWrote)
+}
+
+func (r *Runner) outsideHostReason(cmd *exec.Cmd, w *hostWrites) (string, bool) {
+	if w.outside == nil {
+		return "", false
+	}
+	code := cmd.ProcessState.ExitCode()
+	if w.outside.Err() != nil || code < 0 || w.outsideResult == "signal" ||
+		r.remoteBrokenReason != "" || r.remoteBusyReason != "" || r.remoteStatusBlocksFallback {
+		return "", true
+	}
+	if w.glintInput != "" {
+		return w.glintInput, true
+	}
+	return outsideResultReason(w.outsideResult, code)
+}
+
+func outsideResultReason(result string, code int) (string, bool) {
+	switch result {
+	case "":
+		if code > shellSignal && code <= shellSignal+64 {
+			return "", true
+		}
+		return "did not finish checking paths near outside inputs", true
+	case "failed": // go's own verdict on files that all went along
+		return "", false
+	case "ok":
+		if code != 0 {
+			return "failed with read-only inputs from outside the tree", true
+		}
+		return "", false
+	default:
+		return result, true
+	}
 }
 
 // why is the here reason of a step that repeats, after settle. A tree write

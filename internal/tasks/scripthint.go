@@ -60,21 +60,12 @@ func (r *Runner) singleLogCommand(t *config.Task, dir string) string {
 		return ""
 	}
 	tree, err := parseShell(args[2])
-	if err != nil || len(tree.file.Stmts) != 1 {
+	//nolint:error-masking,silent-error-handling // invalid shell text cannot produce a safe hint
+	if err != nil {
 		return ""
 	}
-	stmt := tree.file.Stmts[0]
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || stmt.Background || stmt.Negated || stmt.Coprocess || len(call.Args) == 0 || len(stmt.Redirs) == 0 {
-		return ""
-	}
-	out := stmt.Redirs[0]
-	if out.Op != syntax.RdrOut || out.N != nil || offsetOf(out) < int(call.End().Offset()) {
-		return ""
-	}
-	// 2>&1 following >file must stay inside bash. Moving it to graft
-	// would mix graft's own diagnostics into the log.
-	if len(stmt.Redirs) > 2 || len(stmt.Redirs) == 2 && tree.source(stmt.Redirs[1]) != "2>&1" {
+	out, ok := singleLogShape(tree)
+	if !ok {
 		return ""
 	}
 	raw := tree.source(out.Word)
@@ -92,7 +83,7 @@ func (r *Runner) singleLogCommand(t *config.Task, dir string) string {
 	if info, err := os.Lstat(abs); err == nil && !info.Mode().IsRegular() || err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
-	if info, err := os.Stat(filepath.Dir(abs)); err != nil || !info.IsDir() {
+	if !outputDirectory(filepath.Dir(abs)) {
 		return ""
 	}
 	argv := slices.Clone(args)
@@ -103,6 +94,32 @@ func (r *Runner) singleLogCommand(t *config.Task, dir string) string {
 		return ""
 	}
 	return r.execLine(argv) + " > " + envs.Quote(path)
+}
+
+func singleLogShape(tree *shellTree) (*syntax.Redirect, bool) {
+	if len(tree.file.Stmts) != 1 {
+		return nil, false
+	}
+	stmt := tree.file.Stmts[0]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || stmt.Background || stmt.Negated || stmt.Coprocess || len(call.Args) == 0 || len(stmt.Redirs) == 0 {
+		return nil, false
+	}
+	out := stmt.Redirs[0]
+	if out.Op != syntax.RdrOut || out.N != nil || offsetOf(out) < int(call.End().Offset()) {
+		return nil, false
+	}
+	// 2>&1 following >file must stay inside bash. Moving it to graft
+	// would mix graft's own diagnostics into the log.
+	if len(stmt.Redirs) > 2 || len(stmt.Redirs) == 2 && tree.source(stmt.Redirs[1]) != "2>&1" {
+		return nil, false
+	}
+	return out, true
+}
+
+func outputDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // scriptTextCommand gives the shell its script as text when the file
@@ -120,7 +137,11 @@ func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 		path = filepath.Join(dir, path)
 	}
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || outsideTree(r.Root, path) == "" || outsidePrivate(path) != "" || outsidePrivate(resolved) != "" {
+	//nolint:error-masking,silent-error-handling // an unresolved script cannot produce a safe hint
+	if err != nil {
+		return ""
+	}
+	if outsideTree(r.Root, path) == "" || outsidePrivate(path) != "" || outsidePrivate(resolved) != "" {
 		return ""
 	}
 	text, ok := argumentText(path)

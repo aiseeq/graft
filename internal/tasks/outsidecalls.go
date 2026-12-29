@@ -78,52 +78,63 @@ func (c *callReader) leavesTree(program string, args []string, offset int) strin
 		if i == textAt {
 			continue // read as commands by shell
 		}
-		path := word
-		if strings.HasPrefix(word, "-") {
-			if _, value, ok := strings.Cut(word, "="); ok {
-				path = value
-			} else {
-				path = pathInWord.ReplaceAllString(word, "")
-			}
+		if why := c.leafArgument(program, base, args, i, word, dirs); why != "" {
+			return why
 		}
-		if !filepath.IsAbs(path) && !slices.Contains(strings.Split(path, "/"), "..") {
+	}
+	return ""
+}
+
+func (c *callReader) leafArgument(program, base string, args []string, i int, word string, dirs workDirs) string {
+	path := word
+	if strings.HasPrefix(word, "-") {
+		if _, value, ok := strings.Cut(word, "="); ok {
+			path = value
+		} else {
+			path = pathInWord.ReplaceAllString(word, "")
+		}
+	}
+	if !filepath.IsAbs(path) && !slices.Contains(strings.Split(path, "/"), "..") {
+		return ""
+	}
+	if unknownWord(path) && !filepath.IsAbs(path) {
+		return "" // boundInputs checks expansions around go run
+	}
+	if !filepath.IsAbs(path) && dirs.unknown {
+		return ""
+	}
+	paths := dirs.paths(path)
+	return c.leafPaths(program, base, args, i, word, path, paths)
+}
+
+func (c *callReader) leafPaths(program, base string, args []string, i int, word, path string, paths []string) string {
+	inside := slices.ContainsFunc(paths, func(p string) bool { return outsideTree(c.r.Root, p) == "" })
+	for _, abs := range paths {
+		if outsideTree(c.r.Root, abs) == "" {
 			continue
 		}
-		if unknownWord(path) && !filepath.IsAbs(path) {
-			continue // boundInputs checks expansions around go run
+		if inside {
+			// dirsAt also keeps the directory before each cd.
+			if _, err := os.Lstat(abs); base == "cd" || os.IsNotExist(err) {
+				continue
+			}
 		}
-		if !filepath.IsAbs(path) && dirs.unknown {
+		if scriptArgument(program, base) && !outputArgument(args, i) {
+			c.reference(c.name, path, abs)
 			continue
 		}
-		paths := dirs.paths(path)
-		inside := slices.ContainsFunc(paths, func(p string) bool { return outsideTree(c.r.Root, p) == "" })
-		for _, abs := range paths {
-			if outsideTree(c.r.Root, abs) == "" {
-				continue
+		if !readsArgument(base, args, i) {
+			if strings.HasPrefix(word, "-") && !strings.Contains(word, "=") {
+				path = word
 			}
-			if inside {
-				// dirsAt also keeps the directory before each cd.
-				if _, err := os.Lstat(abs); base == "cd" || os.IsNotExist(err) {
-					continue
-				}
-			}
-			if scriptArgument(program, base) && !outputArgument(args, i) {
-				c.reference(c.name, path, abs)
-				continue
-			}
-			if !readsArgument(base, args, i) {
-				if strings.HasPrefix(word, "-") && !strings.Contains(word, "=") {
-					path = word
-				}
-				return c.in(c.name + " names " + path + ", outside the work tree, which " + base + " may write")
-			}
-			read := c.readOther
-			if base == "go" && !strings.HasSuffix(word, ".go") {
-				read = c.readInput // -overlay
-			}
-			if _, why := read(abs, path, false); why != "" {
-				return c.in(why)
-			}
+			return c.in(c.name + " names " + path + ", outside the work tree, which " + base + " may write")
+		}
+		read := c.readOther
+		if base == "go" && !strings.HasSuffix(word, ".go") {
+			read = c.readInput // -overlay
+		}
+		if _, why := read(abs, path, false); why != "" {
+			return c.in(why)
 		}
 	}
 	return ""

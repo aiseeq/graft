@@ -1164,19 +1164,9 @@ func readShellArgs(shell string, args []string) shellRun {
 	for len(args) > 0 && len(args[0]) > 1 && (args[0][0] == '-' || args[0][0] == '+') && args[0] != "--" {
 		arg := args[0]
 		args = args[1:]
-		words, ok := 0, true
-		switch {
-		case arg == "--rcfile" || arg == "--init-file":
-			words = 1
-			if len(args) > 0 {
-				run.rcFile = args[0]
-			}
-		case arg == "--version" || arg == "--help":
+		words, ok := shellArgumentOption(shell, arg, args, &options, &run)
+		if arg == "--version" || arg == "--help" {
 			return shellRun{}
-		case strings.HasPrefix(arg, "--"):
-			ok = slices.Contains(shellLongOptions, arg)
-		default:
-			words, ok = options.set(shell, arg)
 		}
 		if !ok {
 			return shellRun{unread: shell + "'s option " + arg + " is not a known one"}
@@ -1204,6 +1194,19 @@ func readShellArgs(shell string, args []string) shellRun {
 		run.from, run.params = shellRunsInput, original[index:]
 	}
 	return run
+}
+
+func shellArgumentOption(shell, arg string, args []string, options *shellOptions, run *shellRun) (int, bool) {
+	if arg == "--rcfile" || arg == "--init-file" {
+		if len(args) > 0 {
+			run.rcFile = args[0]
+		}
+		return 1, true
+	}
+	if strings.HasPrefix(arg, "--") {
+		return 0, slices.Contains(shellLongOptions, arg)
+	}
+	return options.set(shell, arg)
 }
 
 // operands puts what the shell runs, of the arguments after its options, in run.
