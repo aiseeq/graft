@@ -315,7 +315,9 @@ a time on the machine has the priority, and it runs here even under
 `remote_heavy`. Another one uses ordinary placement. A rerun that
 still waits after 10 minutes goes on in the ordinary queue; a running one
 continues. Arguments after `--` make it an ordinary run. Dependencies and nested
-tasks do not get the priority.
+tasks do not get the priority: a graft in a step queues for itself. The step has
+`GRAFT_RERUN_ADMITTED=1` instead of `GRAFT_ADMITTED=1`, so a wrapper that sends
+work elsewhere can tell that it was admitted to run here now.
 
 **Rush** puts one project first until its ticket closes. It covers every work
 tree of that project and does not hold other projects back beyond the queue

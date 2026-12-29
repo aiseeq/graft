@@ -6340,7 +6340,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitroot.Without(commandChain(os.Environ()), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitroot.Without(commandChain(os.Environ()), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, HeldScopeEnv, RerunAdmittedEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.
@@ -6732,6 +6732,11 @@ func (r *Runner) enterLightGate(ctx context.Context) (func() error, error) {
 // they start was admitted with them and does not queue again.
 const AdmittedEnv = "GRAFT_ADMITTED"
 
+// RerunAdmittedEnv marks the steps of a priority rerun this machine admitted.
+// They run here now, but a graft they start queues for itself, so they get no
+// AdmittedEnv.
+const RerunAdmittedEnv = "GRAFT_RERUN_ADMITTED"
+
 // HeavyRefusalEnv marks built-in lifecycle tasks whose callers cannot ask
 // the user to rerun them with --heavy, while retaining their normal queue.
 const HeavyRefusalEnv = "GRAFT_HEAVY_REFUSAL_BYPASS"
@@ -6857,6 +6862,8 @@ func (r *Runner) heavyAdmissionEnv(env []string) ([]string, error) {
 			env = append(env, AdmissionEnv+"="+r.early.path, HeavyRefusalEnv+"=1")
 		case !r.frames[len(r.frames)-1].rerunPriority:
 			env = append(env, AdmittedEnv+"=1", AdmissionEnv+"=")
+		default:
+			env = append(env, RerunAdmittedEnv+"=1")
 		}
 		if r.heavyPlace.Scope != "" {
 			env = append(env, HeldScopeEnv+"="+r.heavyPlace.Scope)

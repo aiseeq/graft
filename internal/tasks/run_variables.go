@@ -28,7 +28,7 @@ func RunVariables() []string {
 	return []string{
 		stats.EnvRun, stats.EnvWorkerJob,
 		loadgate.RootEnv, loadgate.WorkBranchEnv, loadgate.EnvPriority, loadgate.EnvBudget, loadgate.EnvThen,
-		AdmittedEnv, AdmissionEnv, HeldScopeEnv, HeavyRefusalEnv, LightParentEnv, RefusalMarkerEnv,
+		AdmittedEnv, RerunAdmittedEnv, AdmissionEnv, HeldScopeEnv, HeavyRefusalEnv, LightParentEnv, RefusalMarkerEnv,
 		HeavyByEnv, HeavyOriginEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecChainEnv, childWaitEnv,
 		ThreadsEnv, placementEnv, costEnv, rerunWatchEnv,
 		MarkerEnv, VersionEnv, MessageFileEnv, GateBaseEnv, config.TestReportEnv,

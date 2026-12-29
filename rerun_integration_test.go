@@ -79,6 +79,38 @@ printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResul
 	}
 }
 
+// The steps of a rerun that takes no admission here have no mark of one.
+func TestRerunMarkNeedsAdmission(t *testing.T) {
+	t.Parallel()
+	f, _ := statsRepo(t, `tasks:
+  light:
+    tests: go
+    cache: {paths: ['**'], skip: false}
+    rerun: {task: light, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, select.sh, '{args}']]
+`)
+	f.env = append(f.env, fakeMachine(t, t.TempDir(), 0))
+	f.write("select.sh", `echo "${GRAFT_RERUN_ADMITTED:-none}" >> .git/marks
+if [ "$#" = 0 ]; then
+ echo '{"Action":"fail","Package":"projectA","Test":"TestX"}'
+ echo '{"Action":"fail","Package":"projectA"}'
+ exit 1
+fi
+echo '{"Action":"pass","Package":"projectA","Test":"TestX"}'
+echo '{"Action":"pass","Package":"projectA"}'
+`)
+	f.env = append(f.env, "GRAFT_RERUN_ADMITTED=1") // as a graft in a step of a priority rerun has it
+	if out, code := f.graft("", "light"); code != 1 {
+		t.Fatalf("seed: %d %s", code, out)
+	}
+	if out, code := f.graft("", "light", "--rerun", "TestX"); code != 0 {
+		t.Fatalf("rerun: %d %s", code, out)
+	}
+	if got := f.read(".git/marks"); got != "none\nnone\n" {
+		t.Errorf("marks of light steps: %q", got)
+	}
+}
+
 func TestRerunNestedGraft(t *testing.T) {
 	t.Parallel()
 	f, path := statsRepo(t, `verify: {full: [unit, e2e]}
@@ -97,8 +129,8 @@ tasks:
     run: [[sh, before.sh], [graft, unit], [sh, select.sh, '{args}']]
 `)
 	f.env = append(f.env, fakeMachine(t, t.TempDir(), 0))
-	f.write("before.sh", `echo "${GRAFT_ADMITTED:-ordinary}" >> .git/inherited`)
-	f.write("unit.sh", `echo '{"Action":"pass","Package":"projectA","Test":"TestXNeighbor"}'
+	f.write("before.sh", `echo "${GRAFT_ADMITTED:-ordinary}${GRAFT_RERUN_ADMITTED:+ rerun}" >> .git/inherited`)
+	f.write("unit.sh", `sh before.sh; echo '{"Action":"pass","Package":"projectA","Test":"TestXNeighbor"}'
 echo '{"Action":"pass","Package":"projectA"}'
 `)
 	f.write("select.sh", `if [ "$#" = 0 ]; then
@@ -120,7 +152,7 @@ echo '{"Action":"pass","Package":"projectA"}'
 			t.Fatalf("verify: %d %s", code, out)
 		}
 	}
-	if got := f.read(".git/inherited"); got != "1\nordinary\n1\n" {
+	if got := f.read(".git/inherited"); got != "1\n1\nordinary rerun\n1\n1\n1\n" {
 		t.Fatalf("unexpected inherited admissions: %q", got)
 	}
 	recs, _, err := stats.Load(path, time.Time{})
