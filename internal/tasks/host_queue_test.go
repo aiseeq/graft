@@ -125,6 +125,44 @@ func TestQueuedWorkChoosesTheMachine(t *testing.T) {
 	}
 }
 
+// TestStuckQueueHereSendsTheTask: a queue here with little work in it that has
+// not moved for longer than the host's queue lasts is no shorter one.
+func TestStuckQueueHereSendsTheTask(t *testing.T) {
+	for name, c := range map[string]struct {
+		waited time.Duration
+		remote bool
+	}{
+		"moves":           {waited: 2 * time.Minute},
+		"stands":          {waited: 40 * time.Minute, remote: true},
+		"clock went back": {waited: -time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			p.withHostQueue(t, 11)
+			queueHere(t, 1)
+			path, err := LoadLock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			names, err := filepath.Glob(path + ".queue.*.lticket")
+			if err != nil || len(names) != 1 {
+				t.Fatalf("tickets %v, %v", names, err)
+			}
+			text, _, ok := strings.Cut(readTestFile(t, names[0]), "queued since ")
+			if !ok {
+				t.Fatalf("the ticket names no time: %q", text)
+			}
+			writeTestFile(t, names[0], text+"queued since "+time.Now().Add(-c.waited).Format(time.RFC3339))
+			var stderr bytes.Buffer
+			task := &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo x"}}}}
+			remote, _, err := p.runner(&config.Config{}, io.Discard, &stderr).placeHeavy(context.Background(), "check", task, p.root, nil)
+			if err != nil || remote != c.remote {
+				t.Fatalf("placement = (%v, %v), want remote %v\n%s", remote, err, c.remote, stderr.String())
+			}
+		})
+	}
+}
+
 // TestVolleyIsSharedByQueuedWork: tasks started at the same moment see each
 // other's choice, though none stands in a queue yet, and take their cost from
 // the runs on the host, which this machine has no record of.

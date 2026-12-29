@@ -533,7 +533,23 @@ func enqueue(ctx context.Context, path, holder string, priority bool) (*os.File,
 // ticketText is what a ticket says of its holder: who, its pid and since
 // when it queued, as a lock holder's note says it of the lock.
 func ticketText(holder string) []byte {
-	return fmt.Appendf(nil, "%s, pid %d, queued since %s", holder, os.Getpid(), time.Now().Format(time.RFC3339))
+	return fmt.Appendf(nil, "%s, pid %d%s%s", holder, os.Getpid(), queuedMark, time.Now().Format(time.RFC3339))
+}
+
+const queuedMark = ", queued since "
+
+// ticketQueued is since when a ticket queues by its text, zero when it does
+// not say.
+func ticketQueued(text string) time.Time {
+	i := strings.LastIndex(text, queuedMark)
+	if i < 0 {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339, text[i+len(queuedMark):])
+	if err != nil { //nolint:silent-error-handling // A ticket of another version: its time is unknown.
+		return time.Time{}
+	}
+	return at
 }
 
 // ticketPID is the pid in the text of a ticket, 0 when it has none. The holder

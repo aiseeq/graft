@@ -545,7 +545,8 @@ the expected cost of the queued tasks (`load.order: cost` on both machines; 60
 core seconds for a task of unknown cost) divided by the physical cores, plus the
 tasks placed in the last 15 seconds. graft adds `--cost <key>` to `queue` for
 each command of the task, and the host answers what it cost there. The queue
-here counts double, as other programs take a part of this machine. The task then
+here counts double, as other programs take a part of this machine, and lasts no
+less than its oldest task has waited. The task then
 waits for this machine's admission and does not move again, and all it starts
 stays with it. A part left here takes the admission its bound outer task waits for,
 and the rest of that task stays too. A task inside an admitted one that stays

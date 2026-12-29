@@ -149,6 +149,8 @@ type QueueTicket struct {
 	Holder string
 	// Alive tells whether a process still holds the ticket.
 	Alive bool
+	// Queued is since when it waits, zero when the text does not say.
+	Queued time.Time
 	// CoreS is the expected cost its state tells, nil without one.
 	CoreS *float64
 }
@@ -182,7 +184,7 @@ func QueueTickets(ctx context.Context, path string) (tickets []QueueTicket, retE
 			return nil, fmt.Errorf("a queue ticket: %w", err)
 		}
 		holder := strings.TrimSpace(string(data))
-		ticket := QueueTicket{PID: ticketPID(holder), Holder: holder, Alive: !dead}
+		ticket := QueueTicket{PID: ticketPID(holder), Holder: holder, Alive: !dead, Queued: ticketQueued(holder)}
 		// The state only explains the ticket: an unreadable one leaves the
 		// cost unknown.
 		if state, err := readQueueState(name); err == nil && state != nil {

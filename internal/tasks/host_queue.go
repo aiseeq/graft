@@ -311,13 +311,17 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 	if err != nil {
 		return "", err
 	}
-	hostCoreS, hereCoreS := host.coreS(), 0.0
+	now := time.Now()
+	hostCoreS, hereCoreS, oldest := host.coreS(), 0.0, time.Duration(0)
 	for _, ticket := range tickets {
 		if ticket.Alive {
 			hereCoreS += ticketCost(ticket.CoreS)
+			if !ticket.Queued.IsZero() {
+				oldest = max(oldest, now.Sub(ticket.Queued))
+			}
 		}
 	}
-	next := placedTask{At: time.Now(), Host: r.remoteHeavy.Host, CoreS: own}
+	next := placedTask{At: now, Host: r.remoteHeavy.Host, CoreS: own}
 	placed := recentlyPlaced(path, next.At)
 	for _, p := range placed {
 		switch p.Host {
@@ -328,6 +332,8 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 		}
 	}
 	onHost, here := workTime(hostCoreS, host.Cores), workTime(hereCoreS, cpucount.Physical())
+	// Work of other programs can hold back even a queue with little work in it.
+	here = max(here, oldest)
 	if onHost >= hostQueueEnough && queueHereWeight*here < onHost {
 		next.Host, next.CoreS = "", whole
 		why = fmt.Sprintf("%s has %s of work queued, this machine %s", r.remoteHeavy.Host, onHost.Round(time.Second), here.Round(time.Second))
