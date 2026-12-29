@@ -194,6 +194,42 @@ func TestOutsideHostFailureRunsHere(t *testing.T) {
 	}
 }
 
+// Every file of an overlay goes along, so go's failure on the host is the
+// step's result. Any other reader may have missed a neighbour there.
+func TestOutsideOverlayFailure(t *testing.T) {
+	const goTest = `go test -overlay DIR/o.json .`
+	for name, tc := range map[string]struct {
+		argv  []string
+		local bool
+	}{
+		"go":              {strings.Fields(goTest), false},
+		"shell":           {[]string{"bash", "-c", goTest}, false},
+		"another reader":  {[]string{"bash", "-c", `cat DIR/o.json >/dev/null; ` + goTest}, true},
+		"outside script":  {[]string{"bash", "DIR/run.sh"}, true},
+		"neighbour write": {[]string{"bash", "-c", `f=DIR/o.json; go test -overlay "$f" . ; c=$?; echo x > "${f%o.json}log"; exit $c`}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, dir := outsideAttempt(t, false)
+			d := dir + "/job"
+			bin := t.TempDir()
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			writeTestFile(t, bin+"/go", "#!/bin/sh\necho $WHERE\nexit 1\n")
+			writeTestFile(t, d+"/o.json", `{"Replace":{"src.go":"`+d+`/new.go"}}`)
+			writeTestFile(t, d+"/new.go", "package example")
+			writeTestFile(t, d+"/run.sh", strings.ReplaceAll(goTest, "DIR", d))
+			var argv []string
+			for _, word := range tc.argv {
+				argv = append(argv, strings.ReplaceAll(word, "DIR", d))
+			}
+			want := "there\n"
+			if tc.local {
+				want = "here\n"
+			}
+			outsideResult(t, p, argv, tc.local, want, 1)
+		})
+	}
+}
+
 func TestOutsideStillGoes(t *testing.T) {
 	for name, argv := range map[string][]string{
 		"overlay": {"bash", "-c", `d=$(mktemp -d); trap 'rm -f "$d/o.json"; rmdir "$d"' EXIT; echo '{}' > "$d/o.json"; go vet -overlay "$d/o.json" .`},
@@ -255,7 +291,7 @@ func TestOutsideHostSnapshot(t *testing.T) {
 			writeTestFile(t, dir+"/old", "old\n")
 			writeTestFile(t, dir+"/scratch/own", "x")
 			writeTestFile(t, dir+"/../sibling/file", "ok")
-			cmd := exec.Command("/usr/bin/python3", "-I", "-S", "-c", outsideHostCheck, root, os.TempDir(), os.Getenv("GOTMPDIR"), "1", dir+"/data", "sh", "-c", tc.cmd)
+			cmd := exec.Command("/usr/bin/python3", "-I", "-S", "-c", outsideHostCheck, root, os.TempDir(), os.Getenv("GOTMPDIR"), "yes", "1", dir+"/data", "sh", "-c", tc.cmd)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "GRAFT_OUTSIDE_SCRATCH="+dir+"/scratch")
 			out, err := cmd.CombinedOutput()

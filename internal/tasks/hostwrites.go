@@ -688,6 +688,7 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 					return err
 				}
 				why = "did not finish checking paths near outside inputs"
+			case "failed": // go's own verdict on files that all went along
 			case "ok":
 				if code != 0 {
 					why = "failed with read-only inputs from outside the tree"
