@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,6 +138,7 @@ func TestPriorityWaitNamesResumingAdmissionOnce(t *testing.T) {
 }
 
 func TestPriorityWaitIgnoresUnreadableAdmissionMarker(t *testing.T) {
+	priorityAdmissionReadWarning = sync.Once{} // said once a process, and the test may repeat
 	path := filepath.Join(t.TempDir(), "load.lock")
 	marker := path + ".self.admitted"
 	if err := os.Symlink(filepath.Base(marker), marker); err != nil {
