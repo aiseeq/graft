@@ -19,6 +19,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/cpucount"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/execx"
+	"github.com/aiseeq/graft/v2/internal/loadavg"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -108,7 +109,8 @@ func (r *Runner) shorterQueueHere(ctx context.Context, name string, t *config.Ta
 		return "", nil
 	}
 	own, whole := placedCost(commands, host.Costs)
-	why, err := r.chooseByQueue(ctx, host, own, whole)
+	inside := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
+	why, err := r.chooseByQueue(ctx, host, own, whole, inside)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
 	}
@@ -136,10 +138,10 @@ func (r *Runner) keptWhole() bool {
 }
 
 // choosesQueue says whether the queues decide where the task runs. A step of a
-// deploy or a rush heads the host's queue, a task inside an admitted one would
-// start here past the queue, and one without a heavy mark may do so too.
+// deploy or a rush heads the host's queue, and one without a heavy mark would
+// start here past the queue.
 func (r *Runner) choosesQueue(name string, t *config.Task) bool {
-	if r.heavy > 0 || os.Getenv(AdmittedEnv) != "" || (name != ExecTask && !t.Heavy) {
+	if name != ExecTask && !t.Heavy {
 		return false
 	}
 	_, priority, err := loadgate.PriorityFromEnv()
@@ -282,7 +284,9 @@ func placedCost(commands []placedCommand, onHost []stats.CostForecast) (own, who
 // chooseByQueue compares the work queued on the host with that queued here,
 // both with the tasks placed a moment ago, and records the choice for a task
 // whose own commands cost own there, and all of whose work costs whole here.
-func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole float64) (why string, retErr error) {
+// One inside an admitted task would start here at once, past the queue and the
+// load: it stays only on a machine with neither.
+func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole float64, inside bool) (why string, retErr error) {
 	ctx, cancel := context.WithTimeout(ctx, hostQueueTimeout)
 	defer cancel()
 	loadLock, err := LoadLock()
@@ -319,7 +323,15 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 		}
 	}
 	onHost, here := workTime(hostCoreS, host.Cores), workTime(hereCoreS, cpucount.Physical())
-	if onHost >= hostQueueEnough && queueHereWeight*here < onHost {
+	stays := onHost >= hostQueueEnough && queueHereWeight*here < onHost
+	if stays && inside {
+		load, err := loadavg.Read()
+		if err != nil {
+			return "", fmt.Errorf("reading the load: %w", err)
+		}
+		stays = hereCoreS == 0 && 2*load <= float64(cpucount.Physical())
+	}
+	if stays {
 		next.Host, next.CoreS = "", whole
 		why = fmt.Sprintf("%s has %s of work queued, this machine %s", r.remoteHeavy.Host, onHost.Round(time.Second), here.Round(time.Second))
 	}

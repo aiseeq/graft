@@ -15,6 +15,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/cpucount"
+	"github.com/aiseeq/graft/v2/internal/loadavg"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -62,6 +63,14 @@ func queueHere(t *testing.T, minutes float64) {
 	}
 }
 
+// loadHere makes load the 1-minute load average of this machine.
+func loadHere(t *testing.T, load float64) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "loadavg")
+	writeTestFile(t, path, fmt.Sprintf("%.2f 0.00 0.00 1/100 1\n", load))
+	t.Setenv(loadavg.FileEnv, path)
+}
+
 // TestQueuedWorkChoosesTheMachine: neither machine gets a task that can go to
 // both while it has more than ten minutes queued and the other one is idle.
 func TestQueuedWorkChoosesTheMachine(t *testing.T) {
@@ -83,8 +92,21 @@ func TestQueuedWorkChoosesTheMachine(t *testing.T) {
 		"a step of a deploy": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
 			t.Setenv(loadgate.EnvQueueFirst, "deploy")
 		}},
-		"inside an admitted task": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
+		"inside an admitted task": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(t *testing.T, r *Runner, _ *config.Task) {
+			r.heavy = 1
+			loadHere(t, 0)
+		}},
+		"in a graft of an admitted task": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
 			t.Setenv(AdmittedEnv, "1")
+			loadHere(t, 0)
+		}},
+		"inside an admitted task, a queue here": {host: 11, here: 1, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
+			t.Setenv(AdmittedEnv, "1")
+			loadHere(t, 0)
+		}},
+		"inside an admitted task, load here": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
+			t.Setenv(AdmittedEnv, "1")
+			loadHere(t, float64(cpucount.Physical()))
 		}},
 		"without a heavy mark": {host: 11, says: "heavy, on hostA", setup: func(_ *testing.T, _ *Runner, task *config.Task) {
 			task.Heavy = false
@@ -291,7 +313,7 @@ func TestStuckChoiceDoesNotHoldTheTask(t *testing.T) {
 	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if _, err := r.chooseByQueue(ctx, queuedWork{Cores: 1}, 1, 1); err == nil || ctx.Err() != nil {
+	if _, err := r.chooseByQueue(ctx, queuedWork{Cores: 1}, 1, 1, false); err == nil || ctx.Err() != nil {
 		t.Errorf("chose beside a stuck graft: %v, %v", err, ctx.Err())
 	}
 }
