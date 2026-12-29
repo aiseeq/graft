@@ -107,16 +107,22 @@ func TestSweepHistoryGZTemps(t *testing.T) {
 	}
 	stale := filepath.Join(dir, ".abandoned.gz.tmp-123")
 	fresh := filepath.Join(dir, ".recent.gz.tmp-456")
-	for _, name := range []string{stale, fresh} {
+	foreign := filepath.Join(dir, "..gz.tmp-1") // the temporary of no history file
+	for _, name := range []string{stale, fresh, foreign} {
 		if err := os.WriteFile(name, []byte("partial"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	old := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(stale, old, old); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{stale, foreign} {
+		if err := os.Chtimes(name, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	sweepHistoryGZ(path)
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("a file that is not of the history was removed: %v", err)
+	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("stale gzip temp remains: %v", err)
 	}

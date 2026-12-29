@@ -307,7 +307,7 @@ func warnHistory(action, path string, err error) {
 
 func historyGZTempName(name string) bool {
 	original, ok := atomicfile.OriginalName(name)
-	return ok && strings.HasSuffix(original, ".gz")
+	return ok && len(original) > len(".gz") && strings.HasSuffix(original, ".gz")
 }
 
 func removeOldHistoryGZTemp(dir string, e os.DirEntry) {
