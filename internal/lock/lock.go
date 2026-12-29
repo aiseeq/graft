@@ -545,11 +545,10 @@ func ticketQueued(text string) time.Time {
 	if i < 0 {
 		return time.Time{}
 	}
-	at, err := time.Parse(time.RFC3339, text[i+len(queuedMark):])
-	if err != nil { //nolint:silent-error-handling // A ticket of another version: its time is unknown.
-		return time.Time{}
+	if at, err := time.Parse(time.RFC3339, text[i+len(queuedMark):]); err == nil {
+		return at
 	}
-	return at
+	return time.Time{}
 }
 
 // ticketPID is the pid in the text of a ticket, 0 when it has none. The holder
