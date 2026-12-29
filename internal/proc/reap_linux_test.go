@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,16 +50,15 @@ func pidIn(t *testing.T, path string) int {
 	return pid
 }
 
-// stopAfter kills the sleep 30 of pid when the test ends, should it still
-// run: a pid that another process took meanwhile is left alone.
+// stopAfter kills pid when the test ends, should it still run: a pid that a
+// process of another program took meanwhile is left alone. Its command line
+// tells nothing, as it may be just before its exec.
 func stopAfter(t *testing.T, pid int) {
 	t.Cleanup(func() {
-		argv, err := Cmdline(pid)
-		if akitproc.Gone(err) || err == nil && strings.Join(argv, " ") != "sleep 30" {
-			return
-		}
-		if err != nil {
+		if ours, err := descendants(os.Getpid()); err != nil {
 			t.Error(err)
+			return
+		} else if !slices.Contains(ours, pid) {
 			return
 		}
 		if err := akitproc.SignalDescendant(pid, syscall.SIGKILL); err != nil && !akitproc.Gone(err) && !errors.Is(err, os.ErrProcessDone) {
