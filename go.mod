@@ -10,7 +10,7 @@ require (
 )
 
 require (
-	github.com/aiseeq/akit/v2 v2.38.0
+	github.com/aiseeq/akit/v2 v2.39.0
 	github.com/jackc/pgx/v5 v5.14.1
 	golang.org/x/mod v0.44.0
 	mvdan.cc/sh/v3 v3.15.0
