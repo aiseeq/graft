@@ -270,7 +270,7 @@ func (r *Runner) boundGo(name string, argv []string, dirs workDirs) string {
 	case slices.Contains(hostGoCommands, sub):
 		return ""
 	}
-	return name + ": go " + sub + " writes files where it runs, and the host's are not brought back"
+	return name + ": go " + sub + " writes files where it runs, and the host's files may not come back"
 }
 
 // goRuns reports whether argv is a go run.

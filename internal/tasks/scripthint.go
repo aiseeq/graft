@@ -27,7 +27,7 @@ var textShells = []string{"sh", "bash", "dash"}
 // place of its script, outside the work tree, keeps an exec here.
 func (r *Runner) hintScriptText(t *config.Task, dir string) {
 	if command := r.scriptTextCommand(t, dir); command != "" {
-		fmt.Fprintf(r.Stderr, "graft: exec: given as text, the script goes to %s; keep its temporary files in mktemp -d and print its result, as the files it writes stay there: %s\n",
+		fmt.Fprintf(r.Stderr, "graft: exec: given as text, the script goes to %s; keep its temporary files in mktemp -d and print its result, as files outside the tree stay there: %s\n",
 			r.remoteHeavy.Host, command)
 	}
 }

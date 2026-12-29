@@ -268,7 +268,7 @@ func (r *Runner) measureGoChecks(ctx context.Context, cmd *exec.Cmd, source stri
 	}
 	rec := held[0]
 	if w := r.hostLists[cmd]; w != nil {
-		if w.settle(r.Root); w.repeats() {
+		if r.settleHost(ctx, cmd, w); w.reason != "" || w.returnErr != nil {
 			r.recordStep(source, rec.use, rec.code, rec.reason)
 			return err
 		}

@@ -50,7 +50,8 @@ func TestReviewWriteAndGitMarker(t *testing.T) {
 	p := newPCFirst(t)
 	seedGitHEAD(t, p.root)
 	markers := setPCFirstRunGit(t, p)
-	argv := []string{"sh", "-c", `out=result.txt; if [ ! -d .g""it ]; then echo host > "$out"; else echo x > "$out"; fi; a=gi; b=t; "$a$b" status --short`}
+	useGitSnapshot(t, p, markers)
+	argv := []string{"sh", "-c", `out=result.txt; if [ ! -d .g""it ]; then echo host > "$out"; else echo x >> "$out"; fi; a=gi; b=t; "$a$b" status --short`}
 	var stderr bytes.Buffer
 	r := p.runner(&config.Config{}, io.Discard, &stderr)
 	if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {
@@ -59,8 +60,8 @@ func TestReviewWriteAndGitMarker(t *testing.T) {
 	if got := strings.TrimSpace(readTestFile(t, filepath.Join(p.root, "result.txt"))); got != "x" {
 		t.Errorf("local output=%q; commands=%q; stderr=%s", got, readTestFile(t, markers), stderr.String())
 	}
-	if got := strings.TrimSpace(readTestFile(t, markers)); got != "run" {
-		t.Errorf("write-and-Git command ran through %q; want host run followed by local retry", got)
+	if got := strings.TrimSpace(readTestFile(t, markers)); got != "run\nrun_git" || p.admitted != 0 || strings.Count(stderr.String(), "returned 1 path: result.txt") != 1 {
+		t.Errorf("commands %q, admissions %d, want only the result from run_git\n%s", got, p.admitted, stderr.String())
 	}
 }
 
@@ -129,7 +130,7 @@ func TestReviewWriteAndGitMarkerRunsHereCorrected(t *testing.T) {
 	p := newPCFirst(t)
 	seedGitHEAD(t, p.root)
 	markers := setPCFirstRunGit(t, p)
-	argv := []string{"sh", "-c", `out=result.txt; if [ ! -d .g""it ]; then echo host > "$out"; else echo local > "$out"; fi; a=gi; b=t; "$a$b" status --short`}
+	argv := []string{"sh", "-c", `out=result.txt; if [ ! -d .g""it ]; then echo host > "$out"; ln -s result.txt link; else echo local > "$out"; fi; a=gi; b=t; "$a$b" status --short`}
 	var stderr bytes.Buffer
 	r := p.runner(&config.Config{}, io.Discard, &stderr)
 	if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {

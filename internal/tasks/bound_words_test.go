@@ -455,7 +455,7 @@ func TestBoundGuessesLeftToTheHost(t *testing.T) {
 		{shell("echo x > result.txt"), "writes result.txt"},
 		{shell("cd sub && echo x > result.txt"), "writes result.txt"},
 		{shell("echo x > result.txt; cd \"$D\""), "writes result.txt"},
-		{[]string{"sh", "writes.sh"}, "writes result.txt where it runs, and the host's files are not brought back (in writes.sh)"},
+		{[]string{"sh", "writes.sh"}, "writes result.txt where it runs, and the host's files may not come back (in writes.sh)"},
 		{[]string{"python3", "starts-writes.py"}, "(in writes.sh)"},
 		{shell("date | tee log"), "writes log"},
 		{[]string{"go", "build", "-o", "bin/", "./..."}, "go build writes files"},

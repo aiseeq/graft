@@ -141,8 +141,8 @@ func TestExecHeavyScriptGoesToHostFirst(t *testing.T) {
 			if !strings.Contains(p.sent(t), strings.Join(argv, " ")) || p.admitted != 0 {
 				t.Fatalf("exec %q: sent %q, admitted here %d; want it on the host only\n%s", argv, p.sent(t), p.admitted, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), "heavy, on hostA (") || !strings.Contains(stderr.String(), "the files it writes stay there") {
-				t.Errorf("exec line does not say it went and its files stay there:\n%s", stderr.String())
+			if !strings.Contains(stderr.String(), "heavy, on hostA (") || !strings.Contains(stderr.String(), "files outside the tree stay there") {
+				t.Errorf("exec line does not say it went and files outside the tree stay there:\n%s", stderr.String())
 			}
 		})
 	}
@@ -997,9 +997,10 @@ func unsetTestEnv(t *testing.T, key string) {
 	})
 }
 
-func TestExecHeavyOutsideGoModuleWriteRunsHere(t *testing.T) {
+func TestExecHeavyOutsideGoModuleWriteComesBack(t *testing.T) {
 	resetStatsWorkerJobAfterTest(t)
 	p := newPCFirst(t)
+	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--tree", "{root}", "--"})
 	t.Setenv(stats.EnvWorkerJob, "")
 	tmp := t.TempDir()
 	if err := os.Chmod(tmp, 0o700); err != nil {
@@ -1036,10 +1037,10 @@ func TestWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exec: %v\n%s", err, stderr.String())
 	}
-	if got := p.sent(t); !strings.Contains(got, "go test -count=1 ./...") || p.admitted != 1 {
-		t.Fatalf("sent %q, admitted %d; want host run and local repeat\n%s", got, p.admitted, stderr.String())
+	if got := p.sent(t); !strings.Contains(got, "go test -count=1 ./...") || p.admitted != 0 || !strings.Contains(stderr.String(), "returned 1 path: output.txt") {
+		t.Fatalf("sent %q, admitted %d; want a single host run\n%s", got, p.admitted, stderr.String())
 	}
-	if data, err := os.ReadFile(filepath.Join(cwd, "output.txt")); err != nil || string(data) != "run\nrun\n" {
-		t.Fatalf("local repeat output = %q, %v\n%s", data, err, stderr.String())
+	if data, err := os.ReadFile(filepath.Join(cwd, "output.txt")); err != nil || string(data) != "run\n" {
+		t.Fatalf("returned output = %q, %v\n%s", data, err, stderr.String())
 	}
 }

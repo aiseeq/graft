@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -74,24 +73,25 @@ func TestHostFilePutBackIsNoWrite(t *testing.T) {
 	}
 }
 
-// TestHostFileLeftOtherIsWrite: anything but the same regular file is still a
-// write, named in the reason, and keeps the step here from then on.
+// TestHostFileLeftOtherIsWrite checks the returned names and durable refusals.
 func TestHostFileLeftOtherIsWrite(t *testing.T) {
-	// The wrapper's own list has names by the path of the host's copy.
-	for name, c := range map[string]struct{ script, want string }{
-		"content":           {`f=a.txt; echo mutant >"$f"`, "a.txt"},
-		"same size":         {`f=a.txt; printf B >"$f"`, "a.txt"},
-		"mode":              {`chmod 600 a.txt`, "a.txt"},
-		"added":             {`[ -e new.txt ] || cp -p a.txt new.txt`, `/.*/new\.txt`},
-		"added, one back":   {`cp -p b.txt b2; mv b2 b.txt; [ -e new.txt ] || cp -p a.txt new.txt`, `/.*/b\.txt, /.*/new\.txt`},
-		"deleted":           {`rm -f a.txt`, `deleted: /.*/a\.txt`},
-		"link to a copy":    {`cp -p a.txt "$TMP_T/a"; rm -f a.txt; ln -s "$TMP_T/a" a.txt`, `/.*/a\.txt`},
-		"swapped":           {`mv a.txt x; mv b.txt a.txt; mv x b.txt`, "a.txt, b.txt"},
-		"one back, one not": {`cp -p b.txt b2; mv b2 b.txt; f=a.txt; echo mutant >"$f"`, "a.txt"},
-		"link recreated":    {`rm link; ln -s a.txt link`, "/.*/link"},
-		"file to directory": {`cp -p b.txt b2; mv b2 b.txt; rm -f a.txt; mkdir -p a.txt`, `/.*/a\.txt, /.*/b\.txt, deleted: /.*/a\.txt`},
-		"directory to file": {`cp -p b.txt b2; mv b2 b.txt; f=empty; [ -f empty ] || rmdir empty; : >"$f"`, `/.*/b\.txt, /.*/empty, deleted: /.*/empty`},
-		"line break":        {`f=$(printf 'a.txt\nb'); cp -p "$f" x; mv x "$f"`, `.*\Q` + hostLineBreakNote + `\E.*`},
+	for name, c := range map[string]struct {
+		script, want string
+		repeat       bool
+	}{
+		"content":           {`f=a.txt; echo mutant >"$f"`, "a.txt", false},
+		"same size":         {`f=a.txt; printf B >"$f"`, "a.txt", false},
+		"mode":              {`chmod 600 a.txt`, "a.txt", false},
+		"added":             {`[ -e new.txt ] || cp -p a.txt new.txt`, "new.txt", false},
+		"added, one back":   {`cp -p b.txt b2; mv b2 b.txt; [ -e new.txt ] || cp -p a.txt new.txt`, "new.txt", false},
+		"deleted":           {`rm -f a.txt`, "deleted: a.txt", false},
+		"link to a copy":    {`cp -p a.txt "$TMP_T/a"; rm -f a.txt; ln -s "$TMP_T/a" a.txt`, "a.txt (symbolic link)", true},
+		"swapped":           {`mv a.txt x; mv b.txt a.txt; mv x b.txt`, "a.txt, b.txt", false},
+		"one back, one not": {`cp -p b.txt b2; mv b2 b.txt; f=a.txt; echo mutant >"$f"`, "a.txt", false},
+		"link recreated":    {`rm link; ln -s a.txt link`, "link (symbolic link)", true},
+		"file to directory": {`cp -p b.txt b2; mv b2 b.txt; rm -f a.txt; mkdir -p a.txt`, "a.txt (changed type)", true},
+		"directory to file": {`cp -p b.txt b2; mv b2 b.txt; f=empty; [ -f empty ] || rmdir empty; : >"$f"`, "empty (changed type)", true},
+		"line break":        {`f=$(printf 'a.txt\nb'); cp -p "$f" x; mv x "$f"`, hostLineBreakNote, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := hostSameTree(t, map[string]string{"a.txt": "A", "b.txt": "b", "a.txt\nb": "c"}, c.script)
@@ -102,10 +102,21 @@ func TestHostFileLeftOtherIsWrite(t *testing.T) {
 			if err := os.Mkdir(filepath.Join(p.root, "empty"), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			time.Sleep(2 * hostSentTick)
 			stderr := p.execStep(t)
+			if !c.repeat {
+				want := "returned 1 path: " + c.want + "\n"
+				if name == "swapped" {
+					want = "returned 2 paths: " + c.want + "\n"
+				}
+				if !strings.Contains(stderr, want) || p.callCount(t) != 1 || p.admitted != 0 {
+					t.Fatalf("want %q from the host\n%s", want, stderr)
+				}
+				return
+			}
 			_, why, _ := strings.Cut(stderr, "hostA exited 0 and wrote files there: ")
 			why, _, _ = strings.Cut(why, ", running here")
-			if p.callCount(t) != 1 || p.admitted != 1 || !regexp.MustCompile("^(?:"+c.want+")$").MatchString(why) {
+			if p.callCount(t) != 1 || p.admitted != 1 || why != c.want {
 				t.Fatalf("host calls %d, admitted here %d; want a repeat for %q\n%s", p.callCount(t), p.admitted, c.want, stderr)
 			}
 			if p.execStep(t); p.callCount(t) != 1 || p.admitted != 2 {
@@ -143,10 +154,8 @@ func TestHostFilesOfOneOrderAreAllListed(t *testing.T) {
 			t.Setenv("ONE", one)
 			t.Setenv("TWO", two)
 			stderr := p.execStep(t)
-			_, why, _ := strings.Cut(stderr, "hostA exited 0 and wrote files there: ")
-			why, _, _ = strings.Cut(why, ", running here")
-			if p.callCount(t) != 1 || p.admitted != 1 || !strings.Contains(why, c.want) {
-				t.Fatalf("host calls %d, admitted here %d; want a repeat for %q\n%q", p.callCount(t), p.admitted, c.want, stderr)
+			if p.callCount(t) != 1 || p.admitted != 0 || !strings.Contains(stderr, c.want) {
+				t.Fatalf("host calls %d, admitted here %d; want a return for %q\n%q", p.callCount(t), p.admitted, c.want, stderr)
 			}
 		})
 	}
@@ -162,12 +171,12 @@ func TestHostListCutShortRepeats(t *testing.T) {
 		"all lines": {other, `sed '/graft-host-wrote:=/d'`, "0 of 2"},
 		"the count": {back, `sed '/graft-host-wrote:#/d'`, "2 of 0"},
 		// The last line then has the state and the name of a file here.
-		"the end": {other, `head -c -2`, "1 of 2"},
+		"the end": {other, `sed '/graft-host-wrote:=.* a\.txtz$/q' | head -c -2`, "1 of 2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := hostSameTree(t, map[string]string{"a.txt": "A", "a.txtz": "B"}, c.script)
 			cut := filepath.Join(t.TempDir(), "cut.sh")
-			writeTestFile(t, cut, `bash '`+p.snapshotRun+`' "$@" 2>"$0.err"; c=$?; LC_ALL=C `+c.edit+` "$0.err" >&2; exit $c`)
+			writeTestFile(t, cut, `bash '`+p.snapshotRun+`' "$@" 2>"$0.err"; c=$?; export LC_ALL=C; { `+c.edit+`; } <"$0.err" >&2; exit $c`)
 			setPCFirstRemoteRun(t, []string{"sh", cut, "--tree", "{root}", "--"})
 			for i := range 2 {
 				writeTestFile(t, filepath.Join(p.root, "a.txt"), "A") // the run here changed one of them
@@ -215,7 +224,7 @@ func TestHostFileStateFailuresRepeat(t *testing.T) {
 			bin := t.TempDir()
 			writeTestFile(t, filepath.Join(bin, utility), "#!/bin/sh\nexit 1\n")
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			if stderr := p.execStep(t); p.admitted != 1 || !strings.Contains(stderr, "wrote files there: ") || !strings.Contains(stderr, "/a.txt, running here") {
+			if stderr := p.execStep(t); p.admitted != 1 || !strings.Contains(stderr, "listing failed") || !strings.Contains(stderr, "running here") {
 				t.Fatalf("admitted here %d; want a repeat\n%s", p.admitted, stderr)
 			}
 		})
@@ -250,7 +259,7 @@ func TestHostManyFilesLeftOtherAreCounted(t *testing.T) {
 		files[fmt.Sprintf("d/%02d.txt", i)] = "x"
 	}
 	p := hostSameTree(t, files, `for f in d/*; do echo y >"$f"; done`)
-	if stderr := p.execStep(t); p.admitted != 1 || !strings.Contains(stderr, "d/19.txt, and 5 more, running here") {
+	if stderr := p.execStep(t); p.admitted != 0 || !strings.Contains(stderr, "returned 25 paths: d/00.txt") || !strings.Contains(stderr, "d/19.txt, and 5 more\n") {
 		t.Fatalf("admitted here %d; want 20 names and the count\n%s", p.admitted, stderr)
 	}
 }
@@ -262,14 +271,14 @@ func TestHostLinkTargetFilePutBackIsWrite(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "a.txt"), "A")
 	writeTestFile(t, filepath.Join(target, "lib.js"), "L")
 	time.Sleep(2 * hostSentTick)
-	cmd := exec.Command("sh", "-c", hostWrapScript, "graft-host-wrote", root, "no", "no", "1", target,
+	cmd := exec.Command("sh", "-c", hostWrapScript, "graft-host-wrote", root, "no", "no", "ID", "1", target,
 		"sh", "-c", `touch "$1" "$2"`, "sh", filepath.Join(root, "a.txt"), filepath.Join(target, "lib.js"))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("wrapper: %v\n%s", err, stderr.String())
 	}
-	if got := stderr.String(); strings.Contains(got, hostWroteMarker+hostStateMark) || !strings.Contains(got, hostWroteMarker+filepath.Join(target, "lib.js")+"\n") {
+	if got := stderr.String(); strings.Contains(got, hostWroteMarker+hostStateMark) || !strings.Contains(got, hostWroteMarker+"!"+filepath.Join(target, "lib.js")+" (linked directory)\n") {
 		t.Fatalf("a write in the link's target is not listed as one:\n%q", got)
 	}
 }

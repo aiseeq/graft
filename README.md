@@ -646,26 +646,42 @@ when it would work.
 
 ### Files, Git and glint on the host
 
-**Files stay on the host.** Under the user's `remote_heavy`, with `{root}` in
-`run`, graft notices files a step created, changed or deleted in the tree there.
-It then runs that step again here and the later steps of the task after it, but
-not the earlier ones:
-`pc exited 0 and wrote files there: a.txt, running here`. For 3 days after that
-the step starts here at once, in every work tree of the repository, then the
-host is tried again. So the first time an effect outside the tree happens twice:
-give such a task, and one whose files are needed here, `remote: false`. If only a
-part of the task writes, make that part a task of its own.
+**Files come back from the host.** Under the user's `remote_heavy`, when
+`run` or `run_git` names `{root}`, graft brings back files and directories
+the step created, changed or deleted in the copied tree, with their permissions.
+The host's output and exit status stand even when the step fails. For example,
+`pc exited 1, returned 2 paths: result.json, deleted: old.json`.
+The summary shows up to 20 names. A file put back as it was does not count.
 
-- A file that the step changed and put back as it was is no write: up to 1000
-  regular files and 256 MiB are compared by type, permissions, size and SHA-256.
-  If such a file has changed here meanwhile, the step runs here this once.
-- Tool caches do not count: `__pycache__`, `.pytest_cache`, `.mypy_cache`,
-  `.ruff_cache`, `node_modules/.cache` and `.eslintcache`.
-- Writes outside the tree, and permission changes of a directory, are not
-  noticed. A task with `remote: true`, and any task of a project's own
-  `remote_heavy`, is not checked.
-- Without `{root}` graft cannot check this, and only `go test` and `go vet`
-  without output flags go.
+The wrapper sends a list and a compressed tar archive through stderr. graft
+checks the run ID, exit status and SHA-256, stages files beside their targets,
+checks again and renames each file into place. If installation fails partway
+through, the step fails and names what did and did not come back. graft leaves
+the installed files in place to avoid overwriting a later edit.
+
+The step runs again here if graft cannot safely return the whole change.
+
+- The list may be incomplete or the archive damaged. The limits are 1000 paths,
+  256 MiB of file contents and 4 MiB compressed.
+- A file to replace or delete changed here since the copy, has multiple hard
+  links or lies behind a symbolic link. The permissions of a directory to change
+  or delete are not those it was sent with. A new file conflicts with one here, the
+  host saw an empty or missing directory that has inputs here (such as `out`),
+  or a directory to delete contains other entries here.
+- The step wrote a link, special file, path under `.git`, name with a line
+  break or file in a `worktree.link` target, or changed a path's type.
+
+For a cause the next run would meet too, such as a link, a size limit or a file
+that was here before the step, the step stays here for 3 days across the
+repository's work trees. A transfer failure or an edit made here meanwhile
+leaves the next run free to try the host. Give a task with side effects
+that must never repeat `remote: false`.
+
+Writes outside the tree are not noticed. Tool caches do not count
+(`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`,
+`node_modules/.cache` and `.eslintcache`). A task with `remote: true` and
+tasks under a project's own `remote_heavy` skip this check. Without `{root}`
+only `go test` and `go vet` without output flags go under the user's settings.
 
 **`worktree.link`.** A linked directory, `node_modules` say, goes along when the
 link leads to the same directory of the repository's main work tree. That must
@@ -789,8 +805,8 @@ path.
 ### When the host fails
 
 A failed command on the host is the task's failure and is not repeated, except
-for the steps that wrote files there, needed Git or lost their jest report. A
-broken path is different: the task runs here, through the queue. graft knows a
+for steps whose files could not come back, that needed Git or that lost their
+jest report. A broken path is different: the task runs here, through the queue. graft knows a
 broken path in one of two ways.
 
 **By `broken_exit`.** `run` exits with that status when it could not carry the
@@ -818,8 +834,8 @@ then goes by it:
 - no readable file: the step fails with `исход на PC неизвестен`.
 
 A step that started, or may have started, is not repeated because of the path.
-With reason `ok` it still runs again here if it wrote files there, needed Git or
-lost its jest report.
+With reason `ok` it still runs again here if its files could not come back, it
+needed Git or lost its jest report.
 
 Broken paths are logged in `<user cache dir>/graft/remote-broken.jsonl`.
 
@@ -2166,7 +2182,7 @@ earlier. The groups tell why a step took the queue here and not on the host:
 
 | Group | Step that waited here |
 |---|---|
-| A | The host was tried. A1: its queue timed out and graft went on trying both. A2: it timed out, no second try seen. A3: another outcome, such as a repeat here after the step wrote files. |
+| A | The host was tried. A1: its queue timed out and graft went on trying both. A2: it timed out, no second try seen. A3: another outcome, such as a repeat here when files could not come back. |
 | B | graft's choice, worth a review. B1: this machine was free; journals of earlier versions only. B2: inline Python. B3: a Go test pattern taken for a path. |
 | C | A restriction. C1: the caller asked for this machine. C2: a gate. C3: the test database. C4: inputs or tools. C5: outputs or actions. C6: others. |
 | U | The records cannot be linked, or give no reason. |

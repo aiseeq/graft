@@ -3997,7 +3997,7 @@ func (r *Runner) commandStep(ctx context.Context, s config.Step, t *config.Task,
 	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
 		return r.attemptStep(ctx, attempt, s, t, words, report)
 	})
-	err = r.noteHostWrites(cmd, s.Source, t, err)
+	err = r.noteHostWrites(ctx, cmd, s.Source, t, err)
 	if r.retryingHostGit && err != nil && cmd.Process == nil {
 		r.remoteBrokenReason = "run could not start: " + err.Error()
 	}
@@ -5034,14 +5034,14 @@ func (r *Runner) runExec(ctx context.Context, f *frame, t *config.Task, dir stri
 		return runErr
 	}
 	cmd, err = r.runQueued(ctx, cmd, priorResults, run)
-	err = r.noteHostWrites(cmd, source, t, err)
+	err = r.noteHostWrites(ctx, cmd, source, t, err)
 	if retried, retryErr := r.retryHostGit(source, err, priorResults, func() error {
 		retryCmd, runErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false)
 		if runErr != nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 			return runErr
 		}
-		runErr = r.noteHostWrites(retryCmd, source, t, run(retryCmd))
+		runErr = r.noteHostWrites(ctx, retryCmd, source, t, run(retryCmd))
 		if runErr != nil && retryCmd.Process == nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 		}

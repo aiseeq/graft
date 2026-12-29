@@ -244,11 +244,12 @@ func TestHostTestDBGetsWorktreeSources(t *testing.T) {
 
 func TestHostTestDBPlaceholderLeavesTaskEnvAlone(t *testing.T) {
 	p := newPCFirst(t)
-	run := "[sh, '" + p.run + "', --tree, '{root}', '{test_db}', --, sh, -c, 'echo $LITERAL']"
+	run := "[sh, '" + p.run + "', --tree, '{root}', '{test_db}', --]"
 	writeSocketRun(t, p)
 	server := testDBHost(t, p, run, hostUp)
 	cfg := testDBConfig()
 	cfg.TestDB.Socket = true
+	cfg.Tasks["itest"].Run[0].Argv = []string{"sh", "-c", "echo $LITERAL"}
 	cfg.Tasks["itest"].Env = map[string]string{"LITERAL": "x{test_db}y"}
 	var stdout, stderr bytes.Buffer
 	r := p.runner(cfg, &stdout, &stderr)
@@ -265,7 +266,7 @@ func TestHostTestDBPlaceholderLeavesTaskEnvAlone(t *testing.T) {
 
 func TestHostTestDBPlaceholderDropsForTaskWithoutDB(t *testing.T) {
 	p := newPCFirst(t)
-	run := "[sh, '" + p.run + "', --tree, '{root}', '{test_db}', --, echo, done]"
+	run := "[sh, '" + p.run + "', --tree, '{root}', '{test_db}', --]"
 	writeSocketRun(t, p)
 	testDBHost(t, p, run, hostUp)
 	cfg := testDBConfig()
@@ -282,6 +283,18 @@ func TestHostTestDBPlaceholderDropsForTaskWithoutDB(t *testing.T) {
 	calls := strings.Split(strings.TrimSpace(readTestFile(t, p.calls)), "\n")
 	if strings.Count(strings.Join(calls, "\\n"), " "+p.root+" "+hostSocket+" --") != 1 {
 		t.Fatalf("wrapper calls %q, want one socket word for the first task only\n%s", calls, stderr.String())
+	}
+}
+
+func TestHostTestDBReturnsFiles(t *testing.T) {
+	p := newPCFirst(t)
+	testDBHost(t, p, "[bash, '"+p.snapshotRun+"', --tree, '{root}', --]", hostUp)
+	cfg := testDBConfig()
+	cfg.Tasks["itest"].Run[0].Argv = []string{"sh", "-c", `f=result; echo "$TEST_DB_DSN" > "$f"`}
+	var log bytes.Buffer
+	if err := p.runner(cfg, &log, &log).Run(t.Context(), "itest", nil); err != nil || p.callCount(t) != 1 || p.admitted != 0 ||
+		readTestFile(t, filepath.Join(p.root, "result")) != hostDSN+"\n" || !strings.Contains(log.String(), "returned 1 path: result") {
+		t.Fatalf("test_db: %v\n%s", err, log.String())
 	}
 }
 

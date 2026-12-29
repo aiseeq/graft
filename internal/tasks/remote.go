@@ -203,10 +203,10 @@ func (r *Runner) sayRemote(name, host string) {
 	if name == ExecTask {
 		// The command line is the caller's: say what of its environment does
 		// not travel, as a test that reads TMPDIR or a flag would differ there;
-		// the user's host also keeps what the command writes.
+		// only writes within the tree can come back.
 		files := ""
 		if r.userRemote {
-			files = ", the files it writes stay there"
+			files = ", files outside the tree stay there"
 		}
 		if r.NoTree {
 			files += ", only this directory is sent"

@@ -363,7 +363,7 @@ func TestGateStaticcheckThatWritesStaysHere(t *testing.T) {
 	g.changeSub(t)
 	// A new file each time: the host here has this very tree, so one written
 	// again there would count as changed here too.
-	g.put(t, "host", "echo x > made.txt.$$\n")
+	g.put(t, "host", "ln -s go.mod made.txt.$$\n")
 	for i, calls := range []int{6, 7} {
 		var log bytes.Buffer
 		if err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background()); err != nil {

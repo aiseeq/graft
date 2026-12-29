@@ -15,112 +15,243 @@ import (
 	"time"
 )
 
-// hostFileState is a file of the tree as the step left it on the host.
-type hostFileState struct {
-	mode uint32 // st_mode: the type and the permissions
-	size int64
-	sum  string // SHA-256, hex
-	name string // in the tree
+// file_states sends operation (+, ~, -) and type (f, d), octal mode, for a
+// directory whose mode changed the one before, else whether the parent of a
+// new path had entries, then size, digest and relative name.
+type hostChange struct {
+	name, sum                        string
+	size                             int64
+	mode, before                     fs.FileMode
+	create, remove, dir, emptyParent bool
+	skip, made                       bool
+	tmp                              string
 }
 
-// parseHostFileState reads a line of the wrapper's file_states.
-func parseHostFileState(line string) (hostFileState, bool) {
-	f := strings.SplitN(line, " ", 4)
-	if len(f) != 4 || len(f[2]) != hex.EncodedLen(sha256.Size) || !filepath.IsLocal(f[3]) {
-		return hostFileState{}, false
+func (w *hostWrites) manifest(digest string) ([]hostChange, error) {
+	seen := map[string]bool{}
+	var changes []hostChange
+	var total int64
+	h := sha256.New()
+	for _, line := range w.files {
+		state, ok := strings.CutPrefix(line, hostStateMark)
+		f := strings.SplitN(state, " ", 6)
+		if !ok || len(f) != 6 || len(f[0]) != 2 || !strings.ContainsAny(f[0][:1], "+~-") || !strings.ContainsAny(f[0][1:], "fd") {
+			return nil, errors.New("invalid file state")
+		}
+		fmt.Fprintln(h, state)
+		mode, modeErr := hostMode(f[1])
+		before, beforeErr := hostMode(f[2])
+		size, sizeErr := strconv.ParseInt(f[3], 10, 64)
+		c := hostChange{
+			name: f[5], sum: f[4], size: size, mode: mode, before: before,
+			create: f[0][0] == '+', remove: f[0][0] == '-', dir: f[0][1] == 'd', emptyParent: f[2] == "0",
+		}
+		if modeErr != nil || beforeErr != nil || sizeErr != nil || size < 0 || size > hostStateBytes-total ||
+			!filepath.IsLocal(c.name) || c.name == "." || filepath.Clean(c.name) != c.name || strings.Contains("/"+c.name+"/", "/.git/") || seen[c.name] ||
+			!c.dir && !c.remove && len(c.sum) != sha256.Size*2 {
+			return nil, fmt.Errorf("invalid state for %q", c.name)
+		}
+		total += size
+		seen[c.name] = true
+		changes = append(changes, c)
 	}
-	mode, modeErr := strconv.ParseUint(f[0], 16, 32)
-	size, sizeErr := strconv.ParseInt(f[1], 10, 64)
-	return hostFileState{mode: uint32(mode), size: size, sum: f[2], name: f[3]}, modeErr == nil && sizeErr == nil
+	if hex.EncodeToString(h.Sum(nil)) != digest {
+		return nil, errors.New("list SHA-256 mismatch")
+	}
+	return changes, nil
 }
 
-// errChangedHere marks a file that changed here after it was sent.
+// hostMode reads the octal mode find and stat print.
+func hostMode(octal string) (fs.FileMode, error) {
+	bits, err := strconv.ParseUint(octal, 8, 12)
+	mode := fs.FileMode(bits & 0777)
+	if bits&04000 != 0 {
+		mode |= fs.ModeSetuid
+	}
+	if bits&02000 != 0 {
+		mode |= fs.ModeSetgid
+	}
+	if bits&01000 != 0 {
+		mode |= fs.ModeSticky
+	}
+	return mode, err
+}
+
 var errChangedHere = errors.New("the file changed here")
 
-// sameHere reports whether the file under root is f. It is errChangedHere
-// when the file here may not be the one sent: its status changed since sent,
-// a time of this machine's clock, or it is gone.
-func (f hostFileState) sameHere(root string, sent time.Time) (bool, error) {
-	path := filepath.Join(root, f.name)
-	stat := func() (*syscall.Stat_t, error) {
-		info, err := os.Lstat(path)
+// hostConflict is why files cannot come back that holds on the next run too.
+type hostConflict string
+
+func (c hostConflict) Error() string { return string(c) }
+
+func changedAfter(info fs.FileInfo, sent time.Time) bool {
+	return !time.Unix(info.Sys().(*syscall.Stat_t).Ctim.Unix()).Before(sent)
+}
+
+// conflictHere is a hostConflict, unless what it is about came here during
+// the step.
+func conflictHere(info fs.FileInfo, sent time.Time, why string) error {
+	if changedAfter(info, sent) {
+		return errChangedHere
+	}
+	return hostConflict(why)
+}
+
+// Check each component: os.Root itself permits links within the tree.
+func localStatus(root *os.Root, name string, sent time.Time) (fs.FileInfo, error) {
+	var prefix string
+	for part := range strings.SplitSeq(name, "/") {
+		prefix = filepath.Join(prefix, part)
+		info, err := root.Lstat(prefix)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, errChangedHere
+			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			return nil, fmt.Errorf("no file status of %s", path)
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return nil, conflictHere(info, sent, "symbolic link at "+prefix)
 		}
-		if !time.Unix(st.Ctim.Unix()).Before(sent) {
-			return nil, errChangedHere
+		if prefix == name {
+			return info, nil
 		}
-		return st, nil
+		if !info.IsDir() {
+			return nil, conflictHere(info, sent, prefix+" is not a directory")
+		}
 	}
-	st, err := stat()
-	if err != nil || st.Mode != f.mode || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Size != f.size {
-		return false, err
-	}
-	// Not to wait on a pipe, should one take the file's place.
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	return nil, errChangedHere
+}
+
+func (c *hostChange) sameHere(root *os.Root, sent time.Time) (bool, error) {
+	info, err := localStatus(root, c.name, sent)
 	if err != nil {
-		return false, fmt.Errorf("reading a file written on the host: %w", err)
-	}
-	defer file.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, file); err != nil {
-		return false, fmt.Errorf("reading a file written on the host: %w", err)
-	}
-	// An edit during the reading changed the status.
-	if _, err := stat(); err != nil {
 		return false, err
 	}
-	return hex.EncodeToString(h.Sum(nil)) == f.sum, nil
+	if info == nil {
+		if !c.create || c.made {
+			return false, errChangedHere
+		}
+		return false, nil
+	}
+	if info.IsDir() != c.dir || !c.dir && !info.Mode().IsRegular() {
+		return false, conflictHere(info, sent, "different file type")
+	}
+	mode := info.Mode() &^ fs.ModeDir
+	if c.dir {
+		if c.made {
+			return false, nil
+		}
+		if c.create && mode != c.mode {
+			return false, conflictHere(info, sent, "directory already exists with different permissions")
+		}
+		// Its ctime tells nothing: any new entry changes it.
+		if c.remove && mode != c.mode || !c.create && !c.remove && mode != c.mode && mode != c.before {
+			return false, errChangedHere
+		}
+		return !c.remove && mode == c.mode, nil
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	if !c.create && changedAfter(info, sent) {
+		return false, errChangedHere
+	}
+	if !c.create && st.Nlink > 1 {
+		return false, hostConflict("hard link")
+	}
+	if c.remove {
+		return false, nil
+	}
+	if mode == c.mode && info.Size() == c.size {
+		file, err := root.OpenFile(c.name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return false, err
+		}
+		defer file.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, file); err != nil {
+			return false, err
+		}
+		after, err := file.Stat()
+		if err != nil {
+			return false, err
+		}
+		if !os.SameFile(info, after) || after.Sys().(*syscall.Stat_t).Ctim != st.Ctim {
+			return false, errChangedHere
+		}
+		if hex.EncodeToString(h.Sum(nil)) == c.sum {
+			return true, nil
+		}
+	}
+	if c.create {
+		return false, conflictHere(info, sent, "already exists here with different contents or permissions")
+	}
+	return false, nil
 }
 
-// settle takes the files the step put back as they were out of w.files: the
-// file under root, unchanged since it was sent, is what the host has now, so
-// there is nothing to lose there. A file that changed here meanwhile goes to
-// w.changedHere; one that cannot be read here stays written. States that are
-// not as many as the wrapper counted leave what the others are unknown.
-func (w *hostWrites) settle(root string) {
-	var wrote []string
-	states := 0
-	for _, line := range w.files {
-		state, ok := strings.CutPrefix(line, hostStateMark)
-		if !ok {
-			wrote = append(wrote, line)
-			continue
+// checkHostChanges runs before staging and before installation. Ignore only
+// our own staging paths when checking what the host saw in a directory.
+func checkHostChanges(root *os.Root, changes []hostChange, sent time.Time, staged bool) error {
+	deleted := map[string]bool{}
+	ours := map[string]bool{}
+	for i := range changes {
+		c := &changes[i]
+		same, err := c.sameHere(root, sent)
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.name, err)
 		}
-		states++
-		f, ok := parseHostFileState(state)
-		if !ok {
-			wrote = append(wrote, state)
-			continue
+		if staged && same != c.skip {
+			return fmt.Errorf("%s: %w", c.name, errChangedHere)
 		}
-		same, err := f.sameHere(root, w.sent)
+		c.skip = same
+		if c.remove {
+			deleted[c.name] = true
+		}
+		if c.made {
+			ours[c.name] = true
+		}
+		if c.tmp != "" {
+			ours[c.tmp] = true
+		}
+	}
+	checked := map[string]bool{}
+	for _, c := range changes {
+		var dir string
 		switch {
-		case errors.Is(err, errChangedHere):
-			w.changedHere = append(w.changedHere, f.name)
-		case !same:
-			wrote = append(wrote, filepath.Join(root, f.name))
+		case c.remove && c.dir:
+			dir = c.name
+		case c.create && c.emptyParent && !c.skip:
+			dir = filepath.Dir(c.name)
+		default:
+			continue
+		}
+		if checked[dir] {
+			continue
+		}
+		checked[dir] = true
+		d, err := root.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if !staged && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		names, err := d.Readdirnames(-1)
+		d.Close()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			path := filepath.Join(dir, name)
+			if ours[path] || c.remove && deleted[path] {
+				continue
+			}
+			info, err := root.Lstat(path)
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%s: %w", path, conflictHere(info, sent, dir+" is not empty here"))
 		}
 	}
-	if states > 0 {
-		wrote = shownFiles(wrote)
-	}
-	if len(wrote) == 0 && (w.cut || states != w.listed) {
-		w.lost = fmt.Sprintf("%d of %d", states, w.listed)
-	}
-	w.files, w.listed, w.cut = wrote, 0, false
-}
-
-// repeats reports whether what the step did on the host makes it run again,
-// after settle.
-func (w *hostWrites) repeats() bool {
-	return len(w.files)+len(w.changedHere)+len(w.git) > 0 || w.lost != ""
+	return nil
 }
 
 // shownFiles names as many files as the wrapper would and counts the rest.

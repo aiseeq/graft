@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"io"
 	"maps"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,9 +22,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-// WhyHostWrote starts the here reason of a step that wrote files in the
-// host's copy of the tree: nothing written there comes back, so the step
-// runs here, now and for the next days (the stats remember it).
+// WhyHostWrote marks repeatable reasons a step cannot return its files.
 const WhyHostWrote = "wrote files on the host: "
 
 const WhyHostGit = "used git on the host: "
@@ -39,9 +37,8 @@ const WhyHostChangedHere = "changed files on the host that changed here meanwhil
 // Not remembered either.
 const WhyHostListCut = "its list of changed files did not come whole: "
 
-// hostWroteRule changes when steps remembered as writing on the host should
-// be tried there again: since 1 a file put back as it was is no write.
-const hostWroteRule = 1
+// Rule 2 retries steps whose files can now be returned.
+const hostWroteRule = 2
 
 // hostGitRule changes when previously recorded Git lookups should be tried again.
 const hostGitRule = 3
@@ -54,8 +51,7 @@ func rememberedHostReason(why string) bool {
 // stderr, one per file the step wrote; graft takes them out of the output.
 const hostWroteMarker = "\x1egraft-host-wrote:"
 
-// hostStateMark follows hostWroteMarker on the line of a file that may be as
-// it was before the step: it gives the file's state (hostFileState).
+// hostStateMark introduces one manifest entry (hostChange).
 const hostStateMark = "="
 
 // hostCountMark follows hostWroteMarker on the first line of the list: how
@@ -115,12 +111,12 @@ const hostWroteShown = 20
 // hostMemoryTailBytes bounds the newest journal tail read for host memory.
 const hostMemoryTailBytes = 8 << 20
 
-// The wrapper tells the states of up to hostStateFiles changed files of up to
-// hostStateBytes in all: both machines read them whole, half a second's work,
-// where a mass rewrite would add minutes and rarely be put back.
+// Limit both the compressed transfer (one default run stream) and the
+// number and total size of files read on each machine.
 const (
-	hostStateFiles = 1000
-	hostStateBytes = 256 << 20
+	hostArchiveBytes = 4 << 20
+	hostStateFiles   = 1000
+	hostStateBytes   = 256 << 20
 )
 
 // hostSentTick is taken off the time a step is sent: the kernel stamps files
@@ -143,6 +139,7 @@ if [ "${GRAFT_TMPDIR_PASSED:-}" = yes ] && [ -n "${TMPDIR:-}" ] && [ ! -d "$TMPD
     reason='does not exist'
   fi
   printf 'graft: remote TMPDIR unavailable: TMPDIR %s passed with --env %s on %s\n' "${TMPDIR:-}" "$reason" "${GRAFT_REMOTE_HOST:-the host}" >&2
+  if [ "$0" = graft-host-wrote ]; then printf '\036graft-host-wrote:#0 %s\n' "$id" >&2; fi
   exit 123
 fi
 unset GRAFT_TMPDIR_PASSED GRAFT_REMOTE_HOST
@@ -239,21 +236,10 @@ if [ "$detect_git" = yes ]; then
 fi
 `
 
-// hostWrapScript runs a step on the user's host and then lists the files of
-// the tree ($1) it created or changed: their status changed after the stamp,
-// made before the step (a tick later, so that a coarse clock does not give a
-// write the stamp's time; status, so that a copy keeping its old time counts
-// too). Left out are caches no run here needs, which tools make again:
-// Python's bytecode and the caches of pytest, mypy, ruff, ESLint and of
-// tools under node_modules/.cache. A listing that fails lists its error, so
-// the step runs here. The step's exit is the wrapper's.
-//
-// A changed file may have been put back as it was. When every listed file is
-// a regular one of the tree that was there before the step, the list gives
-// their states, and graft compares them with the files here (settle). One
-// that is not settles the matter without reading any.
-var hostWrapScript = `r=$1; detect_git=$2; ignore_git_index=$3; link_n=$4; shift 4
-` + hostTempScript + hostGitSetupScript + `
+// hostWrapScript compares names, types and modes and uses ctime for file
+// writes, including copies preserving mtime. Sleep across a clock tick.
+var hostWrapScript = `r=$1; detect_git=$2; ignore_git_index=$3; id=$4; link_n=$5; shift 5
+` + hostTempScript + hostGitSetupScript + hostPayloadScript + `
 escape_find_pattern() {
   case "$1" in
     *[][\\*?]*) printf '%s' "$1" | sed 's/[][\\*?]/\\&/g';;
@@ -306,110 +292,126 @@ if [ "$ignore_git_index" = yes ]; then
     git_failed="find git"
   fi
 fi
-# find_tree lists the tree, a directory with a slash at its end, so that one in
-# place of a file is another line; or, "changed", the files changed by the step.
+# A separate NUL list keeps line breaks out of the line-based diff.
 find_tree() {
-  mode=$1
   set -- \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache'
   while IFS= read -r git_index; do
     [ -n "$git_index" ] || continue
     set -- "$@" -o -path "$git_index"
   done <"$git_indexes"
   set -- "$@" \) -prune -o ! -name .eslintcache
-  if [ "$mode" = changed ]; then
-    find "$root" "$@" ! -type d -cnewer "$m" -print -path "*$nl*" -printf '` + hostLineBreakNote + `\n'
-  else
-    find "$root" "$@" \( -type d -printf '%p/\n' -o -print \)
+  while IFS= read -r link_root; do
+    [ -n "$link_root" ] || continue
+    target=$(CDPATH= cd -P -- "$link_root" && pwd -P) || return 1
+    set -- "$target" "$@"
+  done <"$link_roots"
+  LC_ALL=C find "$r" "$@" \( -path "*$nl*" -fprintf "$list.nl" '%y %m %p\0' ! -type d -cnewer "$m" -fprintf "$list.bad" 'x' -o \
+    ! -path "*$nl*" -printf '%y %m %p\n' ! -type d -cnewer "$m" -fprintf "$list.changed" '%y %m %p\n' \)
+}
+
+# Lines in both differences changed mode or type. A new child may have
+# been computed without the other files of a directory missing on the host.
+changes() {
+  : >"$x" || return 1
+  if ! cmp -s "$b" "$a"; then
+    sort -o "$b" "$b" && sort -o "$a" "$a" &&
+      comm -13 "$b" "$a" >"$x" && comm -23 "$b" "$a" >"$y" || return 1
   fi
+  [ -s "$x" ] || [ -s "$y" ] || [ -s "$a.changed" ] || return 0
+  awk '
+    { path=$0; sub(/^[^ ]+ [^ ]+ /,"",path); parent=path; sub(/\/[^/]+$/,"",parent) }
+    FILENAME==ARGV[1] { full[parent]=1; next }
+    FILENAME==ARGV[2] { removed[path]=$0; next }
+    FILENAME==ARGV[3] {
+      op="+"
+      if (path in removed) {
+        if (substr(removed[path],1,1)!=$1) op="!"
+        else { op="~"; if ($1=="d") { split(removed[path],f); before[path]=f[2] } }
+        delete removed[path]
+      }
+      print op $1, $2, (path in before ? before[path] : parent in full), path
+      added[path]=1; next
+    }
+    !(path in added) { print "~" $1, $2, 1, path }
+    END { for (p in removed) { split(removed[p],f); print "-" f[1], f[2], 1, p } }
+  ' "$b" "$y" "$x" "$a.changed" >"$o" && sort -u -k4 "$o" >"$l"
 }
-# file_states writes the list $l to $m.states as "<st_mode> <size> <SHA-256>
-# <path in the tree>", or fails when a line of it cannot be put so, as one of
-# a deleted file.
+
+refuse() {
+  printf '\036graft-host-wrote:%s%s\n' "$1" "$2" >&2
+  exit "$c"
+}
+
+# Build the manifest and the archive in the same order.
 file_states() {
-  [ -z "$failed" ] && [ ! -s "$x" ] && [ "$n" -gt 0 ] && [ "$n" -le ` + fmt.Sprint(hostStateFiles) + ` ] || return 1
-  while IFS= read -r f; do
-    case "$f" in "${r%/}"/*) ;; *) return 1;; esac
-    [ -f "$f" ] && [ ! -L "$f" ] || return 1
-    printf '%s\n' "${f#"${r%/}"/}"
-  done <"$l" >"$m.names" || return 1
-  tr '\n' '\0' <"$l" | xargs -0 stat -c '%f %s' -- >"$m.modes" 2>/dev/null || return 1
-  awk '{ s += $2 } END { exit (s > ` + fmt.Sprint(hostStateBytes) + `) }' "$m.modes" || return 1
-  tr '\n' '\0' <"$l" | xargs -0 sha256sum -- >"$m.sums" 2>/dev/null || return 1
-  # A sum of a name with a backslash starts with one. Names may be no text.
-  LC_ALL=C sed 's/^\\//; s/ .*//' "$m.sums" | paste -d ' ' "$m.modes" - "$m.names" >"$m.states" || return 1
-  [ "$(wc -l <"$m.sums")" -eq "$n" ] && [ "$(wc -l <"$m.states")" -eq "$n" ]
+  : >"$m.names" && : >"$m.other" || return 1
+  while IFS= read -r record; do
+    op=${record%% *}; rest=${record#* }
+    mode=${rest%% *}; rest=${rest#* }
+    full=${rest%% *}; f=${rest#* }
+    case "$f" in "${r%/}"/*) name=${f#"${r%/}"/};; *) refuse '!' "$f (linked directory)";; esac
+    case "/$name/" in */.git/*) refuse '!' "$name (under .git)";; esac
+    case "$op" in
+      ?l) refuse '!' "$name (symbolic link)";;
+      !*) refuse '!' "$name (changed type)";;
+      +f|'~f') printf '%s %s %s\n' "$op" "$mode" "$full" >>"$m.meta" &&
+               printf '%s\n' "$name" >>"$m.names" || return 1;;
+      -f|?d) printf '%s %s %s 0 - %s\n' "$op" "$mode" "$full" "$name" >>"$m.other" || return 1;;
+      *) refuse '!' "$name (special file)";;
+    esac
+  done <"$l"
+  cat "$m.other" >"$m.states" || return 1
+  : >"$m.archive" || return 1
+  [ -s "$m.names" ] || return 0
+  tr '\n' '\0' <"$m.names" >"$m.paths" || return 1
+  # stat and sha256sum read stdin for the name "-".
+  sed 's|^|./|' "$m.names" >"$m.relative" && tr '\n' '\0' <"$m.relative" >"$m.inputs" &&
+    xargs -0 stat -c '%s %h' -- <"$m.inputs" >"$m.sizes" || return 1
+  bytes=$(awk '{ s += $1 } END { printf "%.0f",s }' "$m.sizes") || return 1
+  [ "$bytes" -le ` + fmt.Sprint(hostStateBytes) + ` ] || refuse '!' "over 256 MiB: $first"
+  link=$(awk '$2 != 1 {print NR; exit}' "$m.sizes") || return 1
+  if [ -n "$link" ]; then refuse '!' "$(sed -n "${link}p" "$m.names") (hard link)"; fi
+  xargs -0 sha256sum -- <"$m.inputs" >"$m.sums" || return 1
+  sed 's/^\\//; s/ .*//' "$m.sums" >"$m.hashes" && cut -d ' ' -f1 "$m.sizes" >"$m.bytes" &&
+    paste -d ' ' "$m.meta" "$m.bytes" "$m.hashes" "$m.names" >>"$m.states" || return 1
+  [ "$(wc -l <"$m.states")" -eq "$n" ] || return 1
+  tar -czf "$m.archive" --no-recursion --null -T "$m.paths" || return 1
 }
-# sort and comm go by bytes: another locale may order two names as equal, and
-# one of them would be lost.
+
 sleep 0.05
 touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
-find_tree -print >"$b" 2>"$e"
-q=$?
 failed=
-[ "$q" -eq 0 ] || failed="find before"
-[ -z "$git_failed" ] || failed="$git_failed${failed:+ $failed}"
+list=$b
+find_tree >"$b" 2>"$e" || failed="find before"
 sleep 0.05
 "$@"
 c=$?
 [ "$detect_git" != yes ] || [ ! -s "$gm" ] || cat "$gm" >&2
-find_tree -print >"$a" 2>"$e"
-q=$?
-[ "$q" -eq 0 ] || failed="$failed find after"
-if [ -z "$failed" ]; then
-  find_tree changed >"$o" 2>"$e"
-  q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
-  # Extra roots get only this changed-file scan; listing all of node_modules before the step would be too costly, so directory-only changes there are not detected.
-  while IFS= read -r link_root; do
-    [ -n "$link_root" ] || continue
-    root=$(CDPATH= cd -P -- "$link_root" && pwd -P) || { failed="$failed find link target"; break; }
-    find_tree changed >>"$o" 2>>"$e" || failed="$failed find link target changed"
-  done <"$link_roots"
-  # Most steps create and delete nothing, and the two listings are the same.
-  : >"$x"
-  if ! cmp -s "$b" "$a"; then
-    LC_ALL=C sort -o "$b" "$b" 2>>"$e" || failed="$failed sort before"
-    LC_ALL=C sort -o "$a" "$a" 2>>"$e" || failed="$failed sort after"
-    LC_ALL=C comm -13 "$b" "$a" >"$x" 2>>"$e" || failed="$failed comm added"
-    LC_ALL=C comm -23 "$b" "$a" >"$y" 2>>"$e" || failed="$failed comm deleted"
-  fi
-  if [ -z "$failed" ]; then
-    while IFS= read -r f; do printf '%s\n' "${f%/}" >>"$l"; done <"$x"
-    while IFS= read -r f; do printf 'deleted: %s\n' "${f%/}" >>"$l"; done <"$y"
-    while IFS= read -r d; do
-      if [ -d "$d" ]; then
-        [ "$d" = "$r" ] && continue
-        child=
-        while IFS= read -r f; do case "$f" in "$d"/*) child=1;; esac; done <"$x"
-        while IFS= read -r f; do case "$f" in "$d"/*) child=1;; esac; done <"$y"
-        [ -n "$child" ] || printf '%s\n' "$d" >>"$l"
-      else
-        printf '%s\n' "$d" >>"$l"
-      fi
-    done <"$o"
-  fi
+export LC_ALL=C
+list=$a
+find_tree >"$a" 2>>"$e" || failed="${failed:-find after}"
+[ -z "$git_failed$failed" ] || refuse '?' "listing failed:$git_failed $failed $(head -q -n 1 "$ge" "$e" | head -1)"
+if [ -s "$a.bad" ] || ! cmp -s "$b.nl" "$a.nl"; then refuse '!' '` + hostLineBreakNote + `'; fi
+changes 2>>"$e" || refuse '?' "listing failed: $(head -1 "$e")"
+n=$(wc -l <"$l") || refuse '?' 'listing failed: count'
+printf '\036graft-host-wrote:#%s %s\n' "$n" "$id" >&2
+[ "$n" -gt 0 ] || exit "$c"
+first=$(head -1 "$l" | cut -d ' ' -f4-)
+if [ "$n" -gt ` + fmt.Sprint(hostStateFiles) + ` ]; then
+  names=$(head -n ` + fmt.Sprint(hostWroteShown) + ` "$l" | cut -d ' ' -f4- | paste -sd ',')
+  refuse '!' "over ` + fmt.Sprint(hostStateFiles) + ` paths: $names, and $((n - ` + fmt.Sprint(hostWroteShown) + `)) more"
 fi
-if [ -n "$failed" ]; then
-  printf 'listing failed:%s\n' "$failed" >"$l"
-  [ ! -s "$ge" ] || cat "$ge" >>"$l"
-  [ ! -s "$e" ] || cat "$e" >>"$l"
-elif [ ! -s "$l" ]; then
-  exit $c
-else
-  LC_ALL=C sort -u "$l" >"$o" 2>"$e"; q=$?
-  if [ "$q" -ne 0 ]; then
-    printf 'listing failed: sort results\n' >"$l"
-    [ ! -s "$e" ] || cat "$e" >>"$l"
-  else mv "$o" "$l"; fi
+cd "$r" && file_states || refuse '?' "listing failed: $first"
+digest=$(sha256sum <"$m.states") || refuse '?' "listing failed: $first"
+while IFS= read -r f; do printf '\036graft-host-wrote:=%s\n' "$f" >&2; done <"$m.states"
+size=$(wc -c <"$m.archive") || refuse '?' 'archive size unknown'
+if [ "$size" -gt ` + fmt.Sprint(hostArchiveBytes) + ` ]; then
+  # The manifest can still prove that nothing changed.
+  : >"$m.archive" || refuse '?' 'cannot discard archive'
+  digest="large-${digest%% *}"
 fi
-n=$(wc -l <"$l")
-[ "$n" -eq 0 ] || printf '\036graft-host-wrote:` + hostCountMark + `%s\n' "$n" >&2
-if file_states; then
-  while IFS= read -r f; do printf '\036graft-host-wrote:` + hostStateMark + `%s\n' "$f" >&2; done <"$m.states"
-  exit $c
-fi
-head -n ` + fmt.Sprint(hostWroteShown) + ` "$l" | while IFS= read -r f; do printf '\036graft-host-wrote:%s\n' "$f" >&2; done
-if [ "$n" -gt ` + fmt.Sprint(hostWroteShown) + ` ]; then printf '\036graft-host-wrote:and %s more\n' $((n - ` + fmt.Sprint(hostWroteShown) + `)) >&2; fi
-exit $c`
+send_payload archive "$m.archive" "${digest%% *}"
+exit "$c"`
 
 // hostGitWrapScript puts the same git stub in PATH when run cannot name the
 // tree root and file changes therefore cannot be listed. These steps start
@@ -421,8 +423,7 @@ c=$?
 [ ! -s "$gm" ] || cat "$gm" >&2
 exit $c`
 
-// errHostWrote fails a step whose run on the host does not stand, as it wrote
-// files there: its task stops there and runs here.
+// errHostWrote requests fallback when the host result cannot be used.
 var errHostWrote = errors.New("the step's run on the host does not stand")
 
 // hostWrote is a step whose run on the host does not stand, as it wrote files
@@ -457,8 +458,10 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool, glintArgs, worktreeLinkArgs []string) *exec.Cmd {
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
 	guardGlint := glintCheckNoOutput(cmd.Args, nil)
+	var archive *hostPayload
 	if wrapWrites {
-		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, yesNo(detectGit), yesNo(gitMetadata))
+		archive = &hostPayload{id: rand.Text()}
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, yesNo(detectGit), yesNo(gitMetadata), archive.id)
 		if len(worktreeLinkArgs) == 0 {
 			words = append(words, "0") // the count of links
 		}
@@ -492,7 +495,7 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		if r.hostLists == nil {
 			r.hostLists = map[*exec.Cmd]*hostWrites{}
 		}
-		r.hostLists[remote] = &hostWrites{sent: time.Now().Add(-hostSentTick), detectGit: detectGit, detectGlint: checksInput, report: report, checks: r.goChecks}
+		r.hostLists[remote] = &hostWrites{archive: archive, sent: time.Now().Add(-hostSentTick), detectGit: detectGit, detectGlint: checksInput, report: report, checks: r.goChecks}
 	}
 	return remote
 }
@@ -513,15 +516,20 @@ type hostWrites struct {
 	held        []byte
 	sent        time.Time // no later than the tree's copying to the host
 	files       []string
-	listed      int      // how many files the wrapper said it lists
-	cut         bool     // the stream ended within a line of the list
-	lost        string   // how much of the list came, when settle cannot trust it
-	changedHere []string // files of known states settle cannot judge: they changed here too
+	archive     *hostPayload
+	counted     bool
+	refusal     string
+	settled     bool
+	returnErr   error
+	listed      int    // how many files the wrapper said it lists
+	cut         bool   // the stream ended within a line of the list
+	lost        string // how much of the list came, when settle cannot trust it
+	reason      string
 	git         []string
 	detectGit   bool
 	detectGlint bool // the command may refuse to start over what glint or the step reads there
 	glintInput  string
-	report      *hostReport   // nil for a step that sends no test report back
+	report      *hostPayload  // nil for a step that sends no test report back
 	checks      *goCheckGroup // told of each of its steps that starts
 	told        *hostTold     // takes the stream while a staticcheck of checks tells its result
 	tail        *tailCapture
@@ -576,6 +584,13 @@ type hostMarker struct {
 // expected lists the markers a line may start with now.
 func (w *hostWrites) expected() []hostMarker {
 	markers := []hostMarker{{hostWroteMarker, func(line string) error { w.list(line); return nil }}}
+	if w.archive != nil {
+		end := hostMarker{"\x1egraft-archive-end:", func(line string) error { w.archive.end(line); return nil }}
+		if w.archive.open {
+			return []hostMarker{end}
+		}
+		markers = append(markers, hostMarker{"\x1egraft-archive:", func(line string) error { w.archive.begin(line); return nil }}, end)
+	}
 	if w.detectGit {
 		markers = append(markers, hostMarker{hostGitMarker, func(line string) error { w.git = append(w.git, line); return nil }})
 	}
@@ -600,6 +615,15 @@ func (w *hostWrites) expected() []hostMarker {
 
 // pass writes the first n held bytes on.
 func (w *hostWrites) pass(n int) error {
+	if w.archive != nil && w.archive.open {
+		if len(w.archive.data)+n <= hostArchiveBytes+1 {
+			w.archive.data = append(w.archive.data, w.held[:n]...)
+		} else {
+			w.cut = true
+		}
+		w.held = w.held[n:]
+		return nil
+	}
 	if w.told != nil {
 		w.told.data = append(w.told.data, w.held[:n]...)
 		w.held = w.held[n:]
@@ -620,11 +644,20 @@ func (w *hostWrites) pass(n int) error {
 
 // list takes a line of the wrapper's list, the first of which is their count.
 func (w *hostWrites) list(line string) {
-	if count, ok := strings.CutPrefix(line, hostCountMark); ok && w.listed == 0 && len(w.files) == 0 {
+	if count, ok := strings.CutPrefix(line, hostCountMark); ok && !w.counted && len(w.files) == 0 {
+		count, id, _ := strings.Cut(count, " ")
+		w.counted = true
+		if w.archive != nil && w.archive.id != id {
+			w.lost = "another run"
+		}
 		if n, err := strconv.Atoi(count); err == nil {
 			w.listed = n
 			return
 		}
+	}
+	if w.archive != nil && (strings.HasPrefix(line, "!") || strings.HasPrefix(line, "?")) {
+		w.refusal = line
+		return
 	}
 	w.files = append(w.files, line)
 }
@@ -633,9 +666,12 @@ func (w *hostWrites) list(line string) {
 // for a state or the count, which may be cut to another one; other held
 // bytes go on.
 func (w *hostWrites) flush() error {
+	if w.archive != nil && w.archive.open {
+		return w.pass(len(w.held))
+	}
 	if bytes.HasPrefix(w.held, []byte(hostWroteMarker)) {
 		line := string(w.held[len(hostWroteMarker):])
-		if line == "" || strings.HasPrefix(line, hostStateMark) || strings.HasPrefix(line, hostCountMark) {
+		if w.archive != nil || line == "" || strings.HasPrefix(line, hostStateMark) || strings.HasPrefix(line, hostCountMark) {
 			w.cut = true
 		} else {
 			w.files = append(w.files, line)
@@ -654,21 +690,78 @@ func (w *hostWrites) flush() error {
 	return w.pass(len(w.held))
 }
 
-// noteHostWrites, after cmd ran on the host, keeps why it must run here when
-// it wrote files there; err then fails the step, so its task stops there.
-func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task, err error) error {
+// A group needs the decision before it splits its stats by step.
+func (r *Runner) settleHost(ctx context.Context, cmd *exec.Cmd, w *hostWrites) {
+	if w.settled || cmd.ProcessState == nil {
+		return
+	}
+	w.settled = true
+	exit := cmd.ProcessState.ExitCode()
+	status, told := r.remoteStatuses[cmd]
+	if ctx.Err() != nil || exit < 0 || r.remoteStatusBlocksFallback || r.remoteBrokenReason != "" || r.remoteBusyReason != "" ||
+		told && (!status.valid || !status.status.Started || status.status.Reason != "ok") ||
+		!told && r.remoteHeavy != nil && exit == r.remoteHeavy.BrokenExit && exit != 0 {
+		return
+	}
+	switch {
+	case w.glintInput != "":
+		w.reason = w.glintInput
+	case strings.HasPrefix(w.refusal, "!"):
+		w.reason = WhyHostWrote + w.refusal[1:]
+	case w.refusal != "":
+		w.reason = "could not return files: " + w.refusal[1:]
+	case len(w.git) > 0:
+		w.reason = WhyHostGit + w.git[0]
+	case w.archive == nil || w.checks != nil && len(w.checks.starts) == 0:
+		// Without a start marker the gate already rejects the group.
+		return
+	case w.lost != "":
+		w.reason = WhyHostListCut + w.lost
+	case !w.counted && len(w.files) == 0:
+		w.reason = WhyHostListCut + "no count"
+	case w.cut || !w.counted || len(w.files) != w.listed || w.listed > hostStateFiles:
+		w.reason = WhyHostListCut + fmt.Sprintf("%d of %d", len(w.files), w.listed)
+	case w.listed == 0 && (w.archive.open || w.archive.ended):
+		w.reason = WhyHostListCut + "unexpected archive"
+	case w.listed > 0:
+		changes, err := w.bringBack(ctx, r.Root, exit)
+		var conflict hostConflict
+		switch {
+		case errors.Is(err, errChangedHere):
+			w.reason = WhyHostChangedHere + strings.TrimSuffix(err.Error(), ": "+errChangedHere.Error())
+		case errors.As(err, &conflict):
+			w.reason = WhyHostWrote + err.Error()
+		case err != nil:
+			w.reason = "could not return files: " + err.Error()
+		case len(changes) > 0 && w.returnErr == nil:
+			unit := "paths"
+			if len(changes) == 1 {
+				unit = "path"
+			}
+			fmt.Fprintf(r.Stderr, "graft: %s: %s exited %d, returned %d %s: %s\n", currentTask(r), r.remoteHeavy.Host, exit, len(changes), unit, strings.Join(shownFiles(hostNames(changes)), ", "))
+		}
+	}
+}
+
+// noteHostWrites applies a complete result or selects the existing fallback.
+func (r *Runner) noteHostWrites(ctx context.Context, cmd *exec.Cmd, source string, task *config.Task, err error) error {
 	w := r.hostLists[cmd]
 	delete(r.hostLists, cmd)
 	if w == nil || cmd.ProcessState == nil {
 		return err
 	}
-	why := w.glintInput
+	// A missing report already requires a retry. Keep an input refusal
+	// or a durable write reason, but never apply files from this attempt.
+	if errors.Is(err, errHostWrote) && w.glintInput == "" && !strings.HasPrefix(w.refusal, "!") {
+		return err
+	}
+	r.settleHost(ctx, cmd, w)
+	why := w.reason
+	if w.returnErr != nil || ctx.Err() != nil {
+		return errors.Join(err, w.returnErr, ctx.Err())
+	}
 	if why == "" {
-		w.settle(r.Root)
-		if !w.repeats() {
-			return err
-		}
-		why = w.why(r.Root)
+		return err
 	}
 	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
 	// A refusal of the wrapper before the step started is not remembered as a
@@ -685,39 +778,6 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	}
 	r.rememberHostWrote(r.runningHostWroteKey(source, task), why)
 	return errors.Join(err, errHostWrote)
-}
-
-// why is the here reason of a step that repeats, after settle. A tree write
-// cannot be transferred back from the host. It takes precedence even when the
-// same step also called Git.
-func (w *hostWrites) why(root string) string {
-	switch {
-	case len(w.files) > 0:
-		return WhyHostWrote + strings.Join(hostWroteNames(root, w.files), ", ")
-	case w.lost != "":
-		return WhyHostListCut + w.lost
-	case len(w.changedHere) > 0:
-		return WhyHostChangedHere + strings.Join(shownFiles(w.changedHere), ", ")
-	}
-	return WhyHostGit + w.git[0]
-}
-
-// hostWroteNames are the files under root by their path in the tree; an error
-// line of the listing as it is.
-func hostWroteNames(root string, files []string) []string {
-	names := make([]string, 0, len(files))
-	inTree := filepath.Clean(root) + string(filepath.Separator)
-	for _, f := range files {
-		f, deleted := strings.CutPrefix(f, "deleted: ")
-		if rel, ok := strings.CutPrefix(f, inTree); ok {
-			f = filepath.ToSlash(rel)
-		}
-		if deleted {
-			f = "deleted: " + f
-		}
-		names = append(names, f)
-	}
-	return names
 }
 
 // runningHostWroteKey is the memory key of the running step, of source when its
@@ -741,7 +801,7 @@ func (r *Runner) takeHostWrote(name string) (hostWrote, string) {
 	}
 	line := fmt.Sprintf("graft: %s: %s exited %d and %s, %s", name, r.remoteHeavy.Host, hw.code, strings.Replace(hw.why, "wrote files on the host: ", "wrote files there: ", 1), next)
 	if strings.HasPrefix(hw.why, WhyHostWrote) && !hw.group && name != ExecTask && name != stats.GateTask {
-		line += fmt.Sprintf("\ngraft: %s: if only a part of it writes, a task of its own with remote: false for that part keeps the rest on %s", name, r.remoteHeavy.Host)
+		line += fmt.Sprintf("\ngraft: %s: if only part of it writes files that cannot come back, a task of its own with remote: false for that part keeps the rest on %s", name, r.remoteHeavy.Host)
 	}
 	return hw, line
 }
@@ -952,7 +1012,7 @@ func newestHostMemory() ([]stats.Record, error) {
 // records fall back to their recorded text.
 func (r *Runner) recallHostStep(rec *stats.Record) {
 	wrote := strings.HasPrefix(rec.Here, WhyHostWrote)
-	// Under another rule the file may have been put back.
+	// An older rule may have refused a file we can now return.
 	if rec.Kind != stats.KindStep || wrote && rec.HostWroteRule != hostWroteRule || !wrote && rec.HostGitRule != hostGitRule {
 		return
 	}

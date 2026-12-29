@@ -46,7 +46,7 @@ func (c *callReader) writesTo(target string, offset int) string {
 	if c.guess || !writesFile(target) || !filepath.IsAbs(target) && c.dirsAt(offset).unknown {
 		return ""
 	}
-	return c.in(c.name + " writes " + target + " where it runs, and the host's files are not brought back")
+	return c.in(c.name + " writes " + target + " where it runs, and the host's files may not come back")
 }
 
 // tee is the same for the files tee is given.

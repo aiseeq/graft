@@ -278,12 +278,12 @@ func TestJestOnProjectHostWithoutBrokenExit(t *testing.T) {
 	}
 }
 
-// TestJestWritingOnHostKeepsThatReason: files written there decide first, and
+// TestJestWritingOnHostKeepsThatReason: unsupported writes decide first, and
 // are remembered, whatever became of the report.
 func TestJestWritingOnHostKeepsThatReason(t *testing.T) {
-	p, cfg := jestProject(t, `out=made.txt; : > "$out"`, jestPass)
+	p, cfg := jestProject(t, `ln -s cart.test.js made.txt`, jestPass)
 	p.elsewhere(t, "true")
-	if _, stderr, err := p.runJest(t, cfg); err != nil || !strings.Contains(stderr, "/app/made.txt, running here") || strings.Contains(stderr, "not used") {
+	if _, stderr, err := p.runJest(t, cfg); err != nil || !strings.Contains(stderr, "app/made.txt (symbolic link), running here") || strings.Contains(stderr, "not used") {
 		t.Fatalf("error %v\n%s", err, stderr)
 	}
 	if _, stderr, err := p.runJest(t, cfg); err != nil {
@@ -291,6 +291,19 @@ func TestJestWritingOnHostKeepsThatReason(t *testing.T) {
 	}
 	if p.callCount(t) != 1 || p.admitted != 2 {
 		t.Errorf("sent %d times, admitted here %d; want the second run here at once", p.callCount(t), p.admitted)
+	}
+}
+
+func TestJestReturnsReportAndFiles(t *testing.T) {
+	for _, report := range []string{jestPass, "true"} {
+		p, cfg := jestProject(t, `out=made.txt; echo host > "$out"; `+report, jestPass)
+		p.elsewhere(t, "true")
+		out, log, err := p.runJest(t, cfg)
+		_, statErr := os.Stat(filepath.Join(p.root, "app/made.txt"))
+		if err != nil || p.callCount(t) != 1 || (report == jestPass) != (statErr == nil) ||
+			(report == jestPass) != (out == "ran-there\n") || len(jestRuns(t)) != 1 {
+			t.Fatalf("report %q: %v, file %v, out %q\n%s", report, err, statErr, out, log)
+		}
 	}
 }
 

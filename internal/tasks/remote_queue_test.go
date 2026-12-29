@@ -750,7 +750,7 @@ func TestRemoteQueueRunGitAndHostWrite(t *testing.T) {
 		dir := queueWorker(t, p, "direct")
 		var log bytes.Buffer
 		r := p.runner(&config.Config{}, io.Discard, &log)
-		if err := r.Exec(t.Context(), p.root, []string{"sh", "-c", `out=result.txt; printf x >> "$out"`}, true, false); err != nil {
+		if err := r.Exec(t.Context(), p.root, []string{"sh", "-c", `out=result.txt; printf x >> "$out"; ln -sf result.txt link`}, true, false); err != nil {
 			t.Fatalf("%v\n%s", err, log.String())
 		}
 		if p.admitted != 1 || readTestFile(t, filepath.Join(p.root, "result.txt")) != "xx" || readTestFile(t, filepath.Join(dir, "replies")) != "GO\n" {

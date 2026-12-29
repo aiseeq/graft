@@ -136,7 +136,7 @@ func TestRemoteCmdWithGitMetadataSkipsGitDetection(t *testing.T) {
 	if w.detectGit {
 		t.Fatal("run_git command detects Git calls")
 	}
-	if got := cmd.Args[len(cmd.Args)-4]; got != "yes" {
+	if got := cmd.Args[len(cmd.Args)-5]; got != "yes" {
 		t.Fatalf("run_git wrapper does not ignore Git index writes: %q", cmd.Args)
 	}
 }
@@ -514,8 +514,8 @@ func TestExecHeavyTreeWriteWinsOverHostGitMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.hostLists = map[*exec.Cmd]*hostWrites{}
-	r.hostLists[cmd] = &hostWrites{files: []string{filepath.Join(p.root, "result.txt")}, git: []string{"status"}}
-	err := r.noteHostWrites(cmd, "step", &config.Task{}, nil)
+	r.hostLists[cmd] = &hostWrites{refusal: "!result.txt (symbolic link)", git: []string{"status"}}
+	err := r.noteHostWrites(t.Context(), cmd, "step", &config.Task{}, nil)
 	if !errors.Is(err, errHostWrote) {
 		t.Fatalf("noteHostWrites error = %v, want tree-write fallback", err)
 	}
@@ -582,9 +582,15 @@ func TestExecHeavyRunGitRetryBrokenFallsBackHere(t *testing.T) {
 	}
 }
 
-func TestExecHeavyRunGitTreeWriteRunsHere(t *testing.T) {
+func useGitSnapshot(t *testing.T, p *pcFirst, markers string) {
+	t.Helper()
+	writeTestFile(t, filepath.Join(filepath.Dir(p.snapshotRun), "run-git.sh"), "echo run_git >> '"+markers+"'\nexec bash '"+p.snapshotRun+"' --with-git \"$@\"\n")
+}
+
+func TestExecHeavyRunGitTreeWriteComesBack(t *testing.T) {
 	p := newPCFirst(t)
 	markers := setPCFirstRunGit(t, p)
+	useGitSnapshot(t, p, markers)
 	var stderr bytes.Buffer
 	r := p.runner(&config.Config{}, io.Discard, &stderr)
 	if err := r.Exec(context.Background(), p.root, []string{"python3", "-c", `import pathlib; pathlib.Path("output.txt").write_text("git")`}, true, false); err != nil {
@@ -594,8 +600,8 @@ func TestExecHeavyRunGitTreeWriteRunsHere(t *testing.T) {
 	if readErr != nil {
 		t.Fatalf("marker file: %v admissions=%d stderr=%q", readErr, p.admitted, stderr.String())
 	}
-	if got := strings.TrimSpace(string(data)); got != "run_git" || p.admitted != 1 || !strings.Contains(stderr.String(), "wrote files there: output.txt") {
-		t.Fatalf("commands=%q admissions=%d stderr=%q, want run_git and local fallback for the write", got, p.admitted, stderr.String())
+	if got := strings.TrimSpace(string(data)); got != "run_git" || p.admitted != 0 || !strings.Contains(stderr.String(), "returned 1 path: output.txt") || readTestFile(t, filepath.Join(p.root, "output.txt")) != "git" {
+		t.Fatalf("commands=%q admissions=%d stderr=%q, want the write from run_git", got, p.admitted, stderr.String())
 	}
 }
 

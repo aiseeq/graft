@@ -325,18 +325,18 @@ func TestGateGoChecksFindTheOneThatMustStay(t *testing.T) {
 		"wrote": {
 			// A new file each time: the host here has this very tree, so one
 			// written again there would count as changed here too.
-			hook: `[ "$check" != "vet sub" ] || { [ ! -e made.txt ] || n=.2; echo x > made.txt$n; }`, why: "wrote files there: sub/made.txt",
+			hook: `[ "$check" != "vet sub" ] || { [ ! -e made.txt ] || n=.2; ln -sf go.mod made.txt$n; }`, why: "wrote files there: sub/made.txt (symbolic link)",
 			calls: 5, records: []record{{0, false}, {1, false}, {1, true}, {2, false}, {3, false}},
 			next: " ./. go fix -diff ./... ./sub go fix -diff ./...\n", nextOnHost: 2,
 		},
 		"wrote over a file": {
 			copied: true,
-			hook:   `[ "$check" != "vet root" ] || { f=kept.txt; echo x > "$f"; }`, why: "wrote files there: kept.txt",
+			hook:   `[ "$check" != "vet root" ] || { f=kept.txt; rm -f "$f"; ln -s go.mod "$f"; }`, why: "wrote files there: kept.txt (symbolic link)",
 			calls: 4, records: []record{{0, false}, {0, true}, {1, true}, {2, false}, {3, false}},
 			next: " ./. go fix -diff ./... ./sub go fix -diff ./...\n", nextOnHost: 2,
 		},
 		"wrote once": {
-			hook: `if [ "$check" = "vet sub" ] && [ ! -f made.txt ]; then echo x > made.txt; fi`, why: "wrote files there: sub/made.txt",
+			hook: `if [ "$check" = "vet sub" ] && [ ! -f made.txt ]; then ln -s go.mod made.txt; fi`, why: "wrote files there: sub/made.txt (symbolic link)",
 			calls: 5, records: []record{{0, false}, {1, false}, {2, false}, {3, false}},
 			next: " ./. go vet ./... ./sub go vet ./... ./. go fix -diff ./... ./sub go fix -diff ./...\n", nextOnHost: 4,
 		},
@@ -401,11 +401,24 @@ func TestGateGoChecksFindTheOneThatMustStay(t *testing.T) {
 	}
 }
 
+func TestGateGoChecksBringBackWrites(t *testing.T) {
+	g := newGoCheckGate(t)
+	setPCFirstRemoteRun(t, []string{"bash", g.snapshotRun, "--tree", config.RootPlaceholder, "--"})
+	writeTestFile(t, g.hook, `[ "$check" != "vet sub" ] || echo x >> made.txt`)
+	var log bytes.Buffer
+	if err := g.runner(g.cfg, io.Discard, &log).Gate(t.Context()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, log.String())
+	}
+	if g.callCount(t) != 1 || g.admitted != 0 || readTestFile(t, filepath.Join(g.root, "sub/made.txt")) != "x\n" || len(stepRecords(t)) != 4 || strings.Count(log.String(), "returned 1 path: sub/made.txt") != 1 {
+		t.Fatalf("calls %d, admissions %d\n%s", g.callCount(t), g.admitted, log.String())
+	}
+}
+
 // TestGateGoChecksFailByTheRepeat: what the run that does not stand failed
 // with is not the reason of the gate's later failure.
 func TestGateGoChecksFailByTheRepeat(t *testing.T) {
 	g := newGoCheckGate(t)
-	writeTestFile(t, g.hook, `if [ "$check" = "vet sub" ] && [ ! -f made.txt ]; then echo x > made.txt; echo "of the first run" >&2; exit 1; fi`)
+	writeTestFile(t, g.hook, `if [ "$check" = "vet sub" ] && [ ! -f made.txt ]; then ln -s go.mod made.txt; echo "of the first run" >&2; exit 1; fi`)
 	writeTestFile(t, g.red, "fix sub")
 	var log bytes.Buffer
 	err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background())
