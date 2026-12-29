@@ -26,6 +26,12 @@ func (c *callReader) writes() string {
 		for _, redir := range stmt.Redirs {
 			target := c.tree.source(redir.Word)
 			_, process := redir.Word.Parts[0].(*syntax.ProcSubst)
+			if !process && redir.Op == syntax.RdrIn && c.inputs != nil && !c.guess {
+				offset := offsetOf(redir.Word)
+				if why = c.readPath(c.value(plainWord(target), offset), c.dirsAt(offset)); why != "" {
+					return false
+				}
+			}
 			if process || !slices.Contains(shellWriteOps, redir.Op) || redir.Op == syntax.DplOut && descriptor.MatchString(target) {
 				continue
 			}
@@ -42,6 +48,15 @@ func (c *callReader) writes() string {
 // here. One in a directory only the run knows may lie outside the tree, as a
 // variable's file mostly does; in the tree, the host's writes show it.
 func (c *callReader) writesTo(target string, offset int) string {
+	if c.inputs != nil && !c.temporary(target) {
+		// Preserve the existing handling of variable targets in the tree.
+		filled := strings.Trim(c.value(target, offset), `'"`)
+		if slices.ContainsFunc(c.dirsAt(offset).paths(filled), func(p string) bool {
+			return outsideTree(c.r.Root, p) != ""
+		}) {
+			target = filled
+		}
+	}
 	target = strings.Trim(target, `'"`)
 	if c.guess || !writesFile(target) || !filepath.IsAbs(target) && c.dirsAt(offset).unknown {
 		return ""

@@ -563,8 +563,9 @@ A task or command stays here when:
 - the task has `remote: false`, or the caller uses `graft exec --heavy --local`
   or sets `GRAFT_HEAVY=local` (any other value is an error). `--local` holds the
   command itself: nested project tasks still follow their own rule.
-  When nothing else keeps the command here, graft says that it would go to the
-  host without `--local`, with `--env NAME` for a caller's variable;
+  When the command qualifies for the host, graft prints a ready command
+  without `--local` before entering the load queue. The requested run stays
+  local and needs no explanation. Use `--env NAME` for a caller's variable;
 - it is in `stack.tasks` or `stack.build`: the shared stack is on this machine;
 - it reads `.env` keys, or a `${KEY}` that is neither its own variable nor
   `GRAFT_VERSION` (nor `GRAFT_TEST_REPORT` in a task with a report file);
@@ -606,9 +607,9 @@ text and the scripts it starts, and keeps it here when it:
   `go`, `gofmt`, and, while the host has the copy `install.hosts` recorded for
   it, `glint` and what `programs` names. List there a program that reads the
   work tree and its arguments and nothing else of this machine;
-- names `~`, `$HOME` or an absolute path outside the tree, except system paths
-  (`/usr/`, `/bin/`, `/etc/`, `/dev/null` and the like), names a path up out of
-  the tree (`mv x ../`), or starts a script outside the tree;
+- names `~`, `$HOME` or a path outside the tree, including one starting with
+  `../`, unless it is a system path (`/usr/`, `/bin/`, `/etc/`, `/dev/null` and
+  the like) or a [read-only input](#read-only-inputs-outside-the-tree);
 - redirects output to a file, or uses `tee` with one. A target in a variable
   (`> "$log"`), or in a directory only the run knows, does not count;
 - runs a program with `go run`, which may need this machine. Exception: a
@@ -641,10 +642,45 @@ Nor does graft count as a write a `>` or a `go` command inside `eval`, `trap`, a
 string, a data here-document, an `awk` program or a script of another language.
 If such a step needs this machine, give the task `remote: false`.
 
-A script outside the tree can go as text:
-`graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`. It must keep its
-temporary files in `mktemp -d` and print its result. graft prints this command
-when it would work.
+### Read-only inputs outside the tree
+
+Under the user's `remote_heavy`, a command such as
+`graft exec --heavy -- cat /var/tmp/sample.txt` can use the host. graft sends
+the named input through `WORKER_PC_TREES`. The host runner must mount each
+file **read-only at its original absolute path** as `worker pc` does. Writes
+to a mounted file fail. The host checks every file's SHA-256 against the
+value graft recorded at placement before starting the step. A missing or
+different file sends the step back here. No sibling files or directories
+go along with the file, and nothing comes back from its directory.
+
+- graft must recognize a read, such as a `cat` operand, an input redirect,
+  a script or a Go `-overlay` file. Each nonempty replacement in the overlay
+  is checked too. An uncertain use or an output such as `-o`, `tee`, a move
+  or a copy destination keeps the step here.
+- Each file must exist and be regular, with no symlink in its path. No ELF
+  programs, unresolved outside patterns, Git metadata, key or password names,
+  or hidden home directories except temporary space under `TMPDIR` and its
+  shared temporary root. The name check cannot detect secrets in an
+  ordinary file. Keep those local with `--local` or `remote: false`.
+- The limits are 64 MiB per file, 128 MiB per step and 64 files. Other
+  `WORKER_PC_TREES` entries count toward the 64 entries and cannot overlap
+  a file. An existing list from the caller or task keeps the step here.
+- graft inspects outside scripts like scripts in the tree, including the
+  files they read. A script that needs its own location (`$0`, `BASH_SOURCE`,
+  `__file__`, `__dirname`, `import.meta`, relative imports or `require`) stays
+  here. For languages checked by words only, an outside argument must be
+  identifiable as a read. Computed paths can still escape inspection.
+
+For a single command such as `bash -c 'go test ./... > /var/tmp/test.log'`,
+graft can suggest `graft exec --heavy -- bash -c 'go test ./...' > /var/tmp/test.log`.
+The calling shell opens the log here. A script that cannot travel as a file
+can sometimes go as text with `graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`.
+Keep temporary files in `mktemp -d` and print the result.
+
+graft prints a suggestion before the load queue, including with `--local`,
+only if the proposed command passes placement checks. Nested calls with
+`GRAFT_HEAVY_BY` and internal `mut --group` runs get no suggestion. Host
+availability and queue lengths are checked when you run the command.
 
 ### Files, Git and glint on the host
 
@@ -665,7 +701,7 @@ part of the task writes, make that part a task of its own.
   `.ruff_cache`, `node_modules/.cache`, `.eslintcache` and the `*.tsbuildinfo`
   of an incremental `tsc`.
 - Writes outside the tree, and permission changes of a directory, are not
-  noticed. A task with `remote: true`, and any task of a project's own
+  noticed. The input files sent along are read-only there. A task with `remote: true`, and any task of a project's own
   `remote_heavy`, is not checked.
 - Without `{root}` graft cannot check this, and only `go test` and `go vet`
   without output flags go.

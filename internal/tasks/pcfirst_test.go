@@ -338,7 +338,7 @@ func TestBoundStep(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	bin := filepath.Join(home, "bin")
-	writeTestFile(t, filepath.Join(bin, "hometool"), "#!/bin/sh\n")
+	writeTestFile(t, filepath.Join(bin, "hometool"), "\x7fELF\x00")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "uses-docker.sh"), "#!/bin/sh\nset -e\ndocker run x\n")
@@ -367,7 +367,7 @@ func TestBoundStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
-	writeTestFile(t, filepath.Join(other, "x.sh"), "#!/bin/sh\necho ok\n")
+	writeTestLink(t, filepath.Join(root, "says-docker.sh"), filepath.Join(other, "x.sh"))
 	relScript, err := filepath.Rel(root, filepath.Join(other, "x.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -489,10 +489,10 @@ func TestBoundStep(t *testing.T) {
 		{"path outside the tree in shell", config.Step{Shell: "go test ./... -args /var/tmp/in"}, "names /var/tmp/in"},
 		{"flag value outside the tree", config.Step{Argv: []string{"go", "vet", "-vettool=/opt/tool", "./..."}}, "names /opt/tool"},
 		{"path in the tree", config.Step{Argv: []string{"sh", filepath.Join(root, "says-docker.sh")}}, ""},
-		{"script up from the tree", config.Step{Argv: []string{"sh", relScript}}, "runs " + filepath.Join(other, "x.sh") + ", outside the work tree"},
+		{"script up from the tree", config.Step{Argv: []string{"sh", relScript}}, "names " + filepath.Join(other, "x.sh") + ", outside the work tree"},
 		{"script up from the tree in shell", config.Step{Shell: "bash " + relScript}, "outside the work tree"},
 		{"script up from a directory of the tree", config.Step{Shell: "cd tools && sh ../" + relScript}, "outside the work tree"},
-		{"script up from the tree in a script", config.Step{Argv: []string{"sh", "calls-out.sh"}}, "outside the work tree, which the host does not have (in calls-out.sh)"},
+		{"script up from the tree in a script", config.Step{Argv: []string{"sh", "calls-out.sh"}}, "outside the work tree: not a regular file without links (in calls-out.sh)"},
 		{"script up and back into the tree", config.Step{Shell: "cd tools && sh ../says-docker.sh"}, ""},
 		{"system paths", config.Step{Shell: "cat /etc/os-release; /usr/bin/true"}, ""},
 		{"awk comparison is no write", config.Step{Shell: "awk 'NR > 1 {n++} END {print n}' go.mod"}, ""},

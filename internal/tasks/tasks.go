@@ -237,7 +237,8 @@ type Runner struct {
 	// ExecAgain is graft exec with the flags of this command but --local, for a
 	// command line graft prints to run in its place; empty when one would stay
 	// here whatever it runs.
-	ExecAgain string
+	ExecAgain    string
+	outsideSteps map[outsideStep]*stepInputs
 	// heavyPlace is where the heavy work of this process runs and under
 	// what memory ceiling; placeNoted holds the placement lines printed, so
 	// that each step of a split gate does not print them again.
@@ -1036,6 +1037,9 @@ func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, str
 		if why := r.hostWroteBefore(s, t); why != "" {
 			return false, why
 		}
+		if why := r.hostStepHere(s, r.taskDir(t), nil, t); why != "" {
+			return false, why
+		}
 	}
 	if goCheck {
 		return true, ""
@@ -1045,13 +1049,6 @@ func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, str
 			return true, ""
 		}
 		return false, r.copyStayReason(s.Argv[0])
-	}
-	if !remoteVouched(t) {
-		// Unvouched, the step itself must need nothing of this machine,
-		// and must not have written files on the host before.
-		if why := r.hostStepHere(s, r.taskDir(t), nil, t); why != "" {
-			return false, why
-		}
 	}
 	if len(t.Deps) == 0 && remoteSingleStep(t, s) {
 		return true, ""
@@ -4715,13 +4712,23 @@ func goTestOverlay(words, env []string, dir string) ([]overlayFile, bool, error)
 	if i := slices.Index(words, "-args"); i >= 0 {
 		words = words[:i]
 	}
-	args := slices.Concat(strings.Fields(flags), words)
+	name, err := overlayName(slices.Concat(strings.Fields(flags), words))
+	if err != nil {
+		return nil, true, err
+	}
+	if name == "" {
+		return nil, false, nil
+	}
+	return readTestOverlay(name, dir)
+}
+
+func overlayName(args []string) (string, error) {
 	var name string
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		if w == "--overlay" || w == "-overlay" {
 			if i+1 == len(args) {
-				return nil, true, fmt.Errorf("-overlay has no value")
+				return "", errors.New("-overlay has no value")
 			}
 			i++
 			name = args[i]
@@ -4731,9 +4738,10 @@ func goTestOverlay(words, env []string, dir string) ([]overlayFile, bool, error)
 			name = v
 		}
 	}
-	if name == "" {
-		return nil, false, nil
-	}
+	return name, nil
+}
+
+func readTestOverlay(name, dir string) ([]overlayFile, bool, error) {
 	if !filepath.IsAbs(name) {
 		name = filepath.Join(dir, name)
 	}

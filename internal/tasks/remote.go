@@ -136,7 +136,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	}
 	stayBound := func(why string) (bool, string, error) {
 		remote, here, err := stay(why)
-		r.hintScriptText(t, dir)
+		if name == ExecTask && r.ExecAgain != "" && !r.LocalOnly && !r.keptWhole() {
+			r.hintExec(t, dir)
+		}
 		return remote, here, err
 	}
 	if r.Config.StackTask(name) || r.Config.StackBuild(name) {
@@ -278,7 +280,9 @@ func (r *Runner) adviseExecLocal(t *config.Task, dir string, args []string) erro
 		f.localNeeds = needs
 		return nil
 	}
-	fmt.Fprintf(r.Stderr, "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to %s, --env NAME passes a variable; keep --local for a test that needs a service or files of this machine\n", r.remoteHeavy.Host)
+	if r.ExecAgain != "" && !r.LocalOnly && !r.keptWhole() && len(t.Run) == 1 {
+		fmt.Fprintf(r.Stderr, "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to %s, --env NAME passes a variable; keep --local for a test that needs a service or files of this machine: %s\n", r.remoteHeavy.Host, r.execLine(t.Run[0].Argv))
+	}
 	f.mark = "--local with remote_heavy"
 	return nil
 }
@@ -1248,7 +1252,31 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		linkArgs = append(linkArgs, strconv.Itoa(len(worktreeLinks)))
 		linkArgs = append(linkArgs, worktreeLinks...)
 	}
-	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs)
+	dir, env := r.Root, append(asksGo(cmd.Environ()), key)
+	for _, name := range flagged {
+		// The name as given: FOO and foo are two variables here.
+		env = append(slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name+"="+os.Getenv(name))
+	}
+	if r.commandNamesRoot(command) {
+		dir = cmd.Dir
+	}
+	pcTrees := append(slices.Clone(glintTrees), worktreeLinks...)
+	inputs := r.placedInputs(t)
+	paths, guard, err := inputs.hostInputs(r.Root, pcTrees)
+	if value, _ := lookupEnv(env, pcTreesEnv); inputs != nil && value != "" {
+		err = errors.New(pcTreesEnv + " is already set")
+	}
+	pcTrees = append(pcTrees, paths...)
+	if err == nil && len(pcTrees) > 0 {
+		env, err = addPCTrees(env, dir, pcTrees)
+	}
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s not sent to %s: %v\n", strings.Join(pcTrees, ", "), r.remoteHeavy.Host, err)
+		if inputs != nil {
+			guard = []string{"sh", "-c", `printf '\036graft-glint-input:outside files not sent\n' >&2; exit 1`, "graft-outside"}
+		}
+	}
+	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs, guard)
 	if controlled {
 		if r.remoteControls == nil {
 			r.remoteControls = make(map[*exec.Cmd]*workerControl)
@@ -1258,24 +1286,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if statusPath != "" || controlled {
 		r.setRemoteStatusPath(remote, statusPath)
 	}
-	remote.Dir, remote.Env = r.Root, append(asksGo(cmd.Environ()), key)
-	for _, name := range flagged {
-		// The name as given: FOO and foo are two variables here.
-		remote.Env = append(slices.DeleteFunc(remote.Env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name+"="+os.Getenv(name))
-	}
-	if r.commandNamesRoot(command) {
-		remote.Dir = cmd.Dir
-	}
-	pcTrees := append(slices.Clone(glintTrees), worktreeLinks...)
-	if len(pcTrees) > 0 {
-		env, err := addPCTrees(remote.Env, remote.Dir, pcTrees)
-		if err != nil {
-			// Without the entries the host lacks the paths, and its wrapper
-			// hands the step back.
-			fmt.Fprintf(r.Stderr, "graft: %s not sent to %s: %v\n", strings.Join(pcTrees, ", "), r.remoteHeavy.Host, err)
-		}
-		remote.Env = env
-	}
+	remote.Dir, remote.Env = dir, env
 	if r.snapshot != nil {
 		// The host reads the clone through the client (cloneOwnerFile).
 		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)

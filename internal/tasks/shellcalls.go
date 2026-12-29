@@ -30,6 +30,7 @@ import (
 // reading goes on past the others.
 type scriptScan struct {
 	r           *Runner
+	inputs      *stepInputs
 	name        string
 	seen        map[string]bool
 	currentDirs []workDirs
@@ -80,16 +81,8 @@ const (
 	kindMake
 )
 
-// boundScript is why a script that argv starts, or one that it starts, needs
-// this machine, "" when none does.
-func (r *Runner) boundScript(name string, argv []string, dir string) string {
-	return r.boundShell(name, envs.QuoteArgs(argv), dir)
-}
-
-// boundShell is the same for shell text.
-func (r *Runner) boundShell(name, text, dir string) string {
-	s := &scriptScan{r: r, name: name, seen: map[string]bool{}}
-	return s.step(text, dir)
+func newScriptScan(r *Runner) *scriptScan {
+	return &scriptScan{r: r, seen: map[string]bool{}, inputs: &stepInputs{}}
 }
 
 // step reads the shell text of a step that runs in dir.
@@ -99,7 +92,7 @@ func (s *scriptScan) step(text, dir string) string {
 	}
 	// Any of the texts may give the program its arguments or its environment.
 	for _, t := range s.texts {
-		if why := s.r.boundInputs(s.name, commentLine.ReplaceAllString(t.text, ""), t.dirs); why != "" {
+		if why := s.boundInputs(s.name, commentLine.ReplaceAllString(t.text, ""), t.dirs); why != "" {
 			return why
 		}
 	}
@@ -194,10 +187,7 @@ func (c *callReader) call(call shellcmd.Call) string {
 			return why
 		}
 	}
-	if why := c.run(call, program, args); why != "" {
-		return why
-	}
-	return c.leavesTree(args, call.Offset)
+	return c.run(call, program, args)
 }
 
 // filled are the arguments with the values of a variable or an array put in
@@ -233,6 +223,9 @@ func (c *callReader) run(call shellcmd.Call, program string, args []string) stri
 	if why := c.direct(call, program, args); why != "" {
 		return why
 	}
+	if why := c.leavesTree(program, args, call.Offset); why != "" {
+		return why
+	}
 	switch {
 	case slices.Contains(shells, base):
 		return c.shell(call, base, args)
@@ -246,7 +239,7 @@ func (c *callReader) run(call shellcmd.Call, program string, args []string) stri
 		c.env(call, args)
 	case scriptInterpreters[base] || strings.HasPrefix(base, "python3."):
 		if script := interpreterScriptArg(base, args); script != "" {
-			return c.start(call, script, kindOther, nil)
+			return c.start(call, script, kindOther, args[slices.Index(args, script)+1:])
 		}
 		if c.containers {
 			return c.otherContainer(strings.Join(args, " "), c.file)
@@ -287,26 +280,6 @@ func (c *callReader) direct(call shellcmd.Call, program string, args []string) s
 	}
 	if base == "go" && c.r.namedGoRun(argv, dirs) {
 		c.namedGo = true
-	}
-	return ""
-}
-
-// leavesTree is why a path up from the tree among the arguments keeps the step
-// here: what is there the host does not have, and a file put there it does not
-// show.
-func (c *callReader) leavesTree(args []string, offset int) string {
-	dirs := c.dirsAt(offset)
-	if c.guess || dirs.unknown || c.r.Root == "" {
-		return ""
-	}
-	for _, arg := range args {
-		arg = strings.TrimPrefix(strings.TrimPrefix(arg, "--C="), "-C=")
-		if arg != ".." && !strings.HasPrefix(arg, "../") {
-			continue
-		}
-		if !slices.ContainsFunc(dirs.paths(arg), func(path string) bool { return outsideTree(c.r.Root, path) == "" }) {
-			return c.in(c.name + " names " + arg + ", outside the work tree, which the host does not have")
-		}
 	}
 	return ""
 }
@@ -598,7 +571,7 @@ func (c *callReader) shell(call shellcmd.Call, shell string, args []string) stri
 		if !ok || onlyExpansion(text) || text == "{}" {
 			return c.unread(c.shellText, call.Raw, "its text is known only when it runs")
 		}
-		if why := c.r.boundShellText(c.name, text); why != "" && !c.containers {
+		if why := c.boundShellText(c.name, text); why != "" && !c.containers {
 			return c.in(why)
 		}
 		// The first word after the text is $0.
@@ -694,6 +667,9 @@ func (c *callReader) start(call shellcmd.Call, script string, kind scriptKind, p
 	case script == "":
 		return ""
 	case unknownWord(script):
+		if filepath.IsAbs(script) && outsideTree(c.r.Root, script) != "" {
+			return c.in(c.name + " names " + script + ", outside the work tree, with an unknown expansion")
+		}
 		return c.unread(c.shellText, call.Raw, "its name is known only when it runs")
 	case script == "{}":
 		return c.unread(c.shellText, call.Raw, "another command gives it")
@@ -725,15 +701,21 @@ func (c *callReader) files(script string, kind scriptKind, params []string, dirs
 			if !file {
 				continue
 			}
-			// A script named by a path up from the tree is no file of the
-			// host's copy, whose words do not say so as /path does. Of the
-			// directories a cd may leave it in, only one that has it counts.
-			if outside := outsideTree(c.r.Root, path); outside != "" && c.r.Root != "" {
-				if _, err := os.Stat(path); err == nil {
-					return c.reason(c.name+" runs "+outside+", outside the work tree, which the host does not have", c.file)
+			if outsideTree(c.r.Root, path) != "" && c.r.Root != "" {
+				if _, err := os.Lstat(path); os.IsNotExist(err) && len(dirs.dirs) > 1 && !filepath.IsAbs(script) {
+					continue
+				}
+				if c.inputs == nil && !c.containers {
+					return c.in(c.name + " runs " + path + ", outside the work tree")
+				}
+				if strings.ContainsAny(script, "*?[") {
+					return c.in(c.name + " runs " + script + ", an outside pattern")
 				}
 			}
 			if why := c.read(path, kind, shellText{dirs: dirs, params: params, depth: c.depth + 1}); why != "" {
+				if outsideTree(c.r.Root, path) != "" {
+					return c.in(why)
+				}
 				return why
 			}
 		}
@@ -1255,7 +1237,21 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 		return ""
 	}
 	s.seen[key] = true
-	data, err := readHead(path)
+	outside := s.inputs != nil && s.r.Root != "" && outsideTree(s.r.Root, path) != ""
+	var data []byte
+	var err error
+	if outside {
+		var why string
+		data, why = s.readInput(path, path, true)
+		if why != "" {
+			return why
+		}
+		if len(data) > scriptReadLimit || bytes.IndexByte(data, 0) >= 0 {
+			return s.name + " cannot inspect the entire outside script " + path
+		}
+	} else {
+		data, err = readHead(path)
+	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return ""
@@ -1268,12 +1264,18 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 	if kind == kindPath {
 		kind = shebangKind(text)
 	}
+	if outside && (kind == kindShell && needsOwnFile(text) || kind != kindShell && scriptNeighbour.MatchString(text)) {
+		return s.name + " runs " + path + ", which may need files beside it"
+	}
 	if why := s.fileText(path, text, kind == kindShell); why != "" {
 		return why
 	}
 	t.file = path
 	switch kind {
 	case kindOther:
+		if why := s.otherInputs(text, t); why != "" {
+			return s.reason(why, path)
+		}
 		return s.words(text, t)
 	case kindMake:
 		return s.recipes(text, t)
@@ -1288,9 +1290,11 @@ func (s *scriptScan) fileText(path, text string, shell bool) string {
 		return "" // its commands tell which machine runs them
 	}
 	code := otherComment.ReplaceAllString(text, "$1")
-	why := s.r.boundWordsOf(s.name, code, code)
+	var why string
 	if shell {
-		why = s.r.boundShellText(s.name, text)
+		why = s.boundShellText(s.name, text)
+	} else {
+		why = s.boundWordsOf(s.name, code, code)
 	}
 	if why == "" {
 		return ""

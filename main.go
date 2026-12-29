@@ -1432,7 +1432,9 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.Again = execAgain(given[:len(given)-len(args)])
+	if len(args) > 1 && !isMutGroup(args[1:]) {
+		opts.Again = execAgain(given[:len(given)-len(args)])
+	}
 	// graft runs a test_db step on remote_heavy's host without --heavy: the
 	// host's run has admitted it.
 	lightTestDB := opts.TestDB && os.Getenv(tasks.HeavyOriginEnv) != "host"
@@ -1452,7 +1454,7 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 // execAgain is graft exec with flags but --local, for a command that is to run
 // on remote_heavy's host: "" when the caller's environment keeps it here.
 func execAgain(flags []string) string {
-	if os.Getenv(tasks.HeavyEnv) != "" {
+	if os.Getenv(tasks.HeavyEnv) != "" || os.Getenv(tasks.HeavyByEnv) != "" || os.Getenv(tasks.HeavyOriginEnv) == "host" {
 		return ""
 	}
 	flags = slices.DeleteFunc(slices.Clone(flags), func(flag string) bool { return flag == "--local" })
