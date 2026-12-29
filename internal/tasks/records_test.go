@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -629,9 +630,7 @@ tasks:
 		{content: whole, full: true, result: stats.ResultPass, flaky: []taskcache.Test{{"projectA", "TestOne"}}},
 	} {
 		parts := make(map[string]string, len(key.parts))
-		for part, sum := range key.parts {
-			parts[part] = sum
-		}
+		maps.Copy(parts, key.parts)
 		parts["definition"] = fmt.Sprintf("different-%d", i)
 		e := taskcache.Entry{Project: r.project(), Task: "unit", Time: time.Now().Add(time.Duration(i) * time.Second), Parts: parts,
 			Record: &taskcache.Record{Repo: r.recordRepo(), Key: fmt.Sprintf("foreign-%d", i), Content: tc.content, Full: tc.full, Args: tc.args, Result: tc.result, Flaky: tc.flaky}}
