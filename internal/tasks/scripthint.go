@@ -51,10 +51,10 @@ func (r *Runner) execLine(argv []string) string {
 	return strings.ReplaceAll(r.ExecAgain+" -- "+envs.QuoteArgs(argv), "\n", `'$'\n''`)
 }
 
-// logCommand moves only the final stdout redirect of an unconditional
+// singleLogCommand moves only the final stdout redirect of an unconditional
 // simple command. Earlier commands could also print, change directories
 // or skip the last command, leaving an existing log untouched.
-func (r *Runner) logCommand(t *config.Task, dir string) string {
+func (r *Runner) singleLogCommand(t *config.Task, dir string) string {
 	args := t.Run[0].Argv
 	if len(args) != 3 || filepath.Base(args[0]) != "bash" || args[1] != "-c" {
 		return ""
@@ -120,7 +120,7 @@ func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 		path = filepath.Join(dir, path)
 	}
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || outsideTree(r.Root, path) == "" || outsideGoKeeps(filepath.Base(path), false) || shellGit.MatchString(path) || outsideGoKeeps(filepath.Base(resolved), false) || shellGit.MatchString(resolved) {
+	if err != nil || outsideTree(r.Root, path) == "" || outsidePrivate(path) != "" || outsidePrivate(resolved) != "" {
 		return ""
 	}
 	text, ok := argumentText(path)

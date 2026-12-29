@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -104,29 +105,54 @@ func outsideName(path string) string {
 	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\r\n$\x60*?[]{}") || strings.TrimSpace(path) != path {
 		return "not a literal absolute file name"
 	}
+	return outsidePrivate(filepath.Clean(path))
+}
+
+// Keep the extra restrictions on individual outside files separate from
+// the rules for source trees.
+func outsidePrivate(path string) string {
+	if !filepath.IsAbs(path) {
+		return "not an absolute path"
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err.Error()
 	}
-	if rel, err := filepath.Rel(home, path); err == nil && strings.HasPrefix(rel, ".") && !strings.HasPrefix(rel, "../") && strings.Contains(rel, "/") {
-		tmp := os.TempDir()
-		root := filepath.Dir(tmp)
-		// A per-job TMPDIR can be below a shared temporary root. Do not
-		// exempt HOME itself or an entire top-level settings directory.
-		shared := root != home && filepath.Dir(root) != home && pathWithin(root, home)
-		if tmp == home || !pathWithin(tmp, home) || !pathWithin(path, tmp) && !(shared && pathWithin(path, root)) {
-			return "inside a hidden home directory"
+	home = filepath.Clean(home)
+	if pathWithin(path, home) {
+		rel, err := filepath.Rel(home, path)
+		if err != nil {
+			return err.Error()
+		}
+		if strings.HasPrefix(rel, ".") && !temporaryHomeInput(home, path) {
+			return "a hidden home file or directory"
 		}
 	}
 	for dir := filepath.Dir(path); dir != "/"; dir = filepath.Dir(dir) {
-		if outsideGoKeeps(filepath.Base(dir), true) {
+		name := strings.ToLower(filepath.Base(dir))
+		if name == ".private" || name == "wireguard" || outsideGoKeeps(name, true) {
 			return "inside " + dir + ", which may hold keys or passwords"
 		}
 	}
-	if outsideGoKeeps(filepath.Base(path), false) {
+	name := strings.ToLower(filepath.Base(path))
+	if outsideGoKeeps(name, false) || name == "auth.json" || strings.HasPrefix(name, "cookies") ||
+		strings.HasSuffix(name, "_history") || name == ".history" || name == ".zhistory" ||
+		strings.HasPrefix(name, "wg") && strings.HasSuffix(name, ".conf") || strings.HasPrefix(name, "wireguard") {
 		return "its name may denote a key or password"
 	}
 	return ""
+}
+
+func temporaryHomeInput(home, path string) bool {
+	// A per-job TMPDIR can be below a shared temporary root. Never
+	// exempt HOME itself, a dotfile or a top-level settings directory.
+	tmp := filepath.Clean(os.TempDir())
+	for _, dir := range []string{tmp, filepath.Dir(tmp), filepath.Clean(os.Getenv("CLAUDE_CODE_TMPDIR"))} {
+		if dir != home && filepath.Dir(dir) != home && pathWithin(dir, home) && pathWithin(path, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 // Check parents before opening the file. In particular a pipe must never
@@ -271,6 +297,9 @@ func (r *Runner) placedInputs(t *config.Task) *stepInputs {
 	return nil
 }
 
+//go:embed outsidehost.py
+var outsideHostCheck string
+
 const hostOutsideScript = `n=$1; shift
 while [ "$n" -gt 0 ]; do
   file=$1 want=$2; shift 2; n=$((n - 1))
@@ -310,6 +339,15 @@ func (in *stepInputs) hostInputs(root string, trees []string) (paths, words []st
 			return nil, nil, fmt.Errorf("%s changed before transfer", path)
 		}
 		words = append(words, path, sum)
+	}
+	if len(paths) > 0 {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		words = append(words, "/usr/bin/python3", "-I", "-S", "-c", outsideHostCheck,
+			home, os.TempDir(), os.Getenv("CLAUDE_CODE_TMPDIR"), strconv.Itoa(len(paths)))
+		words = append(words, paths...)
 	}
 	return paths, words, nil
 }

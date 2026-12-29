@@ -136,6 +136,7 @@ const hostTempScript = `g=$(TMPDIR=/tmp mktemp -d 2>/dev/null) || {
   g=$(TMPDIR="${GRAFT_HOST_TMPDIR:-}" mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
 }
 unset GRAFT_HOST_TMPDIR
+case "$0" in graft-host-*-outside) export GRAFT_OUTSIDE_SCRATCH=$g;; esac
 trap 'rm -rf "$g"' EXIT HUP INT TERM
 if [ "${GRAFT_TMPDIR_PASSED:-}" = yes ] && [ -n "${TMPDIR:-}" ] && [ ! -d "$TMPDIR" ]; then
   if [ -e "$TMPDIR" ]; then
@@ -455,17 +456,21 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 
 // hostCommand is words, run's and its env's, with cmd's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
-func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool, glintArgs, worktreeLinkArgs, outsideGuard []string) *exec.Cmd {
+func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool, glintArgs, worktreeLinkArgs, outsideGuard []string, outside bool) *exec.Cmd {
+	suffix := ""
+	if outside {
+		suffix = "-outside"
+	}
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
 	guardGlint := glintCheckNoOutput(cmd.Args, nil)
 	if wrapWrites {
-		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, yesNo(detectGit), yesNo(gitMetadata))
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote"+suffix, r.Root, yesNo(detectGit), yesNo(gitMetadata))
 		if len(worktreeLinkArgs) == 0 {
 			words = append(words, "0") // the count of links
 		}
 		words = append(words, worktreeLinkArgs...)
 	} else if detectGit {
-		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
+		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git"+suffix)
 	}
 	if guardGlint {
 		words = append(words, "sh", "-c", hostGlintInputScript, "graft-glint-input")
@@ -511,22 +516,24 @@ func yesNo(v bool) string {
 // files they name. A line may come in pieces: the bytes that may start one
 // wait for the next write.
 type hostWrites struct {
-	dst         io.Writer
-	held        []byte
-	sent        time.Time // no later than the tree's copying to the host
-	files       []string
-	listed      int      // how many files the wrapper said it lists
-	cut         bool     // the stream ended within a line of the list
-	lost        string   // how much of the list came, when settle cannot trust it
-	changedHere []string // files of known states settle cannot judge: they changed here too
-	git         []string
-	detectGit   bool
-	detectGlint bool // the command may refuse to start over what glint or the step reads there
-	glintInput  string
-	report      *hostReport   // nil for a step that sends no test report back
-	checks      *goCheckGroup // told of each of its steps that starts
-	told        *hostTold     // takes the stream while a staticcheck of checks tells its result
-	tail        *tailCapture
+	dst           io.Writer
+	held          []byte
+	sent          time.Time // no later than the tree's copying to the host
+	files         []string
+	listed        int      // how many files the wrapper said it lists
+	cut           bool     // the stream ended within a line of the list
+	lost          string   // how much of the list came, when settle cannot trust it
+	changedHere   []string // files of known states settle cannot judge: they changed here too
+	git           []string
+	detectGit     bool
+	detectGlint   bool // the command may refuse to start over what glint or the step reads there
+	glintInput    string
+	outside       context.Context // non-nil only for a step with mounted outside files
+	outsideResult string
+	report        *hostReport   // nil for a step that sends no test report back
+	checks        *goCheckGroup // told of each of its steps that starts
+	told          *hostTold     // takes the stream while a staticcheck of checks tells its result
+	tail          *tailCapture
 }
 
 func (w *hostWrites) Write(p []byte) (int, error) {
@@ -580,6 +587,9 @@ func (w *hostWrites) expected() []hostMarker {
 	markers := []hostMarker{{hostWroteMarker, func(line string) error { w.list(line); return nil }}}
 	if w.detectGit {
 		markers = append(markers, hostMarker{hostGitMarker, func(line string) error { w.git = append(w.git, line); return nil }})
+	}
+	if w.outside != nil {
+		markers = append(markers, hostMarker{"\x1egraft-host-outside:", func(line string) error { w.outsideResult = line; return nil }})
 	}
 	if w.detectGlint {
 		markers = append(markers, hostMarker{hostGlintInputMarker, func(line string) error { w.glintInput = line; return nil }})
@@ -665,6 +675,28 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		return err
 	}
 	why := w.glintInput
+	if w.outside != nil {
+		code := cmd.ProcessState.ExitCode()
+		if w.outside.Err() != nil || code < 0 || w.outsideResult == "signal" ||
+			r.remoteBrokenReason != "" || r.remoteBusyReason != "" || r.remoteStatusBlocksFallback {
+			return err
+		}
+		if why == "" {
+			switch w.outsideResult {
+			case "":
+				if slices.Contains([]int{129, 130, 131, 143}, code) {
+					return err
+				}
+				why = "did not finish checking paths near outside inputs"
+			case "ok":
+				if code != 0 {
+					why = "failed with read-only inputs from outside the tree"
+				}
+			default:
+				why = w.outsideResult
+			}
+		}
+	}
 	if why == "" {
 		w.settle(r.Root)
 		if !w.repeats() {

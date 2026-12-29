@@ -23,6 +23,18 @@ func (c *callReader) writes() string {
 		if !ok {
 			return why == ""
 		}
+		// A read-only mount can reject a write without changing anything.
+		// If the shell also masks that failure, neither host check can tell.
+		if b, ok := stmt.Cmd.(*syntax.BinaryCmd); ok && b.Op == syntax.OrStmt && c.inputs != nil &&
+			slices.Contains([]string{"true", ":"}, strings.TrimSpace(c.tree.source(b.Y))) {
+			left := c.value(c.tree.source(b.X), offsetOf(b.X))
+			for path := range c.inputs.files {
+				if !pathWithin(path, c.r.Root) && strings.Contains(left, path) {
+					why = c.in(c.name + " ignores errors using read-only input " + path)
+					return false
+				}
+			}
+		}
 		for _, redir := range stmt.Redirs {
 			target := c.tree.source(redir.Word)
 			_, process := redir.Word.Parts[0].(*syntax.ProcSubst)

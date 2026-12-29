@@ -15,6 +15,7 @@ import (
 )
 
 func TestOutsideFileGoesAlong(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_TMPDIR", os.Getenv("GOTMPDIR"))
 	p := newPCFirst(t)
 	t.Setenv(pcTreesEnv, "")
 	dir := t.TempDir()
@@ -75,6 +76,7 @@ exec "$@"
 // Task placement precedes all its steps. Each dispatch gets only its own
 // inputs, even when the steps use different command forms.
 func TestOutsideFilesOfTaskSteps(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_TMPDIR", os.Getenv("GOTMPDIR"))
 	p := newPCFirst(t)
 	t.Setenv(pcTreesEnv, "")
 	dir := t.TempDir()
@@ -134,6 +136,12 @@ func TestOutsideFileStaysHere(t *testing.T) {
 		"directory":       {"cat", dir},
 		"link":            {"cat", dir + "/link"},
 		"linked parent":   {"cat", dir + "/parent/data"},
+		"script output":   {"python3", file("read.py", "print('ok')"), "-o", data},
+		"masked redirect": {"bash", "-c", "cat " + data + "; echo x > " + data + " || true"},
+		"masked sed":      {"bash", "-c", "sed -Ei s/a/z/ " + data + " || true"},
+		"masked script":   {"bash", "-c", "python3 " + file("save.py", "import sys\nopen(sys.argv[1], 'w').close()") + " " + data + " || true"},
+		"missing test":    {"test", "-f", dir + "/absent"},
+		"missing bracket": {"bash", "-c", "[ -f " + dir + "/absent ]"},
 		"missing":         {"cat", dir + "/absent"},
 		"pipe":            {"cat", dir + "/pipe"},
 		"unknown":         {"bash", "-c", "cat " + dir + "/$name"},
@@ -154,17 +162,7 @@ func TestOutsideFileStaysHere(t *testing.T) {
 		"mv":              {"mv", "in", data},
 		"install":         {"install", "in", data},
 		"uncertain":       {"tool", data},
-		"python":          {"python3", file("save.py", "import sys\nopen(sys.argv[1], 'w').close()"), data},
-		"node":            {"node", file("save.js", "require('fs').writeFileSync(process.argv[2], '')"), data},
 		"shell parameter": {"bash", file("save.sh", `echo hi > "$1"`), data},
-		"self":            {"sh", file("self.sh", `echo "$0"`)},
-		"bash source":     {"bash", file("source.sh", `echo "${BASH_SOURCE[0]}"`)},
-		"file":            {"python", file("self.py", "print(__file__)")},
-		"dirname":         {"node", file("self.js", "console.log(__dirname)")},
-		"require":         {"node", file("req.js", "require('./lib')")},
-		"meta":            {"node", file("meta.mjs", "console.log(import.meta.url)")},
-		"import":          {"node", file("use.mjs", "import x from './x.js'")},
-		"python import":   {"python3", file("use.py", "from . import helper")},
 		"docker":          {"sh", file("container.sh", "docker ps")},
 		"ssh":             {"sh", file("connect.sh", "ssh example")},
 		"curl":            {"sh", file("download.sh", "curl example.test")},
@@ -177,7 +175,52 @@ func TestOutsideFileStaysHere(t *testing.T) {
 			}
 		})
 	}
+	// These are attempts on the host now. The result, including failures
+	// to open a neighbouring file, is checked in outsidehost_test.go.
+	for name, argv := range map[string][]string{
+		"python":        {"python3", file("save.py", "import sys\nopen(sys.argv[1], 'w').close()"), data},
+		"node":          {"node", file("save.js", "require('fs').writeFileSync(process.argv[2], '')"), data},
+		"self":          {"sh", file("self.sh", `echo "$0"`)},
+		"bash source":   {"bash", file("source.sh", `echo "${BASH_SOURCE[0]}"`)},
+		"file":          {"python", file("self.py", "print(__file__)")},
+		"dirname":       {"node", file("self.js", "console.log(__dirname)")},
+		"require":       {"node", file("req.js", "require('./lib')")},
+		"meta":          {"node", file("meta.mjs", "console.log(import.meta.url)")},
+		"import":        {"node", file("use.mjs", "import x from './x.js'")},
+		"python import": {"python3", file("use.py", "from . import helper")},
+		"test":          {"test", "-f", data},
+		"bracket":       {"bash", "-c", "[ -f " + data + " ]"},
+	} {
+		t.Run("try "+name, func(t *testing.T) {
+			task := &config.Task{}
+			if why := r.hostStepHere(config.Step{Argv: argv}, p.root, nil, task); why != "" {
+				t.Errorf("would keep %q here: %s", argv, why)
+			}
+		})
+	}
+	for _, name := range []string{".settings.json", "other/.bash_history", "other/.zsh_history", "other/fish_history", "other/auth.json", "other/wg0.conf", "other/wireguard/vpn.conf", "other/cookies.txt", "other/.private/k"} {
+		t.Run(name, func(t *testing.T) {
+			if why := r.boundStep(config.Step{Argv: []string{"cat", file(name, "")}}, p.root, nil); why == "" {
+				t.Error("private file sent")
+			}
+			writeTestFile(t, p.root+"/"+name, "ok")
+			if why := r.boundStep(config.Step{Argv: []string{"cat", name}}, p.root, nil); why != "" {
+				t.Error(why)
+			}
+		})
+	}
 	t.Run("temporary root", func(t *testing.T) {
+		t.Setenv("CLAUDE_CODE_TMPDIR", dir+"/.cache/scratch")
+		if why := r.boundStep(config.Step{Argv: []string{"cat", file(".cache/scratch/in", "")}}, p.root, nil); why != "" {
+			t.Error(why)
+		}
+		for _, top := range []string{dir, dir + "/.config"} {
+			t.Setenv("CLAUDE_CODE_TMPDIR", top)
+			t.Setenv("TMPDIR", top)
+			if why := r.boundStep(config.Step{Argv: []string{"cat", file(".config/in", "")}}, p.root, nil); why == "" {
+				t.Error("settings treated as temporary")
+			}
+		}
 		tmp := filepath.Join(dir, ".cache", "tmp", "job")
 		t.Setenv("TMPDIR", tmp)
 		for _, name := range []string{".cache/tmp/job/in", ".cache/tmp/other/in"} {

@@ -1276,7 +1276,11 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			guard = []string{"sh", "-c", `printf '\036graft-glint-input:outside files not sent\n' >&2; exit 1`, "graft-outside"}
 		}
 	}
-	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs, guard)
+	outside := len(paths) > 0 && err == nil
+	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs, guard, outside)
+	if outside {
+		r.hostLists[remote].outside = ctx // hostCtx may be cancelled by the queue coordinator
+	}
 	if controlled {
 		if r.remoteControls == nil {
 			r.remoteControls = make(map[*exec.Cmd]*workerControl)
