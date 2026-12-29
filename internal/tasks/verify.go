@@ -37,7 +37,7 @@ func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
 		if t == nil {
 			return fmt.Errorf("no task %s", name)
 		}
-		if t.Cache == nil && !r.Config.RecordsRuns(name) || r.Config.StackBuild(name) || hasInstallInGraph(r.Config, name) {
+		if t.Cache == nil && !r.Config.RecordsRuns(name) || r.Config.StackBuild(name) || r.Config.HasInstallInGraph(name) {
 			return fmt.Errorf("task %s keeps no passes: name one that tests, with cache", name)
 		}
 		for _, ref := range r.Config.StartedBy(name) {

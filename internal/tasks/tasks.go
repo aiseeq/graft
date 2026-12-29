@@ -1127,7 +1127,7 @@ func (r *Runner) remoteGateTaskKinds(gate []gateStep) (goSteps, glintSteps, sing
 		if t == nil {
 			return nil
 		}
-		for _, nested := range nestedTaskNames(t) {
+		for _, nested := range t.Refs() {
 			if err := visit(nested); err != nil {
 				return err
 			}
@@ -1145,17 +1145,6 @@ func (r *Runner) remoteGateTaskKinds(gate []gateStep) (goSteps, glintSteps, sing
 }
 
 type remoteStepKinds struct{ goSteps, glintSteps, singleSteps bool }
-
-// nestedTaskNames lists a task's deps, then the tasks its steps call.
-func nestedTaskNames(t *config.Task) []string {
-	names := append([]string(nil), t.Deps...)
-	for _, s := range t.Run {
-		if s.Task != "" {
-			names = append(names, s.Task)
-		}
-	}
-	return names
-}
 
 // addRemoteStepKinds adds the kinds of a task's steps that a split gate
 // sends to the host: a task with remote: false sends none.
@@ -2621,7 +2610,7 @@ func (w *heavyGraphWalker) visit(name string) {
 	}
 	// Nor does a run of its own help while an ignored source spoils its passes.
 	spoiler, spoilErr := w.runner.spoilingSource(name)
-	unskippable := w.noCache || !w.runner.skipsByCache(name, t) || cacheErr != nil || hasInstallInGraph(w.runner.Config, name) || spoiler != "" || spoilErr != nil
+	unskippable := w.noCache || !w.runner.skipsByCache(name, t) || cacheErr != nil || w.runner.Config.HasInstallInGraph(name) || spoiler != "" || spoilErr != nil
 	w.misses = append(w.misses, heavyGraphMiss{name: name, unskippable: unskippable})
 }
 
@@ -2959,7 +2948,7 @@ func (r *Runner) runPrepared(ctx context.Context, f *frame, t *config.Task, args
 
 // taskCache looks the task up in the cache; one it cannot look up runs.
 func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (taskKey, bool) {
-	installGraph := hasInstallInGraph(r.Config, name)
+	installGraph := r.Config.HasInstallInGraph(name)
 	if t.Cache != nil && installGraph {
 		r.installCacheMu.Lock()
 		if r.installCacheNoted == nil {
@@ -2991,7 +2980,7 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 	leave := stay
 	treeChosen, _ := ctx.Value(installTreeContextKey{}).(bool)
 	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
-	if hasInstallStep(t) {
+	if slices.ContainsFunc(t.Run, func(s config.Step) bool { return s.Install != nil }) {
 		if !treeChosen && !inGate {
 			var err error
 			if leave, err = r.enterInstallSnapshot(ctx, name); err != nil {

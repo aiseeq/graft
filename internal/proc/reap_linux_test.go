@@ -54,7 +54,7 @@ func pidIn(t *testing.T, path string) int {
 func stopAfter(t *testing.T, pid int) {
 	t.Cleanup(func() {
 		argv, err := Cmdline(pid)
-		if Gone(err) || err == nil && strings.Join(argv, " ") != "sleep 30" {
+		if akitproc.Gone(err) || err == nil && strings.Join(argv, " ") != "sleep 30" {
 			return
 		}
 		if err != nil {

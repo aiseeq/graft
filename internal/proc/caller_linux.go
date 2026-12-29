@@ -158,7 +158,7 @@ func hasReader(leader int, its ProcessStat, pipe string) (bool, error) {
 			continue
 		}
 		stat, err := ReadProcessStat(pid)
-		if Gone(err) || err == nil && stat.StartTime < its.StartTime {
+		if akitproc.Gone(err) || err == nil && stat.StartTime < its.StartTime {
 			continue
 		}
 		if err != nil {

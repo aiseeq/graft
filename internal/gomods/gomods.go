@@ -134,26 +134,19 @@ func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
 	if err != nil {
 		return fmt.Errorf("resolving repository path: %w", err)
 	}
-	entries := make(map[string]headTreeEntry)
-	for record := range strings.SplitSeq(tree, "\x00") {
-		if record == "" {
-			continue
-		}
-		meta, name, ok := strings.Cut(record, "\t")
-		if !ok {
-			return fmt.Errorf("parsing HEAD tree entry %q", record)
-		}
-		fields := strings.Fields(meta)
-		if len(fields) != 3 {
-			return fmt.Errorf("parsing HEAD tree entry %q", record)
-		}
-		entries[name] = headTreeEntry{mode: fields[0], oid: fields[2]}
+	treeEntries, err := gitx.TreeEntries(tree)
+	if err != nil {
+		return fmt.Errorf("parsing HEAD tree: %w", err)
+	}
+	entries := make(map[string]gitx.TreeEntry, len(treeEntries))
+	for _, entry := range treeEntries {
+		entries[entry.Path] = entry
 	}
 	for name, entry := range entries {
 		if filepath.Base(name) != "go.mod" || excluded(name) {
 			continue
 		}
-		data, err := repo.Git("cat-file", "blob", entry.oid)
+		data, err := repo.Git("cat-file", "blob", entry.OID)
 		if err != nil {
 			return fmt.Errorf("reading HEAD:%s: %w", name, err)
 		}
@@ -184,12 +177,10 @@ func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
 	return nil
 }
 
-type headTreeEntry struct{ mode, oid string }
-
 // resolveHEADPath follows path components and symbolic links from HEAD's
 // object tree. It deliberately never consults the worktree, which may contain
 // edits or omit paths that still exist at HEAD.
-func resolveHEADPath(repo *gitx.Repo, root, target string, entries map[string]headTreeEntry) (string, bool, error) {
+func resolveHEADPath(repo *gitx.Repo, root, target string, entries map[string]gitx.TreeEntry) (string, bool, error) {
 	abs, err := filepath.Abs(target)
 	if err != nil {
 		return "", false, fmt.Errorf("making replacement path absolute: %w", err)
@@ -222,14 +213,14 @@ func resolveHEADPath(repo *gitx.Repo, root, target string, entries map[string]he
 		resolved = append(resolved, part)
 		name := strings.Join(resolved, "/")
 		entry, ok := entries[name]
-		if !ok || entry.mode != "120000" {
+		if !ok || entry.Mode != "120000" {
 			continue
 		}
 		links++
 		if links > 40 {
 			return "", false, fmt.Errorf("too many symbolic links")
 		}
-		link, err := repo.Git("cat-file", "blob", entry.oid)
+		link, err := repo.Git("cat-file", "blob", entry.OID)
 		if err != nil {
 			return "", false, fmt.Errorf("reading HEAD symbolic link %s: %w", name, err)
 		}

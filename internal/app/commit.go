@@ -1081,25 +1081,18 @@ func stageKeptGateChanges(repo *gitx.Repo, kept []string, after string) error {
 	if err != nil {
 		return fmt.Errorf("listing work tree entries changed by the gate: %w", err)
 	}
+	tree, err := gitx.TreeEntries(entries)
+	if err != nil {
+		return fmt.Errorf("parsing work tree entries changed by the gate: %w", err)
+	}
 	var input strings.Builder
 	seen := make(map[string]bool, len(kept))
-	for record := range strings.SplitSeq(entries, "\x00") {
-		if record == "" {
+	for _, entry := range tree {
+		if !keptSet[entry.Path] {
 			continue
 		}
-		header, path, ok := strings.Cut(record, "\t")
-		if !ok {
-			return fmt.Errorf("parsing work tree entry changed by the gate: missing path separator")
-		}
-		if !keptSet[path] {
-			continue
-		}
-		fields := strings.Fields(header)
-		if len(fields) != 3 {
-			return fmt.Errorf("parsing work tree entry changed by the gate: malformed entry")
-		}
-		fmt.Fprintf(&input, "%s %s 0\t%s\x00", fields[0], fields[2], path)
-		seen[path] = true
+		fmt.Fprintf(&input, "%s %s 0\t%s\x00", entry.Mode, entry.OID, entry.Path)
+		seen[entry.Path] = true
 	}
 	for _, path := range kept {
 		if !seen[path] {

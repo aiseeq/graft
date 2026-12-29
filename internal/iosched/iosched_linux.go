@@ -247,7 +247,7 @@ func configure(ctx context.Context, pid int, procRoot string, req Request) (Plac
 	if err != nil {
 		return Placement{}, fmt.Errorf("read current cgroup: %w", err)
 	}
-	cg := unifiedCgroup(string(data))
+	cg := proc.ParseCgroup(string(data))
 	if cg == "" {
 		return Placement{}, nil
 	}
@@ -463,18 +463,6 @@ func memoryLimited(procRoot, cg string) (bool, error) {
 			return false, nil
 		}
 	}
-}
-
-// unifiedCgroup is the cgroup v2 path of a /proc/<pid>/cgroup text, "" for
-// none.
-func unifiedCgroup(data string) string {
-	for line := range strings.SplitSeq(data, "\n") {
-		fields := strings.SplitN(line, ":", 3)
-		if len(fields) == 3 && fields[0] == "0" && fields[1] == "" {
-			return fields[2]
-		}
-	}
-	return ""
 }
 
 // hierarchyMounted says whether the cgroup v2 hierarchy is mounted where
@@ -727,61 +715,13 @@ func setScope(ctx context.Context, name string, ceiling int64) error {
 // counts reaching its own memory.max, oom_kill the processes in it the kernel
 // killed for any limit or for lack of machine memory.
 func MemoryEvents(procRoot string) (map[string]uint64, error) {
-	self := "/proc/self/cgroup"
-	if procRoot != "" {
-		self = filepath.Join(procRoot, "self", "cgroup")
-	}
-	b, err := os.ReadFile(self)
-	if err != nil {
-		return nil, fmt.Errorf("read current cgroup: %w", err)
-	}
-	cg := unifiedCgroup(string(b))
-	if cg == "" {
-		return nil, fmt.Errorf("no cgroup v2 line in %s", self)
-	}
-	b, err = os.ReadFile(filepath.Join(cgroupBase(procRoot, cg), "memory.events"))
-	if err != nil {
-		return nil, fmt.Errorf("read memory.events: %w", err)
-	}
-	out := map[string]uint64{}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 {
-			continue
-		}
-		n, err := strconv.ParseUint(f[1], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("memory.events: %q: %w", line, err)
-		}
-		out[f[0]] = n
-	}
-	return out, nil
+	return readCgroupCounters(procRoot, "memory.events")
 }
 
 // MemoryPeakMB reads memory.peak in the process's current cgroup v2, in MiB.
 func MemoryPeakMB(procRoot string) (float64, error) {
-	self := "/proc/self/cgroup"
-	if procRoot != "" {
-		self = filepath.Join(procRoot, "self", "cgroup")
-	}
-	b, err := os.ReadFile(self)
-	if err != nil {
-		return 0, fmt.Errorf("read current cgroup: %w", err)
-	}
-	cg := unifiedCgroup(string(b))
-	if cg == "" {
-		return 0, fmt.Errorf("no cgroup v2 line in %s", self)
-	}
-	file := filepath.Join(cgroupBase(procRoot, cg), "memory.peak")
-	b, err = os.ReadFile(file)
-	if err != nil {
-		return 0, fmt.Errorf("read memory.peak: %w", err)
-	}
-	n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("memory.peak: %q: %w", strings.TrimSpace(string(b)), err)
-	}
-	return float64(n) / (1024 * 1024), nil
+	n, err := readCgroupCounter(procRoot, "memory.peak")
+	return float64(n) / (1024 * 1024), err
 }
 
 // PIDsEvents reads pids.events of the process's current cgroup v2.
@@ -823,7 +763,7 @@ func readCgroupFile(procRoot, filename string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read current cgroup: %w", err)
 	}
-	cg := unifiedCgroup(string(b))
+	cg := proc.ParseCgroup(string(b))
 	if cg == "" {
 		return nil, fmt.Errorf("no cgroup v2 line in %s", self)
 	}

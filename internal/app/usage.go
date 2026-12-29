@@ -149,7 +149,7 @@ func inPlaceOfAwaits(cfg *config.Config, names []string) string {
 func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(cfg.Tasks)) {
-		if cfg.Tasks[name] == nil || cfg.Tasks[name].Heavy || cfg.Tasks[name].Cache.CanSkip() && !taskGraphInstalls(cfg, name, map[string]bool{}) {
+		if cfg.Tasks[name] == nil || cfg.Tasks[name].Heavy || cfg.Tasks[name].Cache.CanSkip() && !cfg.HasInstallInGraph(name) {
 			continue
 		}
 		seen := map[string]bool{name: true}
@@ -168,7 +168,7 @@ func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {
 				if dep == nil {
 					continue
 				}
-				installs := taskGraphInstalls(cfg, depName, map[string]bool{})
+				installs := cfg.HasInstallInGraph(depName)
 				if dep.Heavy && (!dep.Cache.CanSkip() || installs) {
 					return true
 				}
@@ -187,28 +187,6 @@ func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {
 		}
 	}
 	return names
-}
-
-func taskGraphInstalls(cfg *config.Config, name string, seen map[string]bool) bool {
-	if seen[name] {
-		return false
-	}
-	seen[name] = true
-	t := cfg.Tasks[name]
-	if t == nil {
-		return false
-	}
-	for _, step := range t.Run {
-		if step.Install != nil || step.Task != "" && taskGraphInstalls(cfg, step.Task, seen) {
-			return true
-		}
-	}
-	for _, dep := range t.Deps {
-		if taskGraphInstalls(cfg, dep, seen) {
-			return true
-		}
-	}
-	return false
 }
 
 // nameColumn caps the width of the name column: one long task syntax must not

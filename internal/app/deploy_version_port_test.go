@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/jira"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
@@ -2171,13 +2172,13 @@ func TestReplayVersionPortCleanReadsVersionBlobFromReplayObjects(t *testing.T) {
 	source := r.commitAll("fix: PROJ-2 source")
 	env, objects := newVersionPortTestObjectEnv(t, r)
 	blob := versionPortTestObject(t, r, env, "hash-object", "-w", "--stdin", "9\n")
-	onto := map[string]versionTreeEntry{
-		"VERSION": {mode: "100644", kind: "blob", oid: blob},
-		"go.mod":  {mode: "100644", kind: "blob", oid: r.git("rev-parse", base+":go.mod")},
-		"go.sum":  {mode: "100644", kind: "blob", oid: r.git("rev-parse", base+":go.sum")},
+	onto := map[string]gitx.TreeEntry{
+		"VERSION": {Mode: "100644", Type: "blob", OID: blob, Path: "VERSION"},
+		"go.mod":  {Mode: "100644", Type: "blob", OID: r.git("rev-parse", base+":go.mod"), Path: "go.mod"},
+		"go.sum":  {Mode: "100644", Type: "blob", OID: r.git("rev-parse", base+":go.sum"), Path: "go.sum"},
 	}
 	merged := mapsCloneVersionTree(onto)
-	merged["other.txt"] = versionTreeEntry{mode: "100644", kind: "blob", oid: r.git("rev-parse", base+":VERSION")}
+	merged["other.txt"] = gitx.TreeEntry{Mode: "100644", Type: "blob", OID: r.git("rev-parse", base+":VERSION"), Path: "other.txt"}
 
 	_, linked, err := mergeVersionPortClean(r.repo, env, source, base, "unused", merged, onto, versionPortTargets("VERSION"))
 	if err != nil {
@@ -2220,8 +2221,8 @@ func versionPortTestObject(t *testing.T, r *withheldRepo, env []string, args ...
 	return strings.TrimSpace(string(out))
 }
 
-func mapsCloneVersionTree(tree map[string]versionTreeEntry) map[string]versionTreeEntry {
-	clone := make(map[string]versionTreeEntry, len(tree))
+func mapsCloneVersionTree(tree map[string]gitx.TreeEntry) map[string]gitx.TreeEntry {
+	clone := make(map[string]gitx.TreeEntry, len(tree))
 	maps.Copy(clone, tree)
 	return clone
 }

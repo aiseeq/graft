@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
@@ -36,7 +37,7 @@ func readTreeWithClients(pid int, withIO, clients bool) (treeNow, error) {
 		p := q.pid
 		queue = queue[1:]
 		mem, command, err := processMemory(p, clients)
-		if proc.Gone(err) {
+		if akitproc.Gone(err) {
 			continue
 		}
 		if err != nil {
@@ -46,7 +47,7 @@ func readTreeWithClients(pid int, withIO, clients bool) (treeNow, error) {
 		if withIO && now.ioErr == nil {
 			w, err := processWrites(p)
 			switch {
-			case proc.Gone(err):
+			case akitproc.Gone(err):
 			case errors.Is(err, fs.ErrPermission):
 				now.procs[p] = treeProc{parent: q.parent, command: command}
 			case err != nil:
@@ -56,7 +57,7 @@ func readTreeWithClients(pid int, withIO, clients bool) (treeNow, error) {
 			}
 		}
 		kids, err := proc.Children(p)
-		if proc.Gone(err) {
+		if akitproc.Gone(err) {
 			continue
 		}
 		if err != nil {

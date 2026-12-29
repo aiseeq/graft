@@ -95,7 +95,7 @@ func hasSignal(status []byte, set string, sig unix.Signal) bool {
 // reportUnread tells err of reading a process, but of one that is gone or
 // that this user may not read.
 func reportUnread(err error) {
-	if err != nil && !Gone(err) && !errors.Is(err, os.ErrPermission) {
+	if err != nil && !akitproc.Gone(err) && !errors.Is(err, os.ErrPermission) {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 	}
 }

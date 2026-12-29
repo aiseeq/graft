@@ -7,7 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
+
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 // ErrNoCgroup: the container's cgroup is out of reach, as with docker in a
@@ -37,24 +38,13 @@ func (d *DB) Cgroup(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the container's cgroup: %w", err)
 	}
-	rel, err := unifiedPath(string(data))
-	if err != nil {
-		return "", err
+	rel := akitproc.ParseCgroup(string(data))
+	if rel == "" {
+		return "", ErrNoCgroup
 	}
 	dir := filepath.Join(cgroupRoot, filepath.FromSlash(rel))
 	if _, err := os.Stat(filepath.Join(dir, "cpu.stat")); err != nil {
 		return "", fmt.Errorf("%s: %w", d.Cfg.Container, err)
 	}
 	return dir, nil
-}
-
-// unifiedPath is the cgroup v2 path in a /proc/<pid>/cgroup file: its
-// "0::<path>" line.
-func unifiedPath(procCgroup string) (string, error) {
-	for line := range strings.Lines(procCgroup) {
-		if p, ok := strings.CutPrefix(strings.TrimRight(line, "\n"), "0::"); ok {
-			return p, nil
-		}
-	}
-	return "", ErrNoCgroup
 }

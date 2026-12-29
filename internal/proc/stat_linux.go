@@ -5,7 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
+
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 // ProcessStat identifies a process even when its PID can be reused.
@@ -24,27 +25,21 @@ func ReadProcessStat(pid int) (ProcessStat, error) {
 	if err != nil {
 		return ProcessStat{}, fmt.Errorf("reading /proc/%d/stat: %w", pid, err)
 	}
-	// comm is parenthesized and can itself contain spaces or parentheses.
-	end := strings.LastIndexByte(string(data), ')')
-	if end < 0 {
-		return ProcessStat{}, fmt.Errorf("malformed process stat")
-	}
-	fields := strings.Fields(string(data[end+1:])) // state, ppid, ..., starttime
-	if len(fields) <= 19 {
-		return ProcessStat{}, fmt.Errorf("malformed process stat")
-	}
-	parent, err := strconv.Atoi(fields[1])
+	var stat ProcessStat
+	var parseErr error
+	err = akitproc.ScanStat(data, func(record akitproc.StatRecord) {
+		start, err := strconv.ParseUint(string(record.Start), 10, 64)
+		if err != nil {
+			parseErr = err
+			return
+		}
+		stat = ProcessStat{StartTime: start, Parent: record.Ppid, TTY: int(record.TTY), State: string(record.State), Flags: record.Flags}
+	})
 	if err != nil {
-		return ProcessStat{}, fmt.Errorf("parsing parent PID for process %d: %w", pid, err)
+		return ProcessStat{}, fmt.Errorf("parsing /proc/%d/stat: %w", pid, err)
 	}
-	tty, err := strconv.Atoi(fields[4])
-	if err != nil {
-		return ProcessStat{}, fmt.Errorf("parsing the terminal of process %d: %w", pid, err)
+	if parseErr != nil {
+		return ProcessStat{}, fmt.Errorf("parsing /proc/%d/stat: %w", pid, parseErr)
 	}
-	flags, err := strconv.ParseUint(fields[6], 10, 64)
-	if err != nil {
-		return ProcessStat{}, fmt.Errorf("parsing the flags of process %d: %w", pid, err)
-	}
-	start, err := strconv.ParseUint(fields[19], 10, 64)
-	return ProcessStat{StartTime: start, Parent: parent, TTY: tty, State: fields[0], Flags: flags}, err
+	return stat, nil
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"golang.org/x/sys/unix"
 )
@@ -309,7 +310,7 @@ func descendantsForContainers(pid int) ([]int, error) {
 		queue = queue[1:]
 		all = append(all, p)
 		kids, err := proc.Children(p)
-		if err != nil && !proc.Gone(err) {
+		if err != nil && !akitproc.Gone(err) {
 			return all, err
 		}
 		queue = append(queue, kids...)

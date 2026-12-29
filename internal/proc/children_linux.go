@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 // Children are the processes every thread of pid started
@@ -26,7 +28,7 @@ func Children(pid int) ([]int, error) {
 	var kids []int
 	for _, task := range tasks {
 		data, err := os.ReadFile(task)
-		if Gone(err) {
+		if akitproc.Gone(err) {
 			continue // the thread ended
 		}
 		if err != nil {
@@ -43,11 +45,6 @@ func Children(pid int) ([]int, error) {
 	return kids, nil
 }
 
-// Gone tells whether err means the process exited while it was read.
-func Gone(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
-}
-
 // descendants are the processes pid started and the ones they started,
 // those gone meanwhile left out.
 func descendants(pid int) ([]int, error) {
@@ -56,7 +53,7 @@ func descendants(pid int) ([]int, error) {
 	for len(queue) > 0 {
 		kids, err := Children(queue[0])
 		queue = queue[1:]
-		if Gone(err) {
+		if akitproc.Gone(err) {
 			continue
 		}
 		if err != nil {
@@ -88,7 +85,7 @@ func dying(pid int) (bool, error) {
 		if err == nil {
 			stat, err = ReadProcessStat(tid)
 		}
-		if Gone(err) {
+		if akitproc.Gone(err) {
 			continue
 		}
 		if err != nil {

@@ -56,7 +56,7 @@ func (m *objectMemo[V]) used(key string) {
 // A tree of a large repository takes about a megabyte; a pass over the commits
 // comes back to the last few.
 var (
-	treeMemo = objectMemo[map[string]versionTreeEntry]{size: 8}
+	treeMemo = objectMemo[map[string]gitx.TreeEntry]{size: 8}
 	blobMemo = objectMemo[string]{size: 64}
 )
 

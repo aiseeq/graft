@@ -93,7 +93,7 @@ func (c *Config) validateCache() error {
 		}
 		// Tasks that reach an install step always run the gate and bypass the
 		// task cache, so cache side effects cannot be skipped by a hit.
-		if t.Cache.CanSkip() && !c.graphHasInstall(name, map[string]bool{}) {
+		if t.Cache.CanSkip() && !c.HasInstallInGraph(name) {
 			if effect := c.sideEffect(name, map[string]bool{}); effect != "" {
 				return fmt.Errorf("tasks.%s.cache: %s; cache only checks that change nothing outside the work tree", name, effect)
 			}
@@ -181,26 +181,24 @@ func (c *Config) validateCacheCoveredBy() error {
 	return nil
 }
 
-func (c *Config) graphHasInstall(name string, seen map[string]bool) bool {
-	if seen[name] {
-		return false
+// TaskGraphMatches reports whether a task or any task it starts matches.
+func (c *Config) TaskGraphMatches(name string, match func(*Task) bool) bool {
+	if t := c.Tasks[name]; t != nil && match(t) {
+		return true
 	}
-	seen[name] = true
-	t := c.Tasks[name]
-	if t == nil {
-		return false
-	}
-	for _, step := range t.Run {
-		if step.Install != nil {
-			return true
-		}
-	}
-	for _, ref := range t.Refs() {
-		if c.graphHasInstall(ref, seen) {
+	for _, ref := range c.StartedBy(name) {
+		if t := c.Tasks[ref]; t != nil && match(t) {
 			return true
 		}
 	}
 	return false
+}
+
+// HasInstallInGraph reports whether a task or any task it starts installs files.
+func (c *Config) HasInstallInGraph(name string) bool {
+	return c.TaskGraphMatches(name, func(t *Task) bool {
+		return slices.ContainsFunc(t.Run, func(s Step) bool { return s.Install != nil })
+	})
 }
 
 func (c *Config) validateCachePathRefs(root, name string, seen map[string]bool) error {

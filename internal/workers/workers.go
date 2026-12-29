@@ -393,11 +393,13 @@ func blobsAt(repo *gitx.Repo, rev string, want func(string) bool) (map[string]st
 		return nil, err
 	}
 	blobs := map[string]string{}
-	for entry := range strings.SplitSeq(out, "\x00") {
-		// <mode> <type> <object>\t<path>
-		meta, name, ok := strings.Cut(entry, "\t")
-		if fields := strings.Fields(meta); ok && len(fields) == 3 && fields[1] == "blob" && want(name) {
-			blobs[name] = fields[2]
+	entries, err := gitx.TreeEntries(out)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Type == "blob" && want(entry.Path) {
+			blobs[entry.Path] = entry.OID
 		}
 	}
 	return blobs, nil

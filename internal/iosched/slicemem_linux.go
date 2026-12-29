@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // SliceMemory is the memory of a slice that holds heavy work together.
@@ -81,7 +83,7 @@ func HeavySlices(procRoot string) ([]SliceMemory, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read current cgroup: %w", err)
 	}
-	cg, uid := path.Clean("/"+unifiedCgroup(string(data))), os.Getuid()
+	cg, uid := path.Clean("/"+proc.ParseCgroup(string(data))), os.Getuid()
 	dirs, err := filepath.Glob(filepath.Join(cgroupBase(procRoot, userManager(uid)), "*.slice", "*"+graftSlice))
 	if err != nil {
 		return nil, fmt.Errorf("the heavy slices: %w", err)

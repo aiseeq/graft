@@ -465,7 +465,7 @@ func orphans() ([]int, error) {
 // meanwhile counts as one, a process that lost only its main thread does not.
 func isZombie(pid int) (bool, error) {
 	stat, err := akitproc.ReadStat("/proc", pid)
-	if Gone(err) {
+	if akitproc.Gone(err) {
 		return true, nil
 	}
 	if err != nil {

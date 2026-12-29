@@ -58,17 +58,6 @@ type installSnapshots struct {
 // the clean clone or the main one, is chosen already.
 type installTreeContextKey struct{}
 
-// hasInstallStep says whether the task's own steps install files.
-func hasInstallStep(t *config.Task) bool {
-	return slices.ContainsFunc(t.Run, func(s config.Step) bool { return s.Install != nil })
-}
-
-// hasInstallInGraph reports whether a task, any dependency, or any nested
-// task step installs a file.
-func hasInstallInGraph(cfg *config.Config, name string) bool {
-	return taskInGraph(cfg, name, hasInstallStep)
-}
-
 // releasesInGraph reports whether a task, any dependency, or any task its
 // steps start runs graft release, which tags and pushes the main tree.
 func releasesInGraph(cfg *config.Config, name string) bool {
@@ -81,7 +70,7 @@ func releasesInGraph(cfg *config.Config, name string) bool {
 func startsInstallInGraph(cfg *config.Config, name string) bool {
 	return taskInGraph(cfg, name, func(t *config.Task) bool {
 		return slices.ContainsFunc(t.Run, func(s config.Step) bool {
-			return slices.ContainsFunc(cfg.GraftTasks(s), func(inner string) bool { return hasInstallInGraph(cfg, inner) })
+			return slices.ContainsFunc(cfg.GraftTasks(s), func(inner string) bool { return cfg.HasInstallInGraph(inner) })
 		})
 	})
 }
@@ -128,28 +117,7 @@ func namesRelease(words []string) bool {
 }
 
 func taskInGraph(cfg *config.Config, name string, match func(*config.Task) bool) bool {
-	seen := make(map[string]bool)
-	var visit func(string) bool
-	visit = func(name string) bool {
-		if seen[name] {
-			return false
-		}
-		seen[name] = true
-		t := cfg.Tasks[name]
-		if t == nil {
-			return false
-		}
-		if match(t) || slices.ContainsFunc(t.Deps, visit) {
-			return true
-		}
-		for _, step := range t.Run {
-			if step.Task != "" && visit(step.Task) || slices.ContainsFunc(cfg.GraftTasks(step), visit) {
-				return true
-			}
-		}
-		return false
-	}
-	return visit(name)
+	return cfg.TaskGraphMatches(name, match)
 }
 
 // enterInstallSnapshot runs a task with its own install step in a clean clone

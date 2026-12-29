@@ -283,10 +283,13 @@ func behindLinks(repo *gitx.Repo, tree string, files []string) (map[string]bool,
 		if err != nil {
 			return nil, fmt.Errorf("the staged tree's folders of the removed files: %w", err)
 		}
-		for entry := range strings.SplitSeq(out, "\x00") {
-			meta, path, ok := strings.Cut(entry, "\t")
-			if ok && strings.HasPrefix(meta, "120000 ") {
-				links[path] = true
+		entries, err := gitx.TreeEntries(out)
+		if err != nil {
+			return nil, fmt.Errorf("the staged tree's folders of the removed files: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.Mode == "120000" {
+				links[entry.Path] = true
 			}
 		}
 	}

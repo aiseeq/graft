@@ -3258,19 +3258,19 @@ func versionFilesUnchangedExceptVersion(repo *gitx.Repo, sha string, changed map
 	return len(bumps) == len(changed), err
 }
 
-func versionFileIsVersionBump(repo *gitx.Repo, file string, parentTree, commitTree map[string]versionTreeEntry, targets []version.Target) (bool, error) {
+func versionFileIsVersionBump(repo *gitx.Repo, file string, parentTree, commitTree map[string]gitx.TreeEntry, targets []version.Target) (bool, error) {
 	beforeEntry, beforeExists := parentTree[file]
 	afterEntry, afterExists := commitTree[file]
-	if !beforeExists || !afterExists || beforeEntry.kind != "blob" || afterEntry.kind != "blob" ||
-		beforeEntry.oid == "" || afterEntry.oid == "" || beforeEntry.mode != afterEntry.mode ||
-		(beforeEntry.mode != "100644" && beforeEntry.mode != "100755") {
+	if !beforeExists || !afterExists || beforeEntry.Type != "blob" || afterEntry.Type != "blob" ||
+		beforeEntry.OID == "" || afterEntry.OID == "" || beforeEntry.Mode != afterEntry.Mode ||
+		(beforeEntry.Mode != "100644" && beforeEntry.Mode != "100755") {
 		return false, nil
 	}
-	before, err := readBlob(repo, nil, beforeEntry.oid)
+	before, err := readBlob(repo, nil, beforeEntry.OID)
 	if err != nil {
 		return false, fmt.Errorf("reading parent version file %q: %w", file, err)
 	}
-	after, err := readBlob(repo, nil, afterEntry.oid)
+	after, err := readBlob(repo, nil, afterEntry.OID)
 	if err != nil {
 		return false, fmt.Errorf("reading version file %q: %w", file, err)
 	}
@@ -3299,45 +3299,36 @@ func versionFileIsVersionBump(repo *gitx.Repo, file string, parentTree, commitTr
 	return bytes.Equal(beforeContent, afterContent), nil
 }
 
-// versionTreeEntry describes a path stored in a Git tree.
-type versionTreeEntry struct {
-	mode, kind, oid string
-}
-
 // versionBlobTree lists tree entries by their exact repository path.
-func versionBlobTree(repo *gitx.Repo, rev string) (map[string]versionTreeEntry, error) {
+func versionBlobTree(repo *gitx.Repo, rev string) (map[string]gitx.TreeEntry, error) {
 	return versionBlobTreeWithEnv(repo, nil, rev)
 }
 
 // versionBlobTreeWithEnv also looks in the object directory env adds. The
 // result is shared: callers only read it.
-func versionBlobTreeWithEnv(repo *gitx.Repo, env []string, rev string) (map[string]versionTreeEntry, error) {
-	return throughRepo(env, func(env []string) (map[string]versionTreeEntry, error) {
+func versionBlobTreeWithEnv(repo *gitx.Repo, env []string, rev string) (map[string]gitx.TreeEntry, error) {
+	return throughRepo(env, func(env []string) (map[string]gitx.TreeEntry, error) {
 		if !hashRevRe.MatchString(rev) {
 			return readVersionBlobTree(repo, env, rev)
 		}
-		return treeMemo.get(objectKey(repo, env, rev), func() (map[string]versionTreeEntry, error) {
+		return treeMemo.get(objectKey(repo, env, rev), func() (map[string]gitx.TreeEntry, error) {
 			return readVersionBlobTree(repo, env, rev)
 		})
 	})
 }
 
-func readVersionBlobTree(repo *gitx.Repo, env []string, rev string) (map[string]versionTreeEntry, error) {
+func readVersionBlobTree(repo *gitx.Repo, env []string, rev string) (map[string]gitx.TreeEntry, error) {
 	out, err := gitIn(repo, env, "ls-tree", "-rz", "--full-tree", rev)
 	if err != nil {
 		return nil, err
 	}
-	blobs := map[string]versionTreeEntry{}
-	for entry := range strings.SplitSeq(out, "\x00") {
-		if entry == "" {
-			continue
-		}
-		meta, file, ok := strings.Cut(entry, "\t")
-		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 {
-			return nil, fmt.Errorf("malformed tree entry %q", entry)
-		}
-		blobs[file] = versionTreeEntry{mode: fields[0], kind: fields[1], oid: fields[2]}
+	entries, err := gitx.TreeEntries(out)
+	if err != nil {
+		return nil, err
+	}
+	blobs := make(map[string]gitx.TreeEntry, len(entries))
+	for _, entry := range entries {
+		blobs[entry.Path] = entry
 	}
 	return blobs, nil
 }
@@ -3521,17 +3512,19 @@ func writeTree(repo *gitx.Repo, rev, dir string) error {
 	type file struct{ path, oid string }
 	var read, rest []file
 	links := map[string]bool{}
-	for entry := range strings.SplitSeq(out, "\x00") {
-		meta, p, ok := strings.Cut(entry, "\t")
-		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 || fields[1] != "blob" {
+	entries, err := gitx.TreeEntries(out)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Type != "blob" {
 			continue
 		}
-		links[p] = fields[0] == "120000"
-		if goListReads(p) {
-			read = append(read, file{p, fields[2]})
+		links[entry.Path] = entry.Mode == "120000"
+		if goListReads(entry.Path) {
+			read = append(read, file{entry.Path, entry.OID})
 		} else {
-			rest = append(rest, file{p, fields[2]})
+			rest = append(rest, file{entry.Path, entry.OID})
 		}
 	}
 	for _, set := range []struct {
@@ -4603,7 +4596,7 @@ func stagedVersionBumps(repo *gitx.Repo, cfg *config.Config, head string, paths 
 }
 
 // versionBumpsInTrees selects configured files changed only by a version increase.
-func versionBumpsInTrees(repo *gitx.Repo, before, after map[string]versionTreeEntry, paths []string, targets map[string][]version.Target) ([]string, error) {
+func versionBumpsInTrees(repo *gitx.Repo, before, after map[string]gitx.TreeEntry, paths []string, targets map[string][]version.Target) ([]string, error) {
 	var bumped []string
 	for _, file := range paths {
 		key := path.Clean(file)

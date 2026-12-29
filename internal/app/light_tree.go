@@ -184,19 +184,19 @@ func baseFile(repo *gitx.Repo, tree, path string) (mode, blob string, content []
 	if err != nil {
 		return "", "", nil, fmt.Errorf("reading %s in the staged tree: %w", path, err)
 	}
-	header, name, ok := strings.Cut(strings.TrimSuffix(out, "\x00"), "\t")
-	fields := strings.Fields(header)
-	if !ok || name != path || len(fields) != 3 {
+	entries, err := gitx.TreeEntries(out)
+	if err != nil || len(entries) != 1 || entries[0].Path != path {
 		return "", "", nil, fmt.Errorf("%s is not in the staged tree", path)
 	}
-	if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+	entry := entries[0]
+	if entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755") {
 		return "", "", nil, fmt.Errorf("%s is not a regular file in the staged tree", path)
 	}
-	data, err := repo.Git("cat-file", "blob", fields[2])
+	data, err := repo.Git("cat-file", "blob", entry.OID)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("reading %s in the staged tree: %w", path, err)
 	}
-	return fields[0], fields[2], []byte(data), nil
+	return entry.Mode, entry.OID, []byte(data), nil
 }
 
 // writeBlob stores content as it is, with no filter: it comes from a blob.

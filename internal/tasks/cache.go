@@ -88,7 +88,7 @@ func (r *Runner) skipsByCache(name string, t *config.Task) bool {
 // cacheProbe checks whether a task could be skipped without reporting or
 // recording a cache hit. Admission checks use it before the task starts.
 func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *config.Task) (bool, error) {
-	if t == nil || !r.skipsByCache(name, t) || hasInstallInGraph(r.Config, name) {
+	if t == nil || !r.skipsByCache(name, t) || r.Config.HasInstallInGraph(name) {
 		return false, nil
 	}
 	key, err := r.cacheKey(ctx, name, args)

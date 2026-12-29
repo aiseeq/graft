@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	akitproc "github.com/aiseeq/akit/v2/proc"
+
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
@@ -211,12 +213,12 @@ func TestReadyArgs(t *testing.T) {
 // TestUnifiedPath: the container's cgroup is the 0:: line; a host on cgroup
 // v1 has none, which is no error.
 func TestUnifiedPath(t *testing.T) {
-	got, err := unifiedPath("0::/system.slice/docker-c2.scope\n")
-	if err != nil || got != "/system.slice/docker-c2.scope" {
-		t.Errorf("v2: %q, %v", got, err)
+	got := akitproc.ParseCgroup("0::/system.slice/docker-c2.scope\n")
+	if got != "/system.slice/docker-c2.scope" {
+		t.Errorf("v2: %q", got)
 	}
-	if _, err := unifiedPath("12:memory:/docker/c2\n1:name=systemd:/docker/c2\n"); !errors.Is(err, ErrNoCgroup) {
-		t.Errorf("v1: %v", err)
+	if got := akitproc.ParseCgroup("12:memory:/docker/c2\n1:name=systemd:/docker/c2\n"); got != "" {
+		t.Errorf("v1: %q", got)
 	}
 }
 

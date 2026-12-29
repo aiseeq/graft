@@ -286,7 +286,7 @@ func versionPortStillPresent(repo *gitx.Repo, port, prev string, targets map[str
 			continue
 		}
 		changed++
-		if treeEntriesEqual(base[file], base[file] != (versionTreeEntry{}), current[file], current[file] != (versionTreeEntry{})) {
+		if treeEntriesEqual(base[file], base[file] != (gitx.TreeEntry{}), current[file], current[file] != (gitx.TreeEntry{})) {
 			return false, nil
 		}
 	}
@@ -972,17 +972,17 @@ func versionPortHasBinaryDelta(repo *gitx.Repo, groupFiles map[string]bool, prev
 		if !beforeOK {
 			continue
 		}
-		if before.mode != after.mode {
+		if before.Mode != after.Mode {
 			return true, nil
 		}
-		if before.oid == after.oid {
+		if before.OID == after.OID {
 			continue
 		}
-		for _, entry := range []versionTreeEntry{before, after} {
-			if entry.kind != "blob" || entry.oid == "" {
+		for _, entry := range []gitx.TreeEntry{before, after} {
+			if entry.Type != "blob" || entry.OID == "" {
 				continue
 			}
-			blob, err := repo.Git("cat-file", "blob", entry.oid)
+			blob, err := repo.Git("cat-file", "blob", entry.OID)
 			if err != nil {
 				return false, err
 			}
@@ -1108,10 +1108,10 @@ func normalizedVersionLines(repo *gitx.Repo, rev, file string, targets []version
 		return nil, err
 	}
 	entry, ok := tree[file]
-	if !ok || entry.kind != "blob" {
+	if !ok || entry.Type != "blob" {
 		return nil, nil
 	}
-	content, err := readBlob(repo, nil, entry.oid)
+	content, err := readBlob(repo, nil, entry.OID)
 	if err != nil {
 		return nil, err
 	}
@@ -1208,7 +1208,7 @@ func mergeVersionPortConflict(repo *gitx.Repo, env []string, ontoTree, commit, m
 	return ontoTree, true, nil
 }
 
-func mergeVersionPortClean(repo *gitx.Repo, env []string, commit, mergeBase, mergedID string, merged, onto map[string]versionTreeEntry, targets map[string][]version.Target) (string, bool, error) {
+func mergeVersionPortClean(repo *gitx.Repo, env []string, commit, mergeBase, mergedID string, merged, onto map[string]gitx.TreeEntry, targets map[string][]version.Target) (string, bool, error) {
 	equal, err := treesEqualExceptVersionEnv(repo, onto, merged, targets, env)
 	if err != nil {
 		return "", false, err
@@ -1241,7 +1241,7 @@ func mergeVersionPortClean(repo *gitx.Repo, env []string, commit, mergeBase, mer
 	return mergedID, false, nil
 }
 
-func treesEqualOutsideVersionFiles(repo *gitx.Repo, env []string, a, b map[string]versionTreeEntry, targets map[string][]version.Target) (bool, error) {
+func treesEqualOutsideVersionFiles(repo *gitx.Repo, env []string, a, b map[string]gitx.TreeEntry, targets map[string][]version.Target) (bool, error) {
 	moduleFiles, err := versionPortModuleFilesCanDiffer(repo, env, a, b)
 	if err != nil || !moduleFiles {
 		return false, err
@@ -1250,36 +1250,36 @@ func treesEqualOutsideVersionFiles(repo *gitx.Repo, env []string, a, b map[strin
 		if len(targets[file]) > 0 || moduleFiles && (file == "go.mod" || file == "go.sum") {
 			continue
 		}
-		if !treeEntriesEqual(a[file], a[file] != (versionTreeEntry{}), b[file], b[file] != (versionTreeEntry{})) {
+		if !treeEntriesEqual(a[file], a[file] != (gitx.TreeEntry{}), b[file], b[file] != (gitx.TreeEntry{})) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
 
-func allVersionTargetsExist(tree map[string]versionTreeEntry, targets map[string][]version.Target) bool {
+func allVersionTargetsExist(tree map[string]gitx.TreeEntry, targets map[string][]version.Target) bool {
 	for file := range targets {
 		entry, ok := tree[file]
-		if !ok || entry.kind != "blob" {
+		if !ok || entry.Type != "blob" {
 			return false
 		}
 	}
 	return true
 }
 
-func versionTargetsEqual(repo *gitx.Repo, env []string, a, b map[string]versionTreeEntry, targets map[string][]version.Target) (bool, error) {
+func versionTargetsEqual(repo *gitx.Repo, env []string, a, b map[string]gitx.TreeEntry, targets map[string][]version.Target) (bool, error) {
 	blob := func(oid string) (string, error) { return readBlob(repo, env, oid) }
 	for file, ts := range targets {
 		aa, aok := a[file]
 		bb, bok := b[file]
-		if !aok || !bok || aa.kind != "blob" || bb.kind != "blob" || aa.mode != bb.mode {
+		if !aok || !bok || aa.Type != "blob" || bb.Type != "blob" || aa.Mode != bb.Mode {
 			return false, nil
 		}
-		ac, err := blob(aa.oid)
+		ac, err := blob(aa.OID)
 		if err != nil {
 			return false, fmt.Errorf("reading version target %q: %w", file, err)
 		}
-		bc, err := blob(bb.oid)
+		bc, err := blob(bb.OID)
 		if err != nil {
 			return false, fmt.Errorf("reading version target %q: %w", file, err)
 		}
@@ -1301,7 +1301,7 @@ func versionTargetsEqual(repo *gitx.Repo, env []string, a, b map[string]versionT
 	return true, nil
 }
 
-func unionTreePaths(a, b map[string]versionTreeEntry) map[string]bool {
+func unionTreePaths(a, b map[string]gitx.TreeEntry) map[string]bool {
 	out := map[string]bool{}
 	for p := range a {
 		out[p] = true
@@ -1312,11 +1312,11 @@ func unionTreePaths(a, b map[string]versionTreeEntry) map[string]bool {
 	return out
 }
 
-func treeEntriesEqual(a versionTreeEntry, aok bool, b versionTreeEntry, bok bool) bool {
+func treeEntriesEqual(a gitx.TreeEntry, aok bool, b gitx.TreeEntry, bok bool) bool {
 	return aok == bok && (!aok || a == b)
 }
 
-func treesEqualExceptVersionEnv(repo *gitx.Repo, a, b map[string]versionTreeEntry, targets map[string][]version.Target, env []string) (bool, error) {
+func treesEqualExceptVersionEnv(repo *gitx.Repo, a, b map[string]gitx.TreeEntry, targets map[string][]version.Target, env []string) (bool, error) {
 	blob := func(oid string) (string, error) { return readBlob(repo, env, oid) }
 	moduleFiles, err := versionPortModuleBlobsCanDiffer(blob, a, b)
 	if err != nil || !moduleFiles {
@@ -1328,7 +1328,7 @@ func treesEqualExceptVersionEnv(repo *gitx.Repo, a, b map[string]versionTreeEntr
 		if treeEntriesEqual(aa, aok, bb, bok) {
 			continue
 		}
-		if !aok || !bok || aa.kind != "blob" || bb.kind != "blob" || aa.mode != bb.mode || (len(targets[file]) == 0 && !(moduleFiles && (file == "go.mod" || file == "go.sum"))) {
+		if !aok || !bok || aa.Type != "blob" || bb.Type != "blob" || aa.Mode != bb.Mode || (len(targets[file]) == 0 && !(moduleFiles && (file == "go.mod" || file == "go.sum"))) {
 			return false, nil
 		}
 		if len(targets[file]) == 0 {
@@ -1345,12 +1345,12 @@ func treesEqualExceptVersionEnv(repo *gitx.Repo, a, b map[string]versionTreeEntr
 	return true, nil
 }
 
-func versionTargetBlobsEqual(blob func(oid string) (string, error), file string, a, b versionTreeEntry, targets []version.Target) (bool, error) {
-	ac, err := blob(a.oid)
+func versionTargetBlobsEqual(blob func(oid string) (string, error), file string, a, b gitx.TreeEntry, targets []version.Target) (bool, error) {
+	ac, err := blob(a.OID)
 	if err != nil {
 		return false, fmt.Errorf("reading version-target blob %q: %w", file, err)
 	}
-	bc, err := blob(b.oid)
+	bc, err := blob(b.OID)
 	if err != nil {
 		return false, fmt.Errorf("reading version-target blob %q: %w", file, err)
 	}
@@ -1371,12 +1371,12 @@ func versionTargetBlobsEqual(blob func(oid string) (string, error), file string,
 
 type versionPortModuleUpgrade struct{ before, after string }
 
-func versionPortModuleFilesCanDiffer(repo *gitx.Repo, env []string, a, b map[string]versionTreeEntry) (bool, error) {
+func versionPortModuleFilesCanDiffer(repo *gitx.Repo, env []string, a, b map[string]gitx.TreeEntry) (bool, error) {
 	blob := func(oid string) (string, error) { return readBlob(repo, env, oid) }
 	return versionPortModuleBlobsCanDiffer(blob, a, b)
 }
 
-func versionPortModuleBlobsCanDiffer(blob func(oid string) (string, error), a, b map[string]versionTreeEntry) (bool, error) {
+func versionPortModuleBlobsCanDiffer(blob func(oid string) (string, error), a, b map[string]gitx.TreeEntry) (bool, error) {
 	upgrades, ok, err := versionPortGoModUpgrades(blob, a, b)
 	if err != nil || !ok {
 		return false, err
@@ -1384,20 +1384,20 @@ func versionPortModuleBlobsCanDiffer(blob func(oid string) (string, error), a, b
 	return versionPortGoSumMatches(blob, a, b, upgrades)
 }
 
-func versionPortGoModUpgrades(blob func(oid string) (string, error), a, b map[string]versionTreeEntry) (map[string]versionPortModuleUpgrade, bool, error) {
+func versionPortGoModUpgrades(blob func(oid string) (string, error), a, b map[string]gitx.TreeEntry) (map[string]versionPortModuleUpgrade, bool, error) {
 	modA, modAOK := a["go.mod"]
 	modB, modBOK := b["go.mod"]
 	if treeEntriesEqual(modA, modAOK, modB, modBOK) {
 		return map[string]versionPortModuleUpgrade{}, true, nil
 	}
-	if !modAOK || !modBOK || modA.kind != "blob" || modB.kind != "blob" || modA.mode != modB.mode {
+	if !modAOK || !modBOK || modA.Type != "blob" || modB.Type != "blob" || modA.Mode != modB.Mode {
 		return nil, false, nil
 	}
-	before, err := blob(modA.oid)
+	before, err := blob(modA.OID)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading replay go.mod: %w", err)
 	}
-	after, err := blob(modB.oid)
+	after, err := blob(modB.OID)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading replay go.mod: %w", err)
 	}
@@ -1408,18 +1408,18 @@ func versionPortGoModUpgrades(blob func(oid string) (string, error), a, b map[st
 	return upgrades, ok && len(upgrades) > 0, nil
 }
 
-func versionPortGoSumMatches(blob func(oid string) (string, error), a, b map[string]versionTreeEntry, upgrades map[string]versionPortModuleUpgrade) (bool, error) {
+func versionPortGoSumMatches(blob func(oid string) (string, error), a, b map[string]gitx.TreeEntry, upgrades map[string]versionPortModuleUpgrade) (bool, error) {
 	sumA, sumAOK := a["go.sum"]
 	sumB, sumBOK := b["go.sum"]
 	if !treeEntriesEqual(sumA, sumAOK, sumB, sumBOK) {
-		if !sumAOK || !sumBOK || sumA.kind != "blob" || sumB.kind != "blob" || sumA.mode != sumB.mode || len(upgrades) == 0 {
+		if !sumAOK || !sumBOK || sumA.Type != "blob" || sumB.Type != "blob" || sumA.Mode != sumB.Mode || len(upgrades) == 0 {
 			return false, nil
 		}
-		before, err := blob(sumA.oid)
+		before, err := blob(sumA.OID)
 		if err != nil {
 			return false, fmt.Errorf("reading replay go.sum: %w", err)
 		}
-		after, err := blob(sumB.oid)
+		after, err := blob(sumB.OID)
 		if err != nil {
 			return false, fmt.Errorf("reading replay go.sum: %w", err)
 		}

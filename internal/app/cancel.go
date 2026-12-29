@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"golang.org/x/sys/unix"
 
 	"github.com/aiseeq/graft/v2/internal/deploystate"
@@ -137,7 +138,7 @@ func graftRuns() ([]*graftRun, error) {
 			continue
 		}
 		run, err := readGraftRun(pid)
-		if proc.Gone(err) || errors.Is(err, errNoRun) {
+		if akitproc.Gone(err) || errors.Is(err, errNoRun) {
 			continue
 		}
 		if err != nil {
@@ -217,7 +218,7 @@ func (a *App) cancelRun(ctx context.Context, pid int) error {
 	}
 	defer unix.Close(fd)
 	run, err := readGraftRun(pid)
-	if proc.Gone(err) || errors.Is(err, errNoRun) {
+	if akitproc.Gone(err) || errors.Is(err, errNoRun) {
 		return fmt.Errorf("%d: %w", pid, errNoRun)
 	}
 	if err != nil {
@@ -343,7 +344,7 @@ func startedBy(pid int, own map[int]bool) (bool, error) {
 			return true, nil
 		}
 		stat, err := proc.ReadProcessStat(pid)
-		if err != nil && !proc.Gone(err) {
+		if err != nil && !akitproc.Gone(err) {
 			return false, err
 		}
 		pid = stat.Parent

@@ -29,8 +29,8 @@ func TestInstallGateGraphFindsDepsAndNestedTasks(t *testing.T) {
 		"root":   {Deps: []string{"plain", "middle"}},
 	}}
 	for name, want := range map[string]bool{"root": true, "middle": true, "leaf": true, "plain": false, "unknown": false} {
-		if got := hasInstallInGraph(cfg, name); got != want {
-			t.Errorf("hasInstallInGraph(%q) = %v, want %v", name, got, want)
+		if got := cfg.HasInstallInGraph(name); got != want {
+			t.Errorf("HasInstallInGraph(%q) = %v, want %v", name, got, want)
 		}
 	}
 }

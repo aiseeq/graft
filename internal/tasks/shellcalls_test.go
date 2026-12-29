@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -398,5 +399,47 @@ func TestShellCallFindsItsFile(t *testing.T) {
 				t.Fatalf("boundStep = %q, want %s", got, test.want)
 			}
 		})
+	}
+}
+
+func TestShellTextAfterPlusC(t *testing.T) {
+	got := readShellArgs("bash", []string{"+c", "printf hello"})
+	if got.from != shellRunsText || got.script != "printf hello" {
+		t.Fatalf("readShellArgs = %#v", got)
+	}
+}
+
+func TestShellOptionsEndAtScript(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		from   int
+		unread bool
+	}{
+		{[]string{"-n", "x.sh", "--foo"}, shellRunsNothing, false},
+		{[]string{"x.sh", "--foo"}, shellRunsFile, false},
+		{[]string{"--foo", "x.sh"}, shellRunsNothing, true},
+	} {
+		got := readShellArgs("bash", tc.args)
+		if got.from != tc.from || (got.unread != "") != tc.unread {
+			t.Errorf("readShellArgs(%q) = %#v", tc.args, got)
+		}
+	}
+}
+
+func TestFishScriptAndOptions(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		from   int
+		script string
+		params []string
+	}{
+		{[]string{"f.fish", "--foo"}, shellRunsFile, "f.fish", []string{"--foo"}},
+		{[]string{"-n", "f.fish"}, shellRunsNothing, "", nil},
+		{[]string{"-c", "текст"}, shellRunsText, "текст", nil},
+	} {
+		got := readShellArgs("fish", tc.args)
+		if got.from != tc.from || got.script != tc.script || !slices.Equal(got.params, tc.params) {
+			t.Errorf("readShellArgs(%q) = %#v", tc.args, got)
+		}
 	}
 }

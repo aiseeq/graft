@@ -1176,6 +1176,7 @@ func (o *shellOptions) set(shell, arg string) (words int, ok bool) {
 // readShellArgs reads the arguments of a shell as the shell does: the options
 // with their values, then the script or, after -c, its text.
 func readShellArgs(shell string, args []string) shellRun {
+	original := args
 	var run shellRun
 	var options shellOptions
 	for len(args) > 0 && len(args[0]) > 1 && (args[0][0] == '-' || args[0][0] == '+') && args[0] != "--" {
@@ -1200,13 +1201,26 @@ func readShellArgs(shell string, args []string) shellRun {
 		}
 		args = args[min(words, len(args)):]
 	}
-	if len(args) > 0 && (args[0] == "--" || args[0] == "-") {
-		args = args[1:]
-	}
 	if !options.interactive {
 		run.rcFile = ""
 	}
-	options.operands(&run, args)
+	if shell == "ksh" || shell == "fish" {
+		// The shared option reader misreads ksh's pipefail and fish's script options.
+		if len(args) > 0 && (args[0] == "--" || args[0] == "-") {
+			args = args[1:]
+		}
+		options.operands(&run, args)
+		return run
+	}
+	source, index, script := shellcmd.ShellScript(shell, original)
+	switch source {
+	case shellcmd.ScriptText:
+		run.from, run.script, run.params = shellRunsText, script, original[index+1:]
+	case shellcmd.ScriptFile:
+		run.from, run.script, run.params = shellRunsFile, script, original[index+1:]
+	case shellcmd.ScriptStdin:
+		run.from, run.params = shellRunsInput, original[index:]
+	}
 	return run
 }
 

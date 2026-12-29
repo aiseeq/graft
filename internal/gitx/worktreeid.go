@@ -107,16 +107,12 @@ func (r *Repo) headEntries(head string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	for rec := range strings.SplitSeq(out, "\x00") {
-		meta, path, found := strings.Cut(rec, "\t")
-		if !found {
-			continue
-		}
-		f := strings.Fields(meta) // mode type object
-		if len(f) != 3 {
-			return nil, fmt.Errorf("git ls-tree: unexpected line %q", rec)
-		}
-		entries[path] = f[0] + " " + f[2]
+	tree, err := TreeEntries(out)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range tree {
+		entries[entry.Path] = entry.Mode + " " + entry.OID
 	}
 	return entries, nil
 }
