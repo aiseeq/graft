@@ -150,8 +150,12 @@ func loadsGoWork(words []string) bool {
 	return true
 }
 
+func isMutGroup(command []string) bool {
+	return len(command) >= 2 && filepath.Base(command[0]) == "mut" && slices.ContainsFunc(command, func(word string) bool { return word == "--group" || strings.HasPrefix(word, "--group=") })
+}
+
 func mutLoadsGoWork(words, command []string) (handled, result bool) {
-	if len(command) < 2 || filepath.Base(command[0]) != "mut" || !slices.ContainsFunc(command, func(word string) bool { return word == "--group" || strings.HasPrefix(word, "--group=") }) {
+	if !isMutGroup(command) {
 		return false, false
 	}
 	return true, !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--chdir") })

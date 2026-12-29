@@ -16,6 +16,14 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
+// A linked parent keeps the script itself here even when its text can go.
+func linkedScripts(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "scripts")
+	writeTestLink(t, t.TempDir(), dir)
+	return dir
+}
+
 const hintWords = "given as text, the script goes to hostA"
 
 // hintLines places argv as a heavy exec and returns what graft says of it: the
@@ -52,7 +60,7 @@ const goodScript = "#!/usr/bin/env bash\nset -u\nw=$(mktemp -d)\ngo vet ./... > 
 // script's text and goes to the host.
 func TestScriptTextHint(t *testing.T) {
 	p := newPCFirst(t)
-	out := t.TempDir()
+	out := linkedScripts(t)
 	plain, odd := filepath.Join(out, "check.sh"), filepath.Join(out, "it's a \"$dir\"", "x y.sh")
 	short, withOption := filepath.Join(out, "sh-option"), filepath.Join(out, "sed.sh")
 	build := filepath.Join(out, "build.sh")
@@ -120,7 +128,7 @@ func runPrinted(t *testing.T, command string) []string {
 // that would keep the command here, and nothing when it is not.
 func TestScriptTextHintLocal(t *testing.T) {
 	p := newPCFirst(t)
-	outside := filepath.Join(t.TempDir(), "check.sh")
+	outside := filepath.Join(linkedScripts(t), "check.sh")
 	writeTestFile(t, outside, goodScript)
 	writeTestFile(t, filepath.Join(p.root, "check.sh"), goodScript)
 	t.Setenv(HeavyEnv, "local")
@@ -148,7 +156,7 @@ func TestScriptTextNoHint(t *testing.T) {
 	writeTestFile(t, filepath.Join(bin, "hometool"), "#!/bin/sh\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	p := newPCFirst(t)
-	out := t.TempDir()
+	out := linkedScripts(t)
 	for name, text := range map[string]string{
 		"a file beside it by $0":          "cat \"$(dirname \"$0\")/data\"\n",
 		"a file beside it by BASH_SOURCE": "cd \"${BASH_SOURCE[0]%/*}\" && cat data\n",
@@ -260,7 +268,7 @@ func TestScriptTextNoHint(t *testing.T) {
 // from then on, and graft does not name it again.
 func TestScriptTextHintRemembered(t *testing.T) {
 	p := newPCFirst(t)
-	script := filepath.Join(t.TempDir(), "check.sh")
+	script := filepath.Join(linkedScripts(t), "check.sh")
 	writeTestFile(t, script, goodScript)
 	_, command := hintLines(t, p, func(r *Runner) {
 		text := config.Step{Argv: []string{"bash", "-c", strings.TrimRight(goodScript, "\n")}}

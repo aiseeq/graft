@@ -455,7 +455,7 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 
 // hostCommand is words, run's and its env's, with cmd's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
-func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool, glintArgs, worktreeLinkArgs []string) *exec.Cmd {
+func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool, glintArgs, worktreeLinkArgs, outsideGuard []string) *exec.Cmd {
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
 	guardGlint := glintCheckNoOutput(cmd.Args, nil)
 	if wrapWrites {
@@ -475,6 +475,7 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		words = append(words, "sh", "-c", hostWorktreeLinksScript, "graft-worktree-links")
 		words = append(words, worktreeLinkArgs...)
 	}
+	words = append(words, outsideGuard...)
 	files := r.hostFileWords(t, cmd)
 	reportWords, report := hostReportWords(t, cmd)
 	words = append(append(words, files...), reportWords...)
@@ -488,7 +489,7 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
-	checksInput := guardGlint || len(worktreeLinkArgs) > 0 || files != nil
+	checksInput := outsideGuard != nil || guardGlint || len(worktreeLinkArgs) > 0 || files != nil
 	if wrapWrites || detectGit || checksInput || report != nil || r.goChecks != nil {
 		if r.hostLists == nil {
 			r.hostLists = map[*exec.Cmd]*hostWrites{}

@@ -107,13 +107,17 @@ func (r *Runner) boundTask(t *config.Task, dir string, args []string) string {
 // of worktree.link that links out of the tree: on the host it leads nowhere
 // (node_modules linked from the main tree), while go finds its modules there.
 func (r *Runner) hostStepHere(s config.Step, dir string, args []string, t *config.Task) string {
-	if why := r.boundStep(s, dir, args); why != "" {
+	scan := newScriptScan(r)
+	if why := scan.boundStep(s, dir, args); why != "" {
 		return why
 	}
-	if s.Task != "" || len(s.Argv) > 0 && filepath.Base(s.Argv[0]) == "go" && !goRuns(s.Argv) {
+	if s.Task != "" {
 		return ""
 	}
-	why, err := r.boundEnv(s, dir, args, t)
+	if len(s.Argv) > 0 && filepath.Base(s.Argv[0]) == "go" && !goRuns(s.Argv) {
+		return scan.planInputs(s, t)
+	}
+	why, err := scan.boundEnv(s, dir, args, t)
 	if err != nil {
 		return stepName(s) + ": " + err.Error()
 	}
@@ -129,12 +133,21 @@ func (r *Runner) hostStepHere(s config.Step, dir string, args []string, t *confi
 	case len(targets) > 0 && worktreeLinkEnvSet(t):
 		return stepName(s) + ": " + pcTreesEnv + " is already set"
 	}
-	return ""
+	return scan.planInputs(s, t)
 }
 
 // boundStep is why step s, run in dir with args for {args}, needs this
 // machine, "" when it may run on the user's host.
 func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
+	scan := newScriptScan(r)
+	if why := scan.boundStep(s, dir, args); why != "" {
+		return why
+	}
+	return scan.planInputs(s, nil)
+}
+
+func (scan *scriptScan) boundStep(s config.Step, dir string, args []string) string {
+	scan.name = stepName(s)
 	switch {
 	case s.Task != "":
 		return ""
@@ -143,29 +156,30 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	case s.ServiceAction != "":
 		return "service steps run on this machine"
 	case s.Shell != "":
-		if why := r.boundShellText(stepName(s), s.Shell); why != "" {
+		if why := scan.boundShellText(stepName(s), s.Shell); why != "" {
 			return why
 		}
 		text, err := envs.ShellArgs(s.Shell, args, nil)
 		if err != nil {
 			return stepName(s) + " refuses its arguments: " + err.Error()
 		}
-		return r.boundShell(stepName(s), text, dir)
+		return scan.step(text, dir)
 	case len(s.Argv) == 0:
 		return ""
 	}
 	argv := append([]string{s.Argv[0]}, expandArgs(s.Argv[1:], args)...)
 	name := stepName(config.Step{Argv: argv, Source: s.Source})
-	if why := r.boundCommand(name, argv, dir); why != "" {
+	scan.name = name
+	if why := scan.boundCommand(name, argv, dir); why != "" {
 		return why
 	}
 	// Arguments are scanned as shell words, as in the original conservative
 	// bound check: wrappers, inline code and commands embedded in arguments
 	// can still run machine-bound programs.
-	if why := r.boundWordsOf(name, argvCode(argv), argvCode(argvWithoutAddresses(argv))); why != "" {
+	if why := scan.boundWordsOf(name, argvCode(argv), argvCode(argvWithoutAddresses(argv))); why != "" {
 		return why
 	}
-	return r.boundScript(name, argv, dir)
+	return scan.step(envs.QuoteArgs(argv), dir)
 }
 
 // containerHere is why step s, run in dir with args for {args}, starts a
@@ -190,7 +204,8 @@ func (r *Runner) listedProgram(argv0 string) bool {
 }
 
 // boundCommand is why argv's own program keeps the step here.
-func (r *Runner) boundCommand(name string, argv []string, dir string) string {
+func (scan *scriptScan) boundCommand(name string, argv []string, dir string) string {
+	r := scan.r
 	base := filepath.Base(argv[0])
 	if why := r.machineCommandReason(base); why != "" {
 		return name + " runs " + base + ": " + why
@@ -204,7 +219,7 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 	}
 	if strings.ContainsRune(argv[0], filepath.Separator) {
 		if outside := outsideTree(r.Root, path); outside != "" {
-			return name + " names " + outside + ", outside the work tree, which the host does not have"
+			return scan.input(outside)
 		}
 	}
 	home, err := os.UserHomeDir()
@@ -329,7 +344,8 @@ var pathInWord = regexp.MustCompile(`^(?:-[A-Za-z]|@)`)
 
 // boundEnv is why the environment of task t keeps step s here when the step runs
 // a program of go_run.remote.
-func (r *Runner) boundEnv(s config.Step, dir string, args []string, t *config.Task) (string, error) {
+func (sctx *scriptScan) boundEnv(s config.Step, dir string, args []string, t *config.Task) (string, error) {
+	r := sctx.r
 	if len(r.Config.GoRun.Remote) == 0 || t == nil || len(t.Env) == 0 {
 		return "", nil
 	}
@@ -341,7 +357,7 @@ func (r *Runner) boundEnv(s config.Step, dir string, args []string, t *config.Ta
 		}
 	}
 	// boundStep has read the step without the environment.
-	scan := &scriptScan{r: r, name: stepName(s), seen: map[string]bool{}, env: t.Env}
+	scan := &scriptScan{r: r, name: stepName(s), seen: map[string]bool{}, env: t.Env, inputs: sctx.inputs}
 	if why := scan.step(text, dir); why != "" || !scan.namedGo {
 		return why, nil
 	}
@@ -350,7 +366,7 @@ func (r *Runner) boundEnv(s config.Step, dir string, args []string, t *config.Ta
 		if err != nil {
 			return "", err
 		}
-		if why := r.boundInputs("env "+name, value, workDirs{dirs: []string{dir}}); why != "" {
+		if why := scan.boundInputs("env "+name, value, workDirs{dirs: []string{dir}}); why != "" {
 			return why, nil
 		}
 	}
@@ -360,7 +376,7 @@ func (r *Runner) boundEnv(s config.Step, dir string, args []string, t *config.Ta
 // boundInputs is why the text around a program of go_run.remote keeps it here:
 // an address of this machine, or a path up from the tree in a flag, a variable
 // or a redirection. Of any other command graft knows what it may need.
-func (r *Runner) boundInputs(name, text string, dirs workDirs) string {
+func (scan *scriptScan) boundInputs(name, text string, dirs workDirs) string {
 	if address := thisMachine.FindString(text); address != "" {
 		return name + " names " + address + ", a service of this machine"
 	}
@@ -372,12 +388,9 @@ func (r *Runner) boundInputs(name, text string, dirs workDirs) string {
 		if strings.Contains(path, "$") {
 			return name + " names " + word + ", which may be outside the work tree"
 		}
-		for _, dir := range dirs.dirs {
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(dir, path)
-			}
-			if outsideTree(r.Root, path) != "" {
-				return name + " names " + word + ", outside the work tree, which the host does not have"
+		for _, abs := range dirs.paths(path) {
+			if outsideTree(scan.r.Root, abs) != "" {
+				scan.reference(name, word, abs)
 			}
 		}
 	}
@@ -514,9 +527,9 @@ func readHead(path string) (data []byte, err error) {
 }
 
 // boundShellText is why the words of shell text keep it here.
-func (r *Runner) boundShellText(name, text string) string {
+func (scan *scriptScan) boundShellText(name, text string) string {
 	code := shellCode(text)
-	return r.boundWordsOf(name, code, withoutAddresses(code))
+	return scan.boundWordsOf(name, code, withoutAddresses(code))
 }
 
 // boundWordsOf is why the words of a text of any language, its comments taken
@@ -524,17 +537,17 @@ func (r *Runner) boundShellText(name, text string) string {
 // path outside the tree or the home directory. paths is the text to look for
 // paths in. The names of ownPrograms are words of a language or of a path too:
 // only a command graft reads counts for them.
-func (r *Runner) boundWordsOf(name, text, paths string) string {
+func (scan *scriptScan) boundWordsOf(name, text, paths string) string {
 	for word := range strings.FieldsFuncSeq(text, shellDelimiter) {
 		command := filepath.Base(word)
 		if slices.Contains(ownPrograms, command) || word != command && !filepath.IsAbs(word) {
 			continue
 		}
-		if why := r.machineCommandReason(command); why != "" {
+		if why := scan.r.machineCommandReason(command); why != "" {
 			return name + " runs " + command + ": " + why
 		}
 	}
-	return r.boundTextReferences(name, text, paths)
+	return scan.boundTextReferences(name, text, paths)
 }
 
 // argvCode is the words of a step without the comments in them.
@@ -548,7 +561,8 @@ func argvCode(argv []string) string {
 
 // boundTextReferences is why a name of .git or the home directory in text, or of
 // a path in paths, which is text without what only looks as one, keeps it here.
-func (r *Runner) boundTextReferences(name, text, paths string) string {
+func (scan *scriptScan) boundTextReferences(name, text, paths string) string {
+	r := scan.r
 	if !r.hostHasGit() && (r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0) && shellGit.MatchString(text) {
 		return name + " names .git, which the host's copy of the tree does not have"
 	}
@@ -557,7 +571,7 @@ func (r *Runner) boundTextReferences(name, text, paths string) string {
 	}
 	for _, m := range shellPath.FindAllStringSubmatch(paths, -1) {
 		if outside := outsideTree(r.Root, m[1]); outside != "" {
-			return name + " names " + outside + ", outside the work tree, which the host does not have"
+			scan.reference(name, outside, outside)
 		}
 	}
 	return ""

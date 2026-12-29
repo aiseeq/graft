@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,7 +21,11 @@ func TestExecScriptTextHint(t *testing.T) {
 		yamlQuote(filepath.Join(state, "tree-run.sh"))+", --tree, '{root}', --], threads: 8, when: always}\n")
 	writeFile(t, filepath.Join(state, "tree-run.sh"), `echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\nshift 3\nexec \"$@\"\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
-	script := filepath.Join(t.TempDir(), "a check.sh")
+	linked := filepath.Join(t.TempDir(), "scripts")
+	if err := os.Symlink(t.TempDir(), linked); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(linked, "a check.sh")
 	writeFile(t, script, "echo \"ran heavy=$GRAFT_HEAVY\"\n")
 
 	const hint = "graft: exec: given as text, the script goes to pc;"

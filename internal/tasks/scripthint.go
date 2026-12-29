@@ -23,16 +23,90 @@ const argumentLimit = 32*4096 - 1
 // textShells run a script given as a text the way they run its file.
 var textShells = []string{"sh", "bash", "dash"}
 
-// hintScriptText prints the command that runs on the host when nothing but the
-// place of its script, outside the work tree, keeps an exec here.
-func (r *Runner) hintScriptText(t *config.Task, dir string) {
-	if command := r.scriptTextCommand(t, dir); command != "" {
-		fmt.Fprintf(r.Stderr, "graft: exec: given as text, the script goes to %s; keep its temporary files in mktemp -d and print its result, as the files it writes stay there: %s\n",
+// hintExec runs at placement, before admission. Each proposed command
+// must pass the same checks as an exec without --local.
+func (r *Runner) hintExec(t *config.Task, dir string) {
+	if len(t.Run) != 1 || len(t.Run[0].Argv) == 0 {
+		return
+	}
+	// adviseExecLocal already checked this command. A ready call with
+	// just the flag removed takes precedence over both rewrites.
+	if n := len(r.frames); ownExecLocal() && n > 0 && r.frames[n-1].localNeeds == "" {
+		return
+	}
+	if !r.keptHere(t, dir) {
+		return
+	}
+	if command := r.logCommand(t, dir); command != "" {
+		fmt.Fprintf(r.Stderr, "graft: exec: to run on %s and keep the log here: %s\n", r.remoteHeavy.Host, command)
+	} else if command := r.scriptTextCommand(t, dir); command != "" {
+		fmt.Fprintf(r.Stderr, "graft: exec: given as text, the script goes to %s; keep its temporary files in mktemp -d and print its result, as files outside the tree stay there: %s\n",
 			r.remoteHeavy.Host, command)
 	}
 }
 
-// scriptTextCommand is that command, "" when there is none.
+// QuoteArgs uses single quotes around words containing a newline.
+// Spell that byte separately so even a multiline script takes one line.
+func (r *Runner) execLine(argv []string) string {
+	return strings.ReplaceAll(r.ExecAgain+" -- "+envs.QuoteArgs(argv), "\n", `'$'\n''`)
+}
+
+// logCommand moves only the final stdout redirect of an unconditional
+// simple command. Earlier commands could also print, change directories
+// or skip the last command, leaving an existing log untouched.
+func (r *Runner) logCommand(t *config.Task, dir string) string {
+	args := t.Run[0].Argv
+	if len(args) != 3 || filepath.Base(args[0]) != "bash" || args[1] != "-c" {
+		return ""
+	}
+	tree, err := parseShell(args[2])
+	if err != nil || len(tree.file.Stmts) != 1 {
+		return ""
+	}
+	stmt := tree.file.Stmts[0]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || stmt.Background || stmt.Negated || stmt.Coprocess || len(call.Args) == 0 || len(stmt.Redirs) == 0 {
+		return ""
+	}
+	out := stmt.Redirs[0]
+	if out.Op != syntax.RdrOut || out.N != nil || offsetOf(out) < int(call.End().Offset()) {
+		return ""
+	}
+	// 2>&1 following >file must stay inside bash. Moving it to graft
+	// would mix graft's own diagnostics into the log.
+	if len(stmt.Redirs) > 2 || len(stmt.Redirs) == 2 && tree.source(stmt.Redirs[1]) != "2>&1" {
+		return ""
+	}
+	raw := tree.source(out.Word)
+	if strings.ContainsAny(raw, "$\x60*?[]{}\\\r\n") {
+		return ""
+	}
+	path := plainWord(raw)
+	abs := path
+	if !filepath.IsAbs(path) {
+		abs = filepath.Join(dir, path)
+	}
+	if outsideTree(r.Root, abs) == "" || strings.HasPrefix(path, "~") {
+		return ""
+	}
+	if info, err := os.Lstat(abs); err == nil && !info.Mode().IsRegular() || err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if info, err := os.Stat(filepath.Dir(abs)); err != nil || !info.IsDir() {
+		return ""
+	}
+	argv := slices.Clone(args)
+	argv[2] = strings.TrimSpace(args[2][:offsetOf(out)] + args[2][out.End().Offset():])
+	candidate := *t
+	candidate.Run = []config.Step{{Argv: argv}}
+	if r.keptHere(&candidate, dir) {
+		return ""
+	}
+	return r.execLine(argv) + " > " + envs.Quote(path)
+}
+
+// scriptTextCommand gives the shell its script as text when the file
+// itself cannot travel.
 func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 	if r.ExecAgain == "" {
 		return ""
@@ -44,6 +118,10 @@ func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 	path := script
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(dir, path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || outsideTree(r.Root, path) == "" || outsideGoKeeps(filepath.Base(path), false) || shellGit.MatchString(path) || outsideGoKeeps(filepath.Base(resolved), false) || shellGit.MatchString(resolved) {
+		return ""
 	}
 	text, ok := argumentText(path)
 	if !ok || needsOwnFile(text) || r.runsHomeProgram(text, dir) {
@@ -57,8 +135,8 @@ func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 	}
 	asText := *t
 	asText.Run = []config.Step{{Argv: argv}}
-	if r.keptHere(t, dir) && !r.keptHere(&asText, dir) {
-		return r.ExecAgain + " -- " + envs.QuoteArgs(shell) + ` -c "$(cat ` + envs.Quote(script) + `)"`
+	if !r.keptHere(&asText, dir) {
+		return strings.ReplaceAll(r.execLine(shell)+` -c "$(cat `+envs.Quote(script)+`)"`, "\n", `'$'\n''`)
 	}
 	return ""
 }
@@ -82,7 +160,7 @@ func shellScript(argv []string, dir string) (shell []string, script string) {
 		script = argv[0]
 	} else {
 		run := readShellArgs(filepath.Base(argv[0]), argv[1:])
-		if run.from != shellRunsFile {
+		if run.from != shellRunsFile || len(run.params) != 0 {
 			return nil, ""
 		}
 		shell, script = argv[:len(argv)-1], run.script
@@ -176,7 +254,7 @@ func (r *Runner) runsHomeProgram(text, dir string) bool {
 		return true
 	}
 	for i := range calls {
-		if r.boundCommand(calls[i].Name, append([]string{calls[i].Name}, calls[i].Args...), dir) != "" {
+		if newScriptScan(r).boundCommand(calls[i].Name, append([]string{calls[i].Name}, calls[i].Args...), dir) != "" {
 			return true
 		}
 	}
