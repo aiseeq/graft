@@ -69,3 +69,48 @@ func TestLocalWithoutNeedPrintsCall(t *testing.T) {
 		t.Errorf("nested exit %d\n%s", code, out)
 	}
 }
+
+func TestLogInsideShellHint(t *testing.T) {
+	f, state := userRemoteRootRepo(t, "  none:\n    run: ['true']\n")
+	f.env = append(f.env, "SAMPLE=ready")
+	writeFile(t, filepath.Join(f.work, "x", "check.sh"), "echo \"$SAMPLE\"\nexit 17\n")
+	log := filepath.Join(state, "run log")
+	for _, tc := range []struct {
+		text  string
+		count int
+	}{
+		{"cd x && sh check.sh > LOG 2>&1; rc=$?; tail -5 LOG; exit $rc", 1},
+		{"date; cat a.go > LOG; sh x/check.sh >> LOG", 2},
+		{"set -e; sh x/check.sh > LOG; echo unreachable", 1},
+	} {
+		text := strings.ReplaceAll(tc.text, "LOG", "'"+log+"'")
+		flags := []string{"exec", "--heavy", "--local", "--env", "SAMPLE", "--", "bash"}
+		prefix := "bash "
+		if !strings.Contains(text, "rc=") {
+			flags = append(flags, "-e")
+			prefix += "-e "
+		}
+		out, code := f.graft("", append(flags, "-o", "pipefail", "-c", text)...)
+		if code != 17 || !strings.Contains(out, "keep the log here: ") {
+			t.Fatalf("original exit %d\n%s", code, out)
+		}
+		_, hint, _ := strings.Cut(out, "keep the log here: ")
+		command, _, _ := strings.Cut(hint, "\n")
+		if strings.Count(command, "graft exec --heavy --env SAMPLE -- ") != tc.count || !strings.HasPrefix(command, prefix+"-o pipefail -c ") {
+			t.Fatalf("hint %s", command)
+		}
+		writeFile(t, log, "old")
+		out, code = f.exec(f.work, "", "bash", "-c", command)
+		got := readFile(t, log)
+		if code != 17 || !strings.Contains(out+got, "heavy, on pc") || !strings.Contains(got, "ready\n") || strings.Contains(got, "old") {
+			t.Errorf("%s: exit %d, log %q\n%s", command, code, got, out)
+		}
+	}
+	for _, text := range []string{"sh x/check.sh > LOG; sleep 0", "sh x/check.sh > LOG; sed -i s/x/x/ LOG", "sh x/check.sh > LOG; cat .git/config > LOG", "sh x/check.sh > LOG; echo $(sleep 0)"} {
+		// Keep the second command from actually running.
+		out, _ := f.graft("", "exec", "--heavy", "--", "bash", "-ec", strings.ReplaceAll(text, "LOG", "'"+log+"'"))
+		if strings.Contains(out, "keep the log here: ") {
+			t.Errorf("unexpected hint for %s\n%s", text, out)
+		}
+	}
+}

@@ -7,71 +7,36 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
-var scriptNeighbour = regexp.MustCompile(`\b(?:__file__|__dirname|__filename|import\s*\.\s*meta|require_relative)\b|\b(?:require|import|from)\s*\(?\s*["']\.\.?/|\bfrom\s+\.`)
-
-// Only literal read operations and direct references to positional
-// arguments are understood in languages we do not parse. In particular,
-// open with a computed mode is not evidence of a read.
-var otherRead = regexp.MustCompile(`\b(open|readFile(?:Sync)?|Path)\s*\(\s*(?:["']([^"'\n]+)["']|(sys|process)\.argv\[(\d+)\])\s*(\)\.read_|\)|,\s*["']r[bt]?["']\s*\)|,)`)
-var otherWrite = regexp.MustCompile(`(?i)\b(?:write\w*|appendFile\w*|createWriteStream|rename\w*|unlink\w*|truncate\w*|remove|copyFile\w*)\s*\(|\bopen\s*\([^\n)]*,\s*['"][^'"]*[wax+]`)
+// In other languages collect named inputs only. A failed read or a
+// write beside one of them is handled by the host wrapper.
+var literalRead = regexp.MustCompile(`\b(?:open|readFile(?:Sync)?|Path)\s*\(\s*["']([^"'\n]+)["']`)
 
 func (s *scriptScan) otherInputs(text string, t shellText) string {
 	if s.inputs == nil {
 		return ""
 	}
-	code := otherComment.ReplaceAllString(text, "$1")
-	paths := map[string]bool{}
-	for _, m := range otherRead.FindAllStringSubmatch(code, -1) {
-		method, word, source, index, end := m[1], m[2], m[3], m[4], m[5]
-		if method == "Path" && end != ").read_" || method == "open" && end == "," {
-			continue
-		}
-		if source != "" {
-			i, err := strconv.Atoi(index)
-			if err != nil {
-				continue
-			}
-			if source == "process" {
-				i--
-			}
-			if i < 1 || i > len(t.params) {
-				continue
-			}
-			word = t.params[i-1]
-		}
+	words := slices.Clone(t.params)
+	for _, m := range literalRead.FindAllStringSubmatch(otherComment.ReplaceAllString(text, "$1"), -1) {
+		words = append(words, m[1])
+	}
+	for _, word := range words {
 		for _, path := range t.dirs.paths(word) {
 			if outsideTree(s.r.Root, path) != "" {
-				paths[path] = true
+				if why := s.input(path); why != "" {
+					return why
+				}
 			}
-		}
-	}
-	for _, arg := range t.params {
-		for _, path := range t.dirs.paths(arg) {
-			if outsideTree(s.r.Root, path) != "" && !paths[path] {
-				return s.name + " names " + path + ", outside the work tree, which the script may write"
-			}
-		}
-	}
-	if len(paths) > 0 && otherWrite.MatchString(code) {
-		return s.name + " may write an outside file"
-	}
-	for path := range paths {
-		if why := s.input(path); why != "" {
-			return why
 		}
 	}
 	return ""
 }
 
-// A script's arguments are accounted for by the commands that read them.
-// A language whose arguments we cannot follow gets no such assumption.
 func (c *callReader) leavesTree(program string, args []string, offset int) string {
 	if c.inputs == nil || c.guess || c.r.Root == "" {
 		return ""
@@ -142,7 +107,7 @@ func (c *callReader) leavesTree(program string, args []string, offset int) strin
 					continue
 				}
 			}
-			if scriptArgument(program, base) {
+			if scriptArgument(program, base) && !outputArgument(args, i) {
 				c.reference(c.name, path, abs)
 				continue
 			}
@@ -166,13 +131,18 @@ func scriptArgument(program, base string) bool {
 		strings.HasPrefix(base, "python3.") || strings.ContainsRune(program, '/') && (!filepath.IsAbs(program) || outsideTree("", program) != "")
 }
 
+func outputArgument(args []string, i int) bool {
+	arg := args[i]
+	return i > 0 && slices.Contains([]string{"-o", "--output", "--out"}, args[i-1]) ||
+		strings.HasPrefix(arg, "-o/") || strings.HasPrefix(arg, "-o=") ||
+		strings.HasPrefix(arg, "--output=") || strings.HasPrefix(arg, "--out=")
+}
+
 // Only commands with known input operands qualify. In particular a file
 // already seen as an input may also be a destination later in the script.
 func readsArgument(base string, args []string, i int) bool {
 	arg := args[i]
-	if i > 0 && slices.Contains([]string{"-o", "--output", "--out"}, args[i-1]) ||
-		strings.HasPrefix(arg, "-o/") || strings.HasPrefix(arg, "-o=") ||
-		strings.HasPrefix(arg, "--output=") || strings.HasPrefix(arg, "--out=") {
+	if outputArgument(args, i) {
 		return false
 	}
 	switch base {
@@ -180,6 +150,8 @@ func readsArgument(base string, args []string, i int) bool {
 		"sha1sum", "sha256sum", "sha512sum", "md5sum", "cksum", "cmp", "diff", "cut",
 		"grep", "egrep", "fgrep", "rg", "jq", "paste", "tr", "sort", "gofmt", "goimports":
 		return true
+	case "[", "test":
+		return i > 0 && args[i-1] == "-f"
 	case "sed":
 		return !slices.ContainsFunc(args, func(arg string) bool {
 			return strings.HasPrefix(arg, "-i") || strings.HasPrefix(arg, "--in-place") || strings.Contains(arg, "w ")
@@ -215,11 +187,8 @@ func (c *callReader) overlay(args []string, dirs workDirs) string {
 	if err != nil {
 		return err.Error()
 	}
-	if name == "" {
-		return ""
-	}
-	if unknownWord(name) || dirs.unknown || dirs.missing {
-		return "cannot resolve -overlay " + name
+	if name == "" || unknownWord(name) || dirs.unknown || dirs.missing {
+		return "" // generated at run time, for example in a mktemp directory
 	}
 	for _, dir := range dirs.dirs {
 		path := name

@@ -654,25 +654,35 @@ different file sends the step back here. No sibling files or directories
 go along with the file, and nothing comes back from its directory.
 
 - graft must recognize a read, such as a `cat` operand, an input redirect,
-  a script or a Go `-overlay` file. Each nonempty replacement in the overlay
-  is checked too. An uncertain use or an output such as `-o`, `tee`, a move
+  a script or a named Go `-overlay` file. Each nonempty replacement in a
+  known overlay is checked too. An output such as `-o`, `tee`, a move
   or a copy destination keeps the step here.
 - Each file must exist and be regular, with no symlink in its path. No ELF
   programs, unresolved outside patterns, Git metadata, key or password names,
-  or hidden home directories except temporary space under `TMPDIR` and its
-  shared temporary root. The name check cannot detect secrets in an
+  dotfiles in the home directory or hidden home settings. Temporary space
+  under `TMPDIR`, its shared root or `CLAUDE_CODE_TMPDIR` is allowed.
+  The name check cannot detect secrets in an
   ordinary file. Keep those local with `--local` or `remote: false`.
 - The limits are 64 MiB per file, 128 MiB per step and 64 files. Other
   `WORKER_PC_TREES` entries count toward the 64 entries and cannot overlap
   a file. An existing list from the caller or task keeps the step here.
-- graft inspects outside scripts like scripts in the tree, including the
-  files they read. A script that needs its own location (`$0`, `BASH_SOURCE`,
-  `__file__`, `__dirname`, `import.meta`, relative imports or `require`) stays
-  here. For languages checked by words only, an outside argument must be
-  identifiable as a read. Computed paths can still escape inspection.
+- graft inspects scripts for additional inputs. Sibling files and imports
+  may be missing on the host.
 
-For a single command such as `bash -c 'go test ./... > /var/tmp/test.log'`,
-graft can suggest `graft exec --heavy -- bash -c 'go test ./...' > /var/tmp/test.log`.
+For steps with outside files, the host needs `/usr/bin/python3`. It buffers
+output until it compares the input directories recursively and the direct
+entries of parent directories, excluding hidden names, home and temporary
+roots in the parent scan. A change, a failed check (including over 4096
+entries or 256 MiB per scan) or a nonzero step exit runs the step again
+here. The local output and exit code count. Interrupts do not trigger a
+retry. Side effects can happen twice. A successful step can still hide a
+failed write or miss a file without reporting an error.
+
+For `bash -c`, a suggestion can put the heavy command inside the shell,
+keeping directory changes, log handling and exit status here. For example,
+`bash -c 'cd src && graft exec --heavy -- go test ./... > /var/tmp/test.log'`.
+With `2>&1` the log can include graft diagnostics. For a single command the
+suggestion can move the redirect after the entire graft call.
 The calling shell opens the log here. A script that cannot travel as a file
 can sometimes go as text with `graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`.
 Keep temporary files in `mktemp -d` and print the result.
@@ -700,8 +710,9 @@ part of the task writes, make that part a task of its own.
 - Tool caches do not count: `__pycache__`, `.pytest_cache`, `.mypy_cache`,
   `.ruff_cache`, `node_modules/.cache`, `.eslintcache` and the `*.tsbuildinfo`
   of an incremental `tsc`.
-- Writes outside the tree, and permission changes of a directory, are not
-  noticed. The input files sent along are read-only there. A task with `remote: true`, and any task of a project's own
+- This tree check misses directory permission changes and outside writes.
+  [Outside inputs](#read-only-inputs-outside-the-tree) have a separate check.
+  A task with `remote: true`, and any task of a project's own
   `remote_heavy`, is not checked.
 - Without `{root}` graft cannot check this, and only `go test` and `go vet`
   without output flags go.

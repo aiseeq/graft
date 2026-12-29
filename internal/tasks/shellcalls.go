@@ -1264,9 +1264,6 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 	if kind == kindPath {
 		kind = shebangKind(text)
 	}
-	if outside && (kind == kindShell && needsOwnFile(text) || kind != kindShell && scriptNeighbour.MatchString(text)) {
-		return s.name + " runs " + path + ", which may need files beside it"
-	}
 	if why := s.fileText(path, text, kind == kindShell); why != "" {
 		return why
 	}
@@ -1313,6 +1310,8 @@ func shebangKind(text string) scriptKind {
 	return kindOther
 }
 
+var relativeRequire = regexp.MustCompile(`\brequire\s*\(\s*["'](\.\.?/[^"'\n]+)["']\s*\)`)
+
 // words reads the shell commands in the text of another language: the words
 // between its brackets, without quotes and commas, as in
 // subprocess.run(["bash", "x.sh"]) and system("bash x.sh").
@@ -1324,6 +1323,25 @@ func (s *scriptScan) words(text string, t shellText) string {
 	text = otherComment.ReplaceAllString(text, "$1")
 	if why := s.ownCommands(text, t); why != "" {
 		return why
+	}
+	// A relative require is resolved by the module, not by the shell
+	// working directory used for guessed commands below.
+	if t.file != "" {
+		for _, m := range relativeRequire.FindAllStringSubmatch(text, -1) {
+			path := filepath.Join(filepath.Dir(t.file), m[1])
+			if !pathWithin(t.file, s.r.Root) || t.depth >= scriptDepthLimit {
+				continue // missing neighbours of outside scripts trigger a local retry
+			}
+			if file, unread := scriptFile(path); unread != "" {
+				return s.unread(t, path, unread)
+			} else if !file {
+				continue
+			}
+			if why := s.read(path, kindOther, shellText{dirs: t.dirs, depth: t.depth + 1}); why != "" {
+				return why
+			}
+		}
+		text = relativeRequire.ReplaceAllString(text, "")
 	}
 	for part := range strings.FieldsFuncSeq(text, func(r rune) bool { return strings.ContainsRune(";&|()\n", r) }) {
 		for i, command := range otherCommands(part) {
