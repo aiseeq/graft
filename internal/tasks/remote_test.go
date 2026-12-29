@@ -43,6 +43,20 @@ func TestAppendPassedEnvOmitsUnsetVariable(t *testing.T) {
 	}
 }
 
+// This machine's admission of a rerun says nothing about another one.
+func TestRerunMarkStaysHere(t *testing.T) {
+	t.Setenv(RerunAdmittedEnv, "1")
+	t.Setenv("PROJECT_FLAG", "1")
+	t.Setenv(PassEnvEnv, RerunAdmittedEnv+",PROJECT_FLAG")
+	command := []string{"pc", "{env}", "--"}
+	if got := envByFlag(command, nil); !slices.Equal(got, []string{"PROJECT_FLAG"}) {
+		t.Errorf("passed by name: %q", got)
+	}
+	if got := appendPassedEnv(nil, nil, false, "hostA", nil); !slices.Contains(got, "PROJECT_FLAG=1") || slices.Contains(got, RerunAdmittedEnv+"=1") {
+		t.Errorf("passed on the command line: %q", got)
+	}
+}
+
 func TestOverLimitWorkSubtractsAllWait(t *testing.T) {
 	tests := []struct {
 		name     string

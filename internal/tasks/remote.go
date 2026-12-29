@@ -1135,7 +1135,7 @@ var hostEnv = []string{"GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT
 func passedEnv() []string {
 	names := slices.Clone(hostEnv)
 	for name := range strings.SplitSeq(os.Getenv(PassEnvEnv), ",") {
-		if name = strings.TrimSpace(name); name != "" && name != loadgate.EnvQueueFirst && !slices.Contains(names, name) {
+		if name = strings.TrimSpace(name); name != "" && name != loadgate.EnvQueueFirst && name != RerunAdmittedEnv && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
