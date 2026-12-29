@@ -1,6 +1,7 @@
 package testdb
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -236,7 +237,11 @@ func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceStat
 		switch {
 		case refused && state == ready:
 		case refused, state == unfinished:
-			if err := d.recreateSource(ctx, conn); err != nil {
+			recreate := d.recreateSource
+			if refused {
+				recreate = d.recreateOnceIdle
+			}
+			if err := recreate(ctx, conn); err != nil {
 				return fmt.Errorf("%w; %s is left half migrated, and %w", failure, d.Source, err)
 			}
 			state = empty
@@ -266,6 +271,30 @@ func (d *DB) awaitConnection(ctx context.Context) error {
 	return conn.Close(context.WithoutCancel(ctx))
 }
 
+// recreateOnceIdle is recreateSource for a source whose migration has just
+// ended: the server may still run what that asked for, so a source in use is
+// waited for until ctx ends, which is said every HoldInterval.
+func (d *DB) recreateOnceIdle(ctx context.Context, conn *pgx.Conn) error {
+	interval := cmp.Or(d.HoldInterval, time.Minute)
+	start := time.Now()
+	next := start
+	for {
+		err := d.recreateSource(ctx, conn)
+		if !errors.Is(err, errInUse) {
+			return err
+		}
+		if now := time.Now(); !now.Before(next) {
+			fmt.Fprintf(d.Log, "graft: %s is still connected to, waiting to create it anew, waited %s\n", d.Source, now.Sub(start).Round(time.Millisecond))
+			next = now.Add(interval)
+		}
+		if err := pause.For(ctx, seatRetry); err != nil {
+			return fmt.Errorf("waiting for %s to be free: %w", d.Source, err)
+		}
+	}
+}
+
+var errInUse = errors.New("it is in use: a run after that creates it anew")
+
 // recreateSource creates the source anew, its template dropped with it: that
 // may be of other files with the same version.
 func (d *DB) recreateSource(ctx context.Context, conn *pgx.Conn) error {
@@ -290,7 +319,8 @@ func (d *DB) recreateSource(ctx context.Context, conn *pgx.Conn) error {
 		}
 	}
 	if !dropped {
-		return errors.New("it is in use: a run after that creates it anew")
+		_, err := query(ctx, conn, cleanupUnlock)
+		return errors.Join(errInUse, err)
 	}
 	if err := d.createSource(ctx, conn, d.Source); err != nil {
 		return err

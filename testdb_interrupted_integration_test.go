@@ -284,22 +284,41 @@ func TestTestDBReadySourceStays(t *testing.T) {
 func TestTestDBMigrationOnFullServer(t *testing.T) {
 	d := newInterruptedDB(t)
 	settings := "  settings: [fsync=off, max_connections=8]\n"
-	refusedUp := func(d *interruptedDB, place string) {
+	// says waits for up to print words, while it goes on.
+	says := func(d *interruptedDB, g *runningGraft, words string) {
 		d.t.Helper()
-		g := d.heldUp(place)
-		release := d.fillServer()
-		d.letGo()
-		for deadline := time.Now().Add(graftRunLimit); !strings.Contains(g.out.String(), "had no connection free"); time.Sleep(20 * time.Millisecond) {
+		for deadline := time.Now().Add(graftRunLimit); !strings.Contains(g.out.String(), words); time.Sleep(20 * time.Millisecond) {
 			select {
 			case err := <-g.done:
-				d.t.Fatalf("up did not wait for a connection: %v\n%s", err, g.out.String())
+				d.t.Fatalf("up ended without %q: %v\n%s", words, err, g.out.String())
 			default:
 			}
 			if time.Now().After(deadline) {
-				d.t.Fatalf("up says nothing of the refusal:\n%s", g.out.String())
+				d.t.Fatalf("up does not say %q:\n%s", words, g.out.String())
 			}
 		}
+	}
+	// lingering is a source a session of the refused migration stays in.
+	refusedUp := func(d *interruptedDB, place, lingering string) {
+		d.t.Helper()
+		g := d.heldUp(place)
+		leave := func() {}
+		if lingering != "" {
+			conn, err := pgx.Connect(d.t.Context(), d.dsn(d.source(lingering)))
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			leave = func() { _ = conn.Close(context.Background()) }
+			d.t.Cleanup(leave)
+		}
+		release := d.fillServer()
+		d.letGo()
+		says(d, g, "had no connection free")
 		release()
+		if lingering != "" {
+			says(d, g, "is still connected to")
+		}
+		leave()
 		g.end(d.t)
 		if !strings.Contains(g.out.String(), "too many clients already") {
 			d.t.Errorf("up does not show the words of the server:\n%s", g.out.String())
@@ -308,7 +327,7 @@ func TestTestDBMigrationOnFullServer(t *testing.T) {
 	t.Run("new", func(t *testing.T) {
 		d := d.in(t)
 		d.use("sets_test_source", "  migrations: migrations\n"+settings)
-		refusedUp(d, "002")
+		refusedUp(d, "002", "sets_test_source")
 		starts := 0
 		for _, line := range d.lines("runs.txt") {
 			if strings.HasPrefix(line, "start") {
@@ -325,11 +344,15 @@ func TestTestDBMigrationOnFullServer(t *testing.T) {
 		d.use("conf_test_source", settings)
 		d.mustGraft("testdb", "up")
 		d.psql("conf_test_source", "insert into a values (42)")
-		refusedUp(d, "start")
+		refusedUp(d, "start", "")
 		if got := d.psql("conf_test_source", "select n from a"); got != "42" {
 			t.Errorf("the data after a refused run: %q", got)
 		}
 	})
+}
+
+func (d *interruptedDB) dsn(database string) string {
+	return fmt.Sprintf("host=%s user=app password=app dbname=%s", filepath.Join(d.cache, "graft", "testdb", d.container), database)
 }
 
 // fillServer takes every connection the server has left, until release.
@@ -343,9 +366,8 @@ func (d *interruptedDB) fillServer() (release func()) {
 		taken = nil
 	}
 	d.t.Cleanup(release)
-	dsn := fmt.Sprintf("host=%s user=app password=app dbname=postgres", filepath.Join(d.cache, "graft", "testdb", d.container))
 	for {
-		conn, err := pgx.Connect(d.t.Context(), dsn)
+		conn, err := pgx.Connect(d.t.Context(), d.dsn("postgres"))
 		if refusal, ok := errors.AsType[*pgconn.PgError](err); ok && refusal.Code == "53300" {
 			return release
 		}
