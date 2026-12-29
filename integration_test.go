@@ -726,7 +726,9 @@ func (f *fixture) exec(dir, stdin, name string, args ...string) (string, int) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(slices.Clone(testEnv), f.env...)
-	cmd.Stdin = strings.NewReader(stdin)
+	if stdin != "" { // otherwise /dev/null: exec keeps a command with piped input here
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

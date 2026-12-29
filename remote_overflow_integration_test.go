@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1153,6 +1155,56 @@ func TestUserRemoteHeavyJudgesTheArgumentsGiven(t *testing.T) {
 	}
 	if calls := callsOf(t, state); strings.Contains(calls, "coverprofile") || strings.Count(calls, "go test") != 2 {
 		t.Errorf("run got %q, want the two runs without a file", calls)
+	}
+}
+
+// TestUserRemoteExecKeepsItsInput: run closes the standard input on the host, so
+// exec with a pipe or a file there runs here and the command reads all of it.
+func TestUserRemoteExecKeepsItsInput(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	f := userRemoteRepoRun(t, "", state, "[sh, "+yamlQuote(filepath.Join(state, "run.sh"))+", '{root}']")
+	writeFile(t, filepath.Join(state, "run.sh"), `shift; echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\nexec \"$@\" < /dev/null\n")
+	socket := func() *os.File {
+		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := os.NewFile(uintptr(fds[1]), "socket")
+		t.Cleanup(func() { other.Close() })
+		return os.NewFile(uintptr(fds[0]), "socket")
+	}
+	file := func(text string) *os.File {
+		path := filepath.Join(t.TempDir(), "input")
+		writeFile(t, path, text)
+		in, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	for _, c := range []struct {
+		name  string
+		in    io.Reader
+		where string
+		bytes string
+	}{
+		{"pipe", strings.NewReader("hello\n"), "on this machine: its standard input", "6"},
+		{"file", file("hello\n"), "on this machine: its standard input", "6"},
+		{"empty file", file(""), "on pc", "0"},
+		{"/dev/null", nil, "on pc", "0"},
+		{"socket", socket(), "on pc", "0"},
+	} {
+		if in, ok := c.in.(*os.File); ok {
+			defer in.Close()
+		}
+		cmd := exec.Command(graftBin, "exec", "--heavy", "--", "wc", "-c")
+		cmd.Dir, cmd.Env, cmd.Stdin = f.work, append(slices.Clone(testEnv), f.env...), c.in
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil || strings.TrimSpace(stdout.String()) != c.bytes || !strings.Contains(stderr.String(), "graft: exec: heavy, "+c.where) {
+			t.Errorf("%s: %v, wc -c printed %q, want %s bytes %s\n%s", c.name, err, stdout.String(), c.bytes, c.where, stderr.String())
+		}
 	}
 }
 

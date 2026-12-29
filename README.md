@@ -576,6 +576,9 @@ A task or command stays here when:
   have the same SHA-256 on the host, or the step comes back here;
 - it runs in a subdirectory and `run` has no `{root}`;
 - its work tree is the home directory, or there is no git work tree;
+- it is `graft exec --heavy` under the user's `remote_heavy` and its standard
+  input is a pipe or a file that is not empty: the host does not get it. Add
+  `< /dev/null` to a command that does not read it, as in a `while read` loop;
 - `up` failed: the reason has its first line of output.
 
 Outside git one case still goes: a plain `go test` or `go vet` in the root of
