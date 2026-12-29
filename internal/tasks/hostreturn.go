@@ -11,29 +11,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // Check the archive against the manifest before touching the tree. On the
 // second pass stream the contents directly into siblings of the targets.
 func readHostArchive(data []byte, changes []hostChange, root *os.Root) error {
-	var tr *tar.Reader
+	if !slices.ContainsFunc(changes, hostChange.packed) {
+		if len(data) != 0 {
+			return errors.New("unexpected archive")
+		}
+		return nil
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
 	for i := range changes {
 		c := &changes[i]
-		if c.dir || c.remove {
+		if !c.packed() {
 			continue
-		}
-		if tr == nil {
-			gz, err := gzip.NewReader(bytes.NewReader(data))
-			if err != nil {
-				return err
-			}
-			defer gz.Close()
-			tr = tar.NewReader(gz)
 		}
 		h, err := tr.Next()
 		if err != nil {
@@ -56,15 +61,14 @@ func readHostArchive(data []byte, changes []hostChange, root *os.Root) error {
 			}
 		}
 	}
-	if tr == nil {
-		if len(data) != 0 {
-			return errors.New("unexpected archive")
-		}
-	} else if _, err := tr.Next(); err != io.EOF {
+	if _, err := tr.Next(); err != io.EOF {
 		return errors.New("unexpected archive tail")
 	}
 	return nil
 }
+
+// packed tells whether the archive carries the contents of the path.
+func (c hostChange) packed() bool { return !c.dir && !c.remove }
 
 func (c *hostChange) stage(root *os.Root, src io.Reader) error {
 	name := filepath.Join(filepath.Dir(c.name), ".graft-"+rand.Text())
@@ -79,11 +83,19 @@ func (c *hostChange) stage(root *os.Root, src io.Reader) error {
 	return errors.Join(err, f.Close())
 }
 
-func cleanupHostFiles(root *os.Root, changes []hostChange) {
+// cleanupHostFiles removes what was staged and not placed. A directory in
+// which something has appeared here meanwhile stays.
+func cleanupHostFiles(root *os.Root, changes []hostChange) error {
 	var dirs []string
+	var errs []error
+	remove := func(name string) {
+		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+			errs = append(errs, fmt.Errorf("removing staged %s: %w", name, err))
+		}
+	}
 	for _, c := range changes {
 		if c.tmp != "" {
-			_ = root.Remove(c.tmp)
+			remove(c.tmp)
 		}
 		if c.made {
 			dirs = append(dirs, c.name)
@@ -91,8 +103,9 @@ func cleanupHostFiles(root *os.Root, changes []hostChange) {
 	}
 	slices.Sort(dirs)
 	for _, name := range slices.Backward(dirs) {
-		_ = root.Remove(name)
+		remove(name)
 	}
+	return errors.Join(errs...)
 }
 
 func hostNames(changes []hostChange) []string {
@@ -109,7 +122,7 @@ func hostNames(changes []hostChange) []string {
 
 // Install files first, then remove children before parents and finish
 // directory modes last. Never undo a rename over a possible new edit.
-func placeHostFiles(root *os.Root, changes []hostChange, sent time.Time) error {
+func placeHostFiles(root *os.Root, changes []hostChange, sent time.Time) (retErr error) {
 	slices.SortStableFunc(changes, func(a, b hostChange) int {
 		if a.tmp != "" && b.tmp != "" {
 			return 0
@@ -122,7 +135,7 @@ func placeHostFiles(root *os.Root, changes []hostChange, sent time.Time) error {
 		}
 		return strings.Compare(b.name, a.name)
 	})
-	defer cleanupHostFiles(root, changes)
+	defer func() { retErr = errors.Join(retErr, cleanupHostFiles(root, changes)) }()
 	for i := range changes {
 		c := &changes[i]
 		// Placing the others took time.
@@ -150,7 +163,7 @@ func placeHostFiles(root *os.Root, changes []hostChange, sent time.Time) error {
 	return nil
 }
 
-func (w *hostWrites) stage(ctx context.Context, root *os.Root, changes []hostChange) error {
+func (w *hostWrites) stage(ctx context.Context, root *os.Root, data []byte, changes []hostChange) error {
 	// The wrapper lists created directories in byte order, parents first.
 	for i := range changes {
 		c := &changes[i]
@@ -161,7 +174,7 @@ func (w *hostWrites) stage(ctx context.Context, root *os.Root, changes []hostCha
 			c.made = true
 		}
 	}
-	if err := readHostArchive(w.archive.data, changes, root); err != nil {
+	if err := readHostArchive(data, changes, root); err != nil {
 		return err
 	}
 	if err := checkHostChanges(root, changes, w.sent, true); err != nil {
@@ -171,10 +184,14 @@ func (w *hostWrites) stage(ctx context.Context, root *os.Root, changes []hostCha
 }
 
 func (w *hostWrites) bringBack(ctx context.Context, dir string, exit int) ([]hostChange, error) {
-	if err := w.archive.whole(exit, "step"); err != nil {
+	archive := w.archive
+	if archive == nil {
+		return nil, errors.New("the wrapper was asked for no archive")
+	}
+	if err := archive.whole(exit, "step"); err != nil {
 		return nil, fmt.Errorf("archive (id, SHA-256 or exit): %w", err)
 	}
-	digest, large := strings.CutPrefix(w.archive.extra, "large-")
+	digest, large := strings.CutPrefix(archive.extra, "large-")
 	changes, err := w.manifest(digest)
 	if err != nil {
 		return nil, err
@@ -188,7 +205,7 @@ func (w *hostWrites) bringBack(ctx context.Context, dir string, exit int) ([]hos
 		return nil, err
 	}
 	if !large {
-		if err := readHostArchive(w.archive.data, changes, nil); err != nil {
+		if err := readHostArchive(archive.data, changes, nil); err != nil {
 			return nil, fmt.Errorf("archive: %w", err)
 		}
 	}
@@ -198,9 +215,8 @@ func (w *hostWrites) bringBack(ctx context.Context, dir string, exit int) ([]hos
 	if large {
 		return nil, hostConflict("archive over 4 MiB")
 	}
-	if err := w.stage(ctx, root, changes); err != nil {
-		cleanupHostFiles(root, changes)
-		return nil, err
+	if err := w.stage(ctx, root, archive.data, changes); err != nil {
+		return nil, errors.Join(err, cleanupHostFiles(root, changes))
 	}
 	changes = slices.DeleteFunc(changes, func(c hostChange) bool { return c.skip })
 	w.returnErr = placeHostFiles(root, changes, w.sent)

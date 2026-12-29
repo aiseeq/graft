@@ -85,7 +85,8 @@ type hostConflict string
 func (c hostConflict) Error() string { return string(c) }
 
 func changedAfter(info fs.FileInfo, sent time.Time) bool {
-	return !time.Unix(info.Sys().(*syscall.Stat_t).Ctim.Unix()).Before(sent)
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return !ok || !time.Unix(st.Ctim.Unix()).Before(sent)
 }
 
 // conflictHere is a hostConflict, unless what it is about came here during
@@ -150,7 +151,10 @@ func (c *hostChange) sameHere(root *os.Root, sent time.Time) (bool, error) {
 		}
 		return !c.remove && mode == c.mode, nil
 	}
-	st := info.Sys().(*syscall.Stat_t)
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false, errors.New("its status here is unknown")
+	}
 	if !c.create && changedAfter(info, sent) {
 		return false, errChangedHere
 	}
@@ -174,7 +178,7 @@ func (c *hostChange) sameHere(root *os.Root, sent time.Time) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if !os.SameFile(info, after) || after.Sys().(*syscall.Stat_t).Ctim != st.Ctim {
+		if st2, ok := after.Sys().(*syscall.Stat_t); !ok || !os.SameFile(info, after) || st2.Ctim != st.Ctim {
 			return false, errChangedHere
 		}
 		if hex.EncodeToString(h.Sum(nil)) == c.sum {
