@@ -174,7 +174,7 @@ func outsideStat(path string) (os.FileInfo, error) {
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("looking at the file: %w", err)
 	}
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("not a regular file without links")
@@ -185,19 +185,19 @@ func outsideStat(path string) (os.FileInfo, error) {
 func inputDigest(path string, info os.FileInfo, keep bool) (data []byte, sum string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("opening the file: %w", err)
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	current, err := f.Stat()
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("looking at the open file: %w", err)
 	}
 	if !os.SameFile(info, current) {
 		return nil, "", errors.New("file changed while opening it")
 	}
 	head := make([]byte, min(4, info.Size()))
 	if _, err := io.ReadFull(f, head); err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("reading the file's start: %w", err)
 	}
 	if string(head) == "\x7fELF" {
 		return nil, "", errors.New("ELF program")
@@ -210,7 +210,7 @@ func inputDigest(path string, info os.FileInfo, keep bool) (data []byte, sum str
 	}
 	n, err := io.Copy(dst, io.MultiReader(bytes.NewReader(head), io.LimitReader(f, info.Size()+1)))
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("reading the file: %w", err)
 	}
 	if n != info.Size() {
 		return nil, "", errors.New("size changed while reading")
@@ -278,7 +278,7 @@ func (s *scriptScan) planInputs(step config.Step, t *config.Task) string {
 
 func (in *stepInputs) overlap(root string, trees []string) string {
 	count := len(trees)
-	for path := range in.files {
+	for _, path := range slices.Sorted(maps.Keys(in.files)) {
 		if pathWithin(path, root) {
 			continue // a Go overlay input already carried by the tree
 		}
@@ -308,7 +308,7 @@ func (r *Runner) placedInputs(t *config.Task) *stepInputs {
 	return nil
 }
 
-//go:embed outsidehost.py
+//go:embed outsidehost.sh
 var outsideHostCheck string
 
 const hostOutsideScript = `n=$1; shift
@@ -354,9 +354,9 @@ func (in *stepInputs) hostInputs(root string, trees []string) (paths, words []st
 	if len(paths) > 0 {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("finding the home directory: %w", err)
 		}
-		words = append(words, "/usr/bin/python3", "-I", "-S", "-c", outsideHostCheck,
+		words = append(words, "sh", "-c", outsideHostCheck, "graft-outside-check",
 			home, os.TempDir(), os.Getenv("CLAUDE_CODE_TMPDIR"), yesNo(in.beyondOverlay), strconv.Itoa(len(paths)))
 		words = append(words, paths...)
 	}

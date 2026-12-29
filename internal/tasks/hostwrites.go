@@ -128,6 +128,10 @@ const (
 // with a clock that may be a tick behind.
 const hostSentTick = 50 * time.Millisecond
 
+// shellSignal plus the number of a signal is the exit code of a shell whose
+// command that signal ended.
+const shellSignal = 128
+
 // hostLineBreakNote is a line of its own in the list with a name that has a
 // line break, whose pieces could pass for names of other files.
 const hostLineBreakNote = "(a line break in a name)"
@@ -494,7 +498,7 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
-	checksInput := outsideGuard != nil || guardGlint || len(worktreeLinkArgs) > 0 || files != nil
+	checksInput := len(outsideGuard) > 0 || guardGlint || len(worktreeLinkArgs) > 0 || files != nil
 	if wrapWrites || detectGit || checksInput || report != nil || r.goChecks != nil {
 		if r.hostLists == nil {
 			r.hostLists = map[*exec.Cmd]*hostWrites{}
@@ -684,7 +688,7 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		if why == "" {
 			switch w.outsideResult {
 			case "":
-				if slices.Contains([]int{129, 130, 131, 143}, code) {
+				if code > shellSignal && code <= shellSignal+64 {
 					return err
 				}
 				why = "did not finish checking paths near outside inputs"

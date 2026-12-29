@@ -42,7 +42,7 @@ while IFS= read -r f; do
 done < "$WORKER_PC_TREES"
 `
 	if mounted {
-		if err := exec.Command("bwrap", "--bind", "/", "/", "--", "true").Run(); err != nil {
+		if err := exec.Command("bwrap", "--bind", "/", "/", "--", "true").Run(); err != nil { //nolint:tautological-assertion // bwrap is part of the environment, which may forbid user namespaces
 			t.Skipf("read-only bind mounts need bwrap and user namespaces: %v", err)
 		}
 		script += `exec bwrap --bind / / --dev /dev --tmpfs "$src" "${args[@]}" -- "$@"`
@@ -291,7 +291,7 @@ func TestOutsideHostSnapshot(t *testing.T) {
 			writeTestFile(t, dir+"/old", "old\n")
 			writeTestFile(t, dir+"/scratch/own", "x")
 			writeTestFile(t, dir+"/../sibling/file", "ok")
-			cmd := exec.Command("/usr/bin/python3", "-I", "-S", "-c", outsideHostCheck, root, os.TempDir(), os.Getenv("GOTMPDIR"), "yes", "1", dir+"/data", "sh", "-c", tc.cmd)
+			cmd := exec.Command("sh", "-c", outsideHostCheck, "graft-outside-check", root, os.TempDir(), os.Getenv("GOTMPDIR"), "yes", "1", dir+"/data", "sh", "-c", tc.cmd)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "GRAFT_OUTSIDE_SCRATCH="+dir+"/scratch")
 			out, err := cmd.CombinedOutput()

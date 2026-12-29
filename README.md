@@ -669,15 +669,15 @@ go along with the file, and nothing comes back from its directory.
 - graft inspects scripts for additional inputs. Sibling files and imports
   may be missing on the host.
 
-For steps with outside files, the host needs `/usr/bin/python3`. It buffers
-output until it compares the input directories recursively and the direct
-entries of parent directories, excluding hidden names, home and temporary
-roots in the parent scan. A change, a failed check (including over 4096
-entries or 256 MiB per scan) or a nonzero step exit runs the step again
-here. The local output and exit code count. If the only outside files are a Go
-`-overlay` and its replacements, a nonzero exit on the host stands. Interrupts do not trigger a
-retry. Side effects can happen twice. A successful step can still hide a
-failed write or miss a file without reporting an error.
+For steps with outside files, the host buffers output until it compares the
+input directories recursively and the direct entries of parent directories,
+excluding hidden names, home and temporary roots in the parent scan. A change,
+a failed check (including over 4096 entries or 256 MiB per scan) or a nonzero
+step exit runs the step again here. The local output and exit code count. If
+the only outside files are a Go `-overlay` and its replacements, a nonzero exit
+on the host stands. Interrupts do not trigger a retry. Side effects can happen
+twice. A successful step can still hide a failed write or miss a file without
+reporting an error.
 
 For `bash -c`, a suggestion can put the heavy command inside the shell,
 keeping directory changes, log handling and exit status here. For example,
