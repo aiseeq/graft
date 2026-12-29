@@ -28,6 +28,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -810,11 +811,11 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, start tim
 	}
 	switch {
 	case m.rushPass:
-		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rush (%s)\n", m.name, m.rushNote())
+		progress.Printf(log, "graft: %s: passed CPU load limit by rush (%s)\n", m.name, m.rushNote())
 	case m.rerunPriority && m.passesCPU():
-		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rerun priority\n", m.name)
+		progress.Printf(log, "graft: %s: passed CPU load limit by rerun priority\n", m.name)
 	case m.passesCPU():
-		fmt.Fprintf(log, "graft: %s: passed CPU load limit by --past-load (%s)\n", m.name, m.pastLoad)
+		progress.Printf(log, "graft: %s: passed CPU load limit by --past-load (%s)\n", m.name, m.pastLoad)
 	}
 	// The admission leaves the load queue and hands its lock over.
 	lk := s.loadLock
@@ -894,7 +895,7 @@ func (m *machine) admit(ctx context.Context, p *Priority, lockPath string) error
 				continue
 			}
 			if waited {
-				fmt.Fprintf(m.log, "graft: %s: runnable %g, starting after %s\n", m.name, m.runnable, m.now().Sub(start).Round(time.Second))
+				progress.Printf(m.log, "graft: %s: runnable %g, starting after %s\n", m.name, m.runnable, m.now().Sub(start).Round(time.Second))
 			}
 			return nil
 		}
@@ -908,7 +909,7 @@ func (m *machine) admit(ctx context.Context, p *Priority, lockPath string) error
 		m.waits[b.why] += 0
 		why = b.why
 		if m.now().Sub(said) >= time.Minute {
-			fmt.Fprintf(m.log, "graft: %s: %s, waiting\n", m.name, b.text)
+			progress.Printf(m.log, "graft: %s: %s, waiting\n", m.name, b.text)
 			said = m.now()
 		}
 		if err := m.pauseInQueue(ctx, b, p, &mark, why); err != nil {
@@ -976,7 +977,7 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 	if stale {
 		m.lastWaitText = "machine measurements expired before admission"
 	} else if !guardHeld {
-		fmt.Fprintf(m.log, "graft: %s: a task queued ahead of this one, letting it start first\n", m.name)
+		progress.Printf(m.log, "graft: %s: a task queued ahead of this one, letting it start first\n", m.name)
 	}
 	if err := m.seat.yield(); err != nil {
 		return false, err
@@ -1301,7 +1302,7 @@ func (m *machine) noteSpent(ctx context.Context, p *Priority) {
 		m.budgetTotal, by, lastWait, time.Since(m.admissionStart).Round(time.Millisecond), entry, m.priorityNow, m.name, then)
 	// The record goes first: a reader that sees the line finds the record.
 	m.recordBudgetSpent(line)
-	fmt.Fprintf(m.log, "graft: %s\n", line)
+	progress.Printf(m.log, "graft: %s\n", line)
 }
 
 // queuedBehind names who as what the last wait was behind. The task's record

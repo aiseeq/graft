@@ -22,6 +22,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
@@ -61,9 +62,9 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key ta
 		return key, false, nil
 	}
 	if coveredBy != "" {
-		fmt.Fprintf(r.Stderr, "graft: %s: covered by %s, passed on this tree %s, skipped (cache; --no-cache runs it)\n", name, coveredBy, e.Time.Local().Format("2006-01-02 15:04"))
+		progress.Printf(r.Stderr, "graft: %s: covered by %s, passed on this tree %s, skipped (cache; --no-cache runs it)\n", name, coveredBy, e.Time.Local().Format("2006-01-02 15:04"))
 	} else {
-		fmt.Fprintf(r.Stderr, "graft: %s: passed on this tree %s, skipped (cache; --no-cache runs it)\n", name, e.Time.Local().Format("2006-01-02 15:04"))
+		progress.Printf(r.Stderr, "graft: %s: passed on this tree %s, skipped (cache; --no-cache runs it)\n", name, e.Time.Local().Format("2006-01-02 15:04"))
 	}
 	outermost := name
 	if len(r.frames) > 0 {

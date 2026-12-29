@@ -42,6 +42,8 @@ func (r Request) explicit() bool { return r.Value != "" || r.Outer != "" }
 type Placement struct {
 	// Message is the placement line for the user, "" for none.
 	Message string
+	// Moved identifies a successful move into the heavy scope.
+	Moved bool
 	// Ceiling is the memory.max graft holds the work under and Source what
 	// set it; 0 when graft set none.
 	Ceiling int64

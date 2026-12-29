@@ -50,6 +50,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/testreport"
 	"github.com/aiseeq/graft/v2/internal/tools"
@@ -972,9 +973,9 @@ func (r *Runner) splitGateForHost(ctx context.Context, gate []gateStep) (bool, s
 		why := fmt.Sprintf("%s did not answer (%s)", rh.Host, down)
 		if r.heavy > 0 || os.Getenv(AdmittedEnv) != "" {
 			// The parent holds the admission: nothing is waited for again.
-			fmt.Fprintf(r.Stderr, "graft: gate: runs here whole under the admitted task: %s\n", why)
+			progress.Printf(r.Stderr, "graft: gate: runs here whole under the admitted task: %s\n", why)
 		} else {
-			fmt.Fprintf(r.Stderr, "graft: gate: waits for this machine whole: %s\n", why)
+			progress.Printf(r.Stderr, "graft: gate: waits for this machine whole: %s\n", why)
 		}
 		return false, why, nil
 	}
@@ -1080,7 +1081,7 @@ func (r *Runner) reportGateReason(task, line string) {
 		return
 	}
 	r.markGateReason(task)
-	fmt.Fprintln(r.Stderr, line)
+	progress.FirstLine(r.Stderr, line)
 }
 
 func (r *Runner) markGateReason(task string) {
@@ -1908,17 +1909,17 @@ func (r *Runner) enterSplitGateMode(ctx context.Context, steps []gateStep, neste
 		}
 	}
 	if restChecks {
-		fmt.Fprintf(r.Stderr, "graft: gate: %s on %s, the rest is built-in gofmt or lex within the bounds of a light check, not waiting for the machine\n", description, r.remoteHeavy.Host)
+		progress.Printf(r.Stderr, "graft: gate: %s on %s, the rest is built-in gofmt or lex within the bounds of a light check, not waiting for the machine\n", description, r.remoteHeavy.Host)
 	} else if restLight {
 		remainderLeave, err = r.enterLightRemainder(ctx)
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(r.Stderr, "graft: gate: %s on %s, the rest is light (its last %d local runs under %g s CPU and %g MB), not waiting for the machine\n", description, r.remoteHeavy.Host, stats.LightGateRuns, stats.LightGateCPUSec, stats.LightGateTreeMemMB)
+		progress.Printf(r.Stderr, "graft: gate: %s on %s, the rest is light (its last %d local runs under %g s CPU and %g MB), not waiting for the machine\n", description, r.remoteHeavy.Host, stats.LightGateRuns, stats.LightGateCPUSec, stats.LightGateTreeMemMB)
 	} else if nestedAdmitted {
-		fmt.Fprintf(r.Stderr, "graft: gate: %s on %s, the rest runs under the admitted task\n", description, r.remoteHeavy.Host)
+		progress.Printf(r.Stderr, "graft: gate: %s on %s, the rest runs under the admitted task\n", description, r.remoteHeavy.Host)
 	} else {
-		fmt.Fprintf(r.Stderr, "graft: gate: %s on %s, the rest waits for this machine, not held over host steps\n", description, r.remoteHeavy.Host)
+		progress.Printf(r.Stderr, "graft: gate: %s on %s, the rest waits for this machine, not held over host steps\n", description, r.remoteHeavy.Host)
 	}
 	ready = true
 	return cleanup, nil
@@ -2484,7 +2485,7 @@ func (r *Runner) noteLightByHistory(name string, localOwn, localCPU float64, loc
 		r.LightByHistory = map[string]bool{}
 	}
 	r.LightByHistory[name] = true
-	fmt.Fprintf(r.Stderr, "graft: %s: light by its history (%s by p90, cpu %s, %d runs); runs without the queue; heavy: true can go\n", name, historyDuration(localOwn), historyDuration(localCPU), localCount)
+	progress.Printf(r.Stderr, "graft: %s: light by its history (%s by p90, cpu %s, %d runs); runs without the queue; heavy: true can go\n", name, historyDuration(localOwn), historyDuration(localCPU), localCount)
 }
 
 func (r *Runner) taskHistoryAdmissionBypassed() bool {
@@ -3419,7 +3420,7 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		}
 		if r.remoteHostWriteRetryAllowed(err) {
 			if hw, line := r.takeHostWrote(name); hw.why != "" {
-				fmt.Fprintln(r.Stderr, line)
+				progress.FirstLine(r.Stderr, line)
 				r.remoteBrokenReason = ""
 				wasRemote, wasHere := f.remote, f.here
 				f.remote, f.here = false, hw.why
@@ -3738,7 +3739,7 @@ func (r *Runner) finishGateStep(frame *frame, wasRemote, remote bool, stepErr er
 		hostWroteStep = true
 		// The host works: only this step runs here, the files it
 		// writes are wanted here.
-		fmt.Fprintln(r.Stderr, line)
+		progress.FirstLine(r.Stderr, line)
 		stepErr = rerun(hw.why, false)
 	}
 	if r.remoteStatusBlocksFallback {
@@ -3762,7 +3763,7 @@ func (r *Runner) finishGateStep(frame *frame, wasRemote, remote bool, stepErr er
 			r.remoteDown = reason
 		}
 		if !hostWroteStep {
-			fmt.Fprintf(r.Stderr, "graft: %s: %s %s: %s, running here\n", frame.task, r.remoteHeavy.Host, where, reason)
+			progress.Printf(r.Stderr, "graft: %s: %s %s: %s, running here\n", frame.task, r.remoteHeavy.Host, where, reason)
 			if !busy {
 				r.markGateReason(frame.task)
 			}
@@ -4542,7 +4543,7 @@ func (r *Runner) fallbackBrokenRemote(ctx context.Context, name, memoryMax strin
 	if reason == "queue_timeout" {
 		label = "busy"
 	}
-	fmt.Fprintf(r.Stderr, "graft: %s: %s %s: %s, running here\n", name, r.remoteHeavy.Host, label, reason)
+	progress.Printf(r.Stderr, "graft: %s: %s %s: %s, running here\n", name, r.remoteHeavy.Host, label, reason)
 	if err := r.journalFallback(r.frames[len(r.frames)-1], reason); err != nil {
 		return nil, true, err
 	}
@@ -4560,7 +4561,7 @@ func (r *Runner) fallbackHostWrote(ctx context.Context, name, memoryMax string) 
 	if hw.why == "" {
 		return nil, false, nil
 	}
-	fmt.Fprintln(r.Stderr, line)
+	progress.FirstLine(r.Stderr, line)
 	top := r.frames[len(r.frames)-1]
 	top.remote, top.here = false, hw.why
 	leave, err := r.enterHeavy(ctx, name, memoryMax)
@@ -5819,7 +5820,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 			rec.Reason = stats.LimitReason(err.Error())
 		}
 		if after, count, same := r.sameFailure(rec); same {
-			fmt.Fprintf(r.Stderr, "graft: %s: %s\n", f.task, stats.RepeatFailureLine(after, count))
+			progress.Printf(r.Stderr, "graft: %s: %s\n", f.task, stats.RepeatFailureLine(after, count))
 		}
 	}
 	use := f.use
@@ -6359,7 +6360,7 @@ func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admi
 	if err != nil {
 		return loadgate.Admission{}, nil, log, err
 	}
-	fmt.Fprintln(r.Stderr, line)
+	progress.FirstLine(r.Stderr, line)
 	adm, release, err := r.admit(ctx, name, log)
 	return adm, release, log, err
 }
@@ -6418,7 +6419,7 @@ func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax string) (leave 
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, adm.Waits.Total().Seconds())
+		progress.Printf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, adm.Waits.Total().Seconds())
 		if f != nil {
 			r.markLocalWinner(f)
 			if !f.admitted {
@@ -6430,7 +6431,7 @@ func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax string) (leave 
 	} else if r.heavy > 0 {
 		// A heavy task started inside another heavy task of this graft is
 		// admitted by the outer one; it names its own start all the same.
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after 0.000s\n", name)
+		progress.Printf(r.Stderr, "graft: %s: heavy, admitted after 0.000s\n", name)
 	}
 	if err := r.holdCeiling(ctx, name, memoryMax); err != nil {
 		return nil, err
@@ -6629,7 +6630,11 @@ func (r *Runner) holdCeiling(ctx context.Context, name, memoryMax string) error 
 		r.heavyScopeOwned = r.heavyScopeOwned || place.Own
 	}
 	if place.Message != "" && !r.placeNoted[place.Message] {
-		fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, place.Message)
+		if place.Moved {
+			progress.Printf(r.Stderr, "graft: %s: %s\n", name, place.Message)
+		} else {
+			fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, place.Message)
+		}
 		if r.placeNoted == nil {
 			r.placeNoted = map[string]bool{}
 		}
@@ -6720,7 +6725,7 @@ func (r *Runner) enterLightGate(ctx context.Context) (func() error, error) {
 	if err := r.holdCeiling(ctx, stats.GateTask, ""); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(r.Stderr, "graft: gate: light (its last %d runs under %g s CPU and %g MB), not waiting for the machine\n", stats.LightGateRuns, stats.LightGateCPUSec, stats.LightGateTreeMemMB)
+	progress.Printf(r.Stderr, "graft: gate: light (its last %d runs under %g s CPU and %g MB), not waiting for the machine\n", stats.LightGateRuns, stats.LightGateCPUSec, stats.LightGateTreeMemMB)
 	r.heavy++
 	return func() error {
 		r.heavy--

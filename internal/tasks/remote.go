@@ -22,6 +22,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
+	"github.com/aiseeq/graft/v2/internal/progress"
 
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/iosched"
@@ -131,7 +132,7 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	}
 	r.remoteHeavy = rh
 	stay := func(why string) (bool, string, error) {
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on this machine: %s\n", name, why)
+		progress.Printf(r.Stderr, "graft: %s: heavy, on this machine: %s\n", name, why)
 		return false, why, nil
 	}
 	stayBound := func(why string) (bool, string, error) {
@@ -171,7 +172,7 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	}
 	if r.remoteDown != "" {
 		if r.userRemote {
-			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, rh.Host, r.remoteDown)
+			progress.Printf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, rh.Host, r.remoteDown)
 			if err := r.journalRemoteBroken(name, r.remoteDown); err != nil {
 				return false, "", err
 			}
@@ -235,9 +236,9 @@ func (r *Runner) sayRemote(name, host string) {
 		if r.NoTree {
 			files += ", only this directory is sent"
 		}
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here, for what only this machine has)\n", name, host, files)
+		progress.Printf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here, for what only this machine has)\n", name, host, files)
 	} else {
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s\n", name, host)
+		progress.Printf(r.Stderr, "graft: %s: heavy, on %s\n", name, host)
 	}
 }
 
@@ -302,7 +303,7 @@ func (r *Runner) adviseExecLocal(t *config.Task, dir string, args []string) erro
 		f.localNeeds = needs
 		return nil
 	}
-	fmt.Fprintf(r.Stderr, "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to %s, --env NAME passes a variable; keep --local for a test that needs a service or files of this machine\n", r.remoteHeavy.Host)
+	progress.Printf(r.Stderr, "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to %s, --env NAME passes a variable; keep --local for a test that needs a service or files of this machine\n", r.remoteHeavy.Host)
 	f.mark = "--local with remote_heavy"
 	return nil
 }

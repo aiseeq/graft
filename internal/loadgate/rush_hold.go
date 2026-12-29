@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/aiseeq/graft/v2/internal/fsx"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -80,7 +81,7 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]s
 		now := time.Now()
 		refreshRushHeld(w.log, state.rush, now)
 		if now.Sub(said) >= time.Minute {
-			fmt.Fprintf(w.log, "graft: %s: quiet mode, waiting; `busy --quiet-off` ends it\n", name)
+			progress.Printf(w.log, "graft: %s: quiet mode, waiting; `busy --quiet-off` ends it\n", name)
 			said = now
 		}
 		// The jitter spreads reads when several processes are held at once.

@@ -1637,6 +1637,12 @@ dotenv_sets:                   # key lists several tasks share
 
 ### The environment of steps
 
+`GRAFT_PROGRESS_FILE` may name an absolute path of a regular file, not a symlink:
+graft appends its progress lines there as well as printing them on stderr. A
+file it cannot write changes nothing in the run. Nested grafts inherit it. A
+remote host does not receive this path; progress printed by graft on the host
+remains in stderr.
+
 Steps get graft's environment without Git's hook variables, without `PWD` and
 without the `.env` file. graft adds the keys of `dotenv` and `dotenv_sets`, the
 values of `env`, the test database DSN, `GRAFT_VERSION` (`graft version

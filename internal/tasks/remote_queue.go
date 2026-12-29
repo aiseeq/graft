@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"golang.org/x/sys/unix"
 )
@@ -151,7 +152,7 @@ func (r *Runner) queueLocal(name string) (*localQueue, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(r.Stderr, line)
+	progress.Printf(r.Stderr, "%s\n", line)
 	log := &stepLog{dst: r.Stderr}
 	wait, err := r.prepareAdmission(name, log, loadgate.DeferVerdict())
 	if err != nil {
@@ -229,7 +230,7 @@ func (r *Runner) runQueued(ctx context.Context, cmd *exec.Cmd, prior []frameResu
 	if err := r.journalRemoteBroken(top.task, reason); err != nil {
 		return cmd, err
 	}
-	fmt.Fprintf(r.Stderr, "graft: %s: %s: %s, waiting here and retrying on the host\n", top.task, r.remoteHeavy.Host, reason)
+	progress.Printf(r.Stderr, "graft: %s: %s: %s, waiting here and retrying on the host\n", top.task, r.remoteHeavy.Host, reason)
 	q, err := r.joinLocal(ctx, name)
 	if err != nil {
 		return cmd, err

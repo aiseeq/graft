@@ -18,6 +18,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -238,7 +239,7 @@ func (r *Runner) enterEarly(ctx context.Context, f *frame, name, memMax string) 
 		}
 		return adm, sync.OnceValue(release), nil
 	}
-	fmt.Fprintf(r.Stderr, "graft: %s: waits for this machine in the queue; the steps that do not need it start now\n", name)
+	progress.Printf(r.Stderr, "graft: %s: waits for this machine in the queue; the steps that do not need it start now\n", name)
 	// What it waits for is said by the graft that stands because of it, and by
 	// this one once it stands itself: a task at work has nothing to say.
 	q.log.holdBut(func(reason string) error {
@@ -348,10 +349,10 @@ func outerVerdict(ctx context.Context, path, name string, log io.Writer) (bool, 
 			return true, nil
 		}
 		if first {
-			fmt.Fprintf(log, "graft: %s: waiting for this machine in the queue place of the heavy task around it\n", name)
+			progress.Printf(log, "graft: %s: waiting for this machine in the queue place of the heavy task around it\n", name)
 		}
 		if _, reason, _ := strings.Cut(string(data), "\n"); reason != said && strings.HasSuffix(reason, "\n") {
-			fmt.Fprint(log, reason)
+			progress.Printf(log, "%s", reason)
 			said = reason
 		}
 		if pause.For(ctx, verdictPoll) != nil {

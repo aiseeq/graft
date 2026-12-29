@@ -333,7 +333,7 @@ func place(ctx context.Context, self string, move plan, from string, pid int, to
 	cpuNote := cpuCeilingNote(move.cpuQuotaUSec, move.halfUntil)
 	message := fmt.Sprintf("moved from %s to %s in %s (IOWeight=%d, memory ceiling %s: %s%s)", from, move.scope, move.slice, ioWeight, Bytes(move.ceiling), source, cpuNote) + lateNote(waited)
 	return Placement{
-		Message: message,
+		Message: message, Moved: true,
 		Ceiling: move.ceiling, Source: source, Scope: move.scope, Own: true, Slice: move.slice, SliceMax: sliceMax,
 	}, nil
 }

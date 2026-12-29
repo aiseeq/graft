@@ -19,6 +19,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 	"golang.org/x/mod/modfile"
@@ -680,7 +681,7 @@ func removeGatePass(dir, key string) error {
 }
 
 func (a *App) writeGatePassHit(project string, p gatePassEntry, head string) {
-	fmt.Fprintf(a.Stderr, "graft: gate: passed on this tree %s, skipped (cache; --no-cache runs it)\n", p.Time.Local().Format("2006-01-02 15:04"))
+	progress.Printf(a.Stderr, "graft: gate: passed on this tree %s, skipped (cache; --no-cache runs it)\n", p.Time.Local().Format("2006-01-02 15:04"))
 	if p.Findings != "" {
 		fmt.Fprint(a.Stdout, p.Findings)
 	}

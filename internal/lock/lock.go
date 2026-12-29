@@ -26,6 +26,7 @@ import (
 	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/waitmem"
 
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/unreadlog"
 )
 
@@ -232,7 +233,7 @@ func waitFIFO(waitCtx context.Context, path string, mode Mode, ticket, holder st
 			if ahead := queueAhead(queue, ticket); ahead > 0 {
 				who = fmt.Sprintf("%d ahead in the queue; %s", ahead, who)
 			}
-			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
+			progress.Printf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
 			nextMessage = time.Now().Add(report.interval)
 		}
 		if queue[0].path == ticket {
@@ -251,7 +252,7 @@ func waitFIFO(waitCtx context.Context, path string, mode Mode, ticket, holder st
 			if waitedOn == "" {
 				lockWaitStart = time.Now()
 				waitedOn = Describe(path)
-				fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
+				progress.Printf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
 			}
 		}
 		if ahead := queueAhead(queue, ticket); ahead > 0 {
@@ -336,7 +337,7 @@ func (m *QueueMessage) say(log io.Writer, lockName, first string, ahead int) {
 	if m.Detail != nil {
 		detail = m.Detail()
 	}
-	fmt.Fprintf(log, "graft: waiting in the %s queue behind %s (%d ahead)%s; graft queue shows who holds the lock and what the head of the load queue waits for\n", lockName, first, ahead, detail)
+	progress.Printf(log, "graft: waiting in the %s queue behind %s (%d ahead)%s; graft queue shows who holds the lock and what the head of the load queue waits for\n", lockName, first, ahead, detail)
 }
 
 // queueAhead is how many tickets stand ahead of ticket in queue, which has it.
@@ -502,7 +503,7 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 		// Every waiter takes the guard for milliseconds on each poll, so a
 		// busy guard is the normal case: only a wait past the interval is said.
 		if !time.Now().Before(nextMessage) {
-			fmt.Fprintf(report.log, "graft: still waiting for the write lock %s (%s), waited %s\n", filepath.Base(path)+".queue.lock", Describe(path+".queue.lock"), time.Since(started).Round(time.Millisecond))
+			progress.Printf(report.log, "graft: still waiting for the write lock %s (%s), waited %s\n", filepath.Base(path)+".queue.lock", Describe(path+".queue.lock"), time.Since(started).Round(time.Millisecond))
 			nextMessage = time.Now().Add(report.interval)
 		}
 		pauseFor := min(time.Millisecond+rand.N(guardRetry), time.Until(nextMessage))
@@ -856,7 +857,7 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 		interval = retryDelay
 	}
 	nextMessage := start.Add(interval)
-	fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
+	progress.Printf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
 	quietWaited = 0
 	for {
 		lockMode := filelock.Exclusive
@@ -877,7 +878,7 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 			return nil, 0, quietWaited, waitedBehind, err
 		}
 		if !time.Now().Before(nextMessage) {
-			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), describeWait(path), time.Since(start).Round(time.Millisecond))
+			progress.Printf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), describeWait(path), time.Since(start).Round(time.Millisecond))
 			nextMessage = time.Now().Add(interval)
 		}
 		intervalStart := time.Now()

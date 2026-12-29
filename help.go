@@ -224,6 +224,7 @@ func help(a *app.App) error {
 			b.WriteString("  " + line + "\n")
 		}
 	}
+	b.WriteString("\nGRAFT_PROGRESS_FILE: absolute path to append progress lines, also printed on stderr.\n")
 	b.WriteString("\nCommands:\n")
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	for _, c := range shown {

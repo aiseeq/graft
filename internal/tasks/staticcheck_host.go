@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -321,7 +322,7 @@ func (r *Runner) finishStaticchecks(ctx context.Context, frame *frame, g *goChec
 		if why == "" {
 			continue
 		}
-		fmt.Fprintf(r.Stderr, "graft: gate: %s: %s, running here\n", gs.step.Source, why)
+		progress.Printf(r.Stderr, "graft: gate: %s: %s, running here\n", gs.step.Source, why)
 		frame.placement = stepPlacement{}
 		err := r.rerunStaticcheckHere(ctx, frame, why, gs, false)
 		frame.stepHere = ""
