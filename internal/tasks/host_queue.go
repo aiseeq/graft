@@ -36,8 +36,8 @@ const (
 	// to the host stands in no queue while its tree is on the way.
 	placedUnseen = 15 * time.Second
 	// loadShows is when the 1-minute load average shows most of the load of a
-	// task placed here.
-	loadShows = time.Minute
+	// task placed here: 86% of it, and only 63% after one minute.
+	loadShows = 2 * time.Minute
 	// askedCostsMax bounds the commands of a task the host is asked the cost of.
 	askedCostsMax = 40
 	// partStaysHere is why a part of a task the queues left here stays with it.

@@ -121,7 +121,7 @@ func TestQueuedWorkChoosesTheMachine(t *testing.T) {
 		"inside an admitted task, a part of unknown cost just left here": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, r *Runner, _ *config.Task) {
 			r.heavy = 1
 			loadHere(t, 0)
-			placedBefore(t, 30*time.Second, 0)
+			placedBefore(t, 90*time.Second, 0)
 		}},
 		"a task left here half a minute ago": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
 			placedBefore(t, 30*time.Second, 90000)
