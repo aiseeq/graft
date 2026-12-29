@@ -427,7 +427,16 @@ func TestContainerCPUClientArguments(t *testing.T) {
 		ok, compose   bool
 		name, project string
 	}{
+		{[]string{"docker", "run", "image"}, true, false, "", ""},
 		{[]string{"docker", "run", "--name", "one", "image", "--name", "wrong"}, true, false, "one", ""},
+		{[]string{"docker", "run", "--name=one", "image"}, true, false, "one", ""},
+		{[]string{"docker", "run", "-dit", "image"}, true, false, "", ""},
+		{[]string{"docker", "run", "-itp80:80", "image"}, true, false, "", ""},
+		{[]string{"docker", "run", "--", "image"}, true, false, "", ""},
+		{[]string{"docker", "run"}, false, false, "", ""},
+		{[]string{"docker", "-H", "hostA", "run", "image"}, true, false, "", ""},
+		{[]string{"podman", "run", "image"}, true, false, "", ""},
+		{[]string{"docker", "container", "run", "--name", "one", "image"}, true, false, "one", ""},
 		{[]string{"docker", "run", "image", "--name", "wrong"}, true, false, "", ""},
 		{[]string{"docker", "exec", "container", "run", "--name", "wrong"}, false, false, "", ""},
 		{[]string{"podman", "run", "--network", "none", "image", "run"}, true, false, "", ""},

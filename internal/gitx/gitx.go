@@ -68,9 +68,9 @@ func Open(dir string) (*Repo, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) != 3 {
-		return nil, fmt.Errorf("unexpected git rev-parse output: %q", out)
+	lines, err := gitroot.ParseRevParsePaths(out, 3)
+	if err != nil {
+		return nil, fmt.Errorf("parsing git rev-parse paths %q: %w", out, err)
 	}
 	return &Repo{
 		Root:      filepath.FromSlash(lines[0]),
@@ -658,9 +658,9 @@ func OpenObjects(dir string) (*Repo, error) {
 	if bareErr != nil {
 		return nil, errors.Join(err, bareErr)
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) != 2 {
-		return nil, fmt.Errorf("unexpected git rev-parse output: %q", out)
+	lines, parseErr := gitroot.ParseRevParsePaths(out, 2)
+	if parseErr != nil {
+		return nil, fmt.Errorf("parsing git rev-parse paths %q: %w", out, parseErr)
 	}
 	gitDir := filepath.FromSlash(lines[0])
 	return &Repo{Root: gitDir, GitDir: gitDir, CommonDir: filepath.FromSlash(lines[1])}, nil

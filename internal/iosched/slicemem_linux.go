@@ -131,20 +131,23 @@ func (s *SliceMemory) read() (limited bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("read memory.stat: %w", err)
 	}
-	for line := range strings.SplitSeq(string(stat), "\n") {
-		key, value, _ := strings.Cut(line, " ")
-		switch key {
+	tooLargePinned := false
+	if err := proc.EachKeyedUint64(stat, func(key []byte, value uint64) {
+		switch string(key) {
 		case "anon", "shmem":
-			n, err := strconv.ParseInt(value, 10, 64)
-			if err != nil {
-				return false, fmt.Errorf("memory.stat: %q: %w", line, err)
+			if value > uint64(1<<63-1) {
+				tooLargePinned = true
+				return
 			}
-			s.Pinned += n
+			s.Pinned += int64(value)
 		case "workingset_refault_file":
-			if s.Refaults, err = strconv.ParseUint(value, 10, 64); err != nil {
-				return false, fmt.Errorf("memory.stat: %q: %w", line, err)
-			}
+			s.Refaults = value
 		}
+	}); err != nil {
+		return false, fmt.Errorf("memory.stat: %w", err)
+	}
+	if tooLargePinned {
+		return false, fmt.Errorf("memory.stat: anon or shmem is too large")
 	}
 	return true, nil
 }

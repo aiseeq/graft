@@ -745,12 +745,11 @@ func cleanQueueState(path string, queue []queueEntry) {
 		return
 	}
 	for _, temporary := range temps {
-		base := filepath.Base(temporary)
-		i := strings.LastIndex(base, ".lticket.state.tmp-")
-		if i < 1 {
+		original, ok := atomicfile.OriginalName(filepath.Base(temporary))
+		if !ok || !strings.HasPrefix(original, filepath.Base(path)+".queue.") || !strings.HasSuffix(original, ".lticket.state") {
 			continue
 		}
-		ticket := filepath.Join(filepath.Dir(path), base[1:i+len(".lticket")])
+		ticket := filepath.Join(filepath.Dir(path), strings.TrimSuffix(original, ".state"))
 		if !live[ticket] {
 			if err := os.Remove(temporary); err != nil && !errors.Is(err, os.ErrNotExist) {
 				fmt.Fprintf(os.Stderr, "graft: removing orphaned temporary queue state %s: %v\n", temporary, err)

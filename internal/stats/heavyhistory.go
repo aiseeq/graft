@@ -209,16 +209,8 @@ func pruneHeavyHistoryFiles(dir string, now time.Time) error {
 }
 
 func heavyHistoryTempName(name string) bool {
-	marker := strings.LastIndex(name, ".tmp-")
-	if marker < 1 || marker+len(".tmp-") == len(name) {
-		return false
-	}
-	for _, r := range name[marker+len(".tmp-"):] {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	original, ok := atomicfile.OriginalName(name)
+	return ok && strings.HasSuffix(original, ".jsonl")
 }
 
 func bytesLines(data []byte) [][]byte {

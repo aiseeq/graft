@@ -97,22 +97,19 @@ func glintWorkOff(env func(string) string, configDir string) (off bool, why stri
 	return off, ""
 }
 
-// glintConfigNames are the names glint looks for its configuration by.
-var glintConfigNames = []string{".glint.yaml", "glint.yaml"}
+const glintConfigName = ".glint.yaml"
 
 // glintConfigOutside is why the configuration of glint is not in the host copy:
 // the one at the root is a link out of the copy, or there is none and glint
 // takes the nearest one above it.
 func glintConfigOutside(root *os.Root, path string) string {
-	for _, name := range glintConfigNames {
-		if _, err := root.Stat(name); err == nil {
-			if err := glintResolvedInput(path, name); err != nil {
-				return "cannot inspect glint configuration: " + err.Error()
-			}
-			return ""
-		} else if !errors.Is(err, fs.ErrNotExist) {
+	if _, err := root.Stat(glintConfigName); err == nil {
+		if err := glintResolvedInput(path, glintConfigName); err != nil {
 			return "cannot inspect glint configuration: " + err.Error()
 		}
+		return ""
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "cannot inspect glint configuration: " + err.Error()
 	}
 	at, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -120,13 +117,11 @@ func glintConfigOutside(root *os.Root, path string) string {
 	}
 	for at != filepath.Dir(at) {
 		at = filepath.Dir(at)
-		for _, name := range glintConfigNames {
-			above := filepath.Join(at, name)
-			if _, err := os.Stat(above); err == nil {
-				return "glint takes its configuration from " + above + ", outside the host copy"
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return "cannot inspect glint configuration: " + err.Error()
-			}
+		above := filepath.Join(at, glintConfigName)
+		if _, err := os.Stat(above); err == nil {
+			return "glint takes its configuration from " + above + ", outside the host copy"
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "cannot inspect glint configuration: " + err.Error()
 		}
 	}
 	return ""

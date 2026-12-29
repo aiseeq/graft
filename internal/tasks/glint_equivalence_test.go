@@ -251,7 +251,7 @@ func TestGlintInputLinkedToAnOmittedDirectoryStaysHere(t *testing.T) {
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOWORK", "off")
 	task := &config.Task{Env: map[string]string{"XDG_CONFIG_HOME": t.TempDir()}, Run: []config.Step{{Argv: []string{tool, "check", "."}}}}
-	for _, link := range []string{".glint.yaml", "glint.yaml", "NOTES.md"} {
+	for _, link := range []string{".glint.yaml", "NOTES.md"} {
 		for dir, local := range map[string]bool{"out": true, "pc-out": true, ".git": true, "shared": false} {
 			root := t.TempDir()
 			writeTestFile(t, filepath.Join(root, ".git/info/exclude"), "")

@@ -112,15 +112,8 @@ func containerScopes(dirs []string) map[string]string {
 		}
 		for _, e := range entries {
 			name := e.Name()
-			id, ok := strings.CutPrefix(name, "docker-")
+			id, ok := akitproc.ContainerID(name)
 			if !ok {
-				id, ok = strings.CutPrefix(name, "libpod-")
-			}
-			if !ok {
-				continue
-			}
-			id, ok = strings.CutSuffix(id, ".scope")
-			if !ok || len(id) != 64 {
 				continue
 			}
 			found[id] = filepath.Join(dir, name)
@@ -145,17 +138,15 @@ func parseContainerClient(args []string) (containerClient, bool) {
 		}
 		i++
 	}
-	if i >= len(args) {
-		return containerClient{}, false
-	}
-	switch args[i] {
-	case "compose":
+	if i < len(args) && args[i] == "compose" {
 		return parseComposeClient(c, args[i+1:])
-	case "run":
-		return parseRunClient(c, args[i+1:])
-	default:
+	}
+	run, ok := akitproc.ParseDockerRun(args)
+	if !ok || !run.HasImage {
 		return containerClient{}, false
 	}
+	c.name = run.Name
+	return c, true
 }
 
 func parseComposeClient(c containerClient, args []string) (containerClient, bool) {
@@ -178,37 +169,11 @@ func parseComposeClient(c containerClient, args []string) (containerClient, bool
 	return c, i < len(args) && (args[i] == "up" || args[i] == "run")
 }
 
-func parseRunClient(c containerClient, args []string) (containerClient, bool) {
-	i := 0
-	for i < len(args) && strings.HasPrefix(args[i], "-") {
-		a := args[i]
-		i++
-		if a == "--" {
-			break
-		}
-		if v, ok := strings.CutPrefix(a, "--name="); ok {
-			c.name = v
-			continue
-		}
-		if valueFollows(a, runSwitches, "ditPq") && i < len(args) {
-			if a == "--name" {
-				c.name = args[i]
-			}
-			i++
-		}
-	}
-	return c, i < len(args)
-}
-
 // The options without a value: every other one of the engine takes the next
 // word, so an option graft does not know cannot hide the --name after it.
 var (
 	engineSwitches  = []string{"debug", "help", "remote", "tls", "tlsverify", "version"}
 	composeSwitches = []string{"all-resources", "compatibility", "dry-run", "help", "verbose"}
-	runSwitches     = []string{
-		"detach", "disable-content-trust", "help", "init", "interactive", "no-healthcheck", "no-hosts", "oom-kill-disable",
-		"privileged", "publish-all", "quiet", "read-only", "replace", "rm", "rmi", "sig-proxy", "tls-verify", "tty", "use-api-socket",
-	}
 )
 
 // valueFollows reports whether the value of option arg is the next word:

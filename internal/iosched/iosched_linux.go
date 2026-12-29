@@ -740,16 +740,10 @@ func readCgroupCounters(procRoot, filename string) (map[string]uint64, error) {
 		return nil, err
 	}
 	out := map[string]uint64{}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 {
-			continue
-		}
-		n, err := strconv.ParseUint(f[1], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %q: %w", filename, line, err)
-		}
-		out[f[0]] = n
+	if err := proc.EachKeyedUint64(b, func(key []byte, value uint64) {
+		out[string(key)] = value
+	}); err != nil {
+		return nil, fmt.Errorf("%s: %w", filename, err)
 	}
 	return out, nil
 }
@@ -832,10 +826,6 @@ func firstField(value string) string {
 
 // soleProcess says whether pid is the only process cgroup.procs lists.
 func soleProcess(procs string, pid int) bool {
-	for line := range strings.SplitSeq(procs, "\n") {
-		if line = strings.TrimSpace(line); line != "" && line != strconv.Itoa(pid) {
-			return false
-		}
-	}
-	return true
+	pids, err := proc.ParseCgroupPIDs([]byte(procs))
+	return err == nil && (len(pids) == 0 || len(pids) == 1 && pids[0] == pid)
 }

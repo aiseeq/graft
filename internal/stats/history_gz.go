@@ -306,16 +306,8 @@ func warnHistory(action, path string, err error) {
 }
 
 func historyGZTempName(name string) bool {
-	marker := strings.LastIndex(name, ".gz.tmp-")
-	if marker < 2 || marker+len(".gz.tmp-") == len(name) {
-		return false
-	}
-	for _, r := range name[marker+len(".gz.tmp-"):] {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return strings.HasPrefix(name, ".")
+	original, ok := atomicfile.OriginalName(name)
+	return ok && strings.HasSuffix(original, ".gz")
 }
 
 func removeOldHistoryGZTemp(dir string, e os.DirEntry) {

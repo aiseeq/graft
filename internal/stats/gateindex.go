@@ -1178,34 +1178,8 @@ func isGateIndexFilename(name, source string) bool {
 }
 
 func isGateIndexTempName(name, source string) bool {
-	prefix := "." + source + "-"
-	marker := strings.LastIndex(name, ".gidx.tmp-")
-	if !strings.HasPrefix(name, prefix) || marker <= len(prefix) {
-		return false
-	}
-	base := name[len(prefix):marker]
-	parts := strings.Split(base, "-")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return false
-	}
-	for _, part := range parts {
-		if _, err := strconv.ParseUint(part, 16, 64); err != nil {
-			return false
-		}
-	}
-	if marker+len(".gidx.tmp-") == len(name) {
-		return false
-	}
-	suffix := name[marker+len(".gidx.tmp-"):]
-	if suffix == "" {
-		return false
-	}
-	for _, r := range suffix {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	original, ok := atomicfile.OriginalName(name)
+	return ok && isGateIndexFilename(original, source)
 }
 
 func removeGateIndexOrphan(path string) error {

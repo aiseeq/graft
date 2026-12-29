@@ -105,7 +105,7 @@ func processMemory(pid int, clients bool) (int64, string, error) {
 		if !ok || (name != "RssAnon" && name != "RssShmem") {
 			continue
 		}
-		n, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(value), " kB"), 10, 64)
+		n, err := akitproc.ParseMemoryKB(strings.TrimSpace(value))
 		if err != nil {
 			return 0, "", fmt.Errorf("/proc/%d/status: %s: %w", pid, name, err)
 		}
