@@ -33,9 +33,9 @@ func (l *Writer) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	if len(l.pending)+l.inflight+len(p) > MaxPending {
 		l.dropped++
-		return len(p), nil
+	} else {
+		l.pending = append(l.pending, p...)
 	}
-	l.pending = append(l.pending, p...)
 	if l.idle == nil {
 		l.idle = make(chan struct{})
 		go l.pass()

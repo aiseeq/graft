@@ -18,6 +18,22 @@ func (w *slowPipe) Write(p []byte) (int, error) {
 	return w.got.Write(p)
 }
 
+// TestDroppedAloneIsCounted: a message past the bound is counted though no
+// other is said.
+func TestDroppedAloneIsCounted(t *testing.T) {
+	var got strings.Builder
+	l := New(&got)
+	if _, err := l.Write(make([]byte, MaxPending+1)); err != nil {
+		t.Fatal(err)
+	}
+	if !l.ReadWithin(t.Context(), 10*time.Second) {
+		t.Fatal("the count was not written")
+	}
+	if want := "graft: 1 messages of this wait were dropped: nobody read them\n"; got.String() != want {
+		t.Errorf("got %q, want %q", got.String(), want)
+	}
+}
+
 // TestDroppedAreCountedWithNothingPending: the count of the dropped messages
 // is said though a full log was taken whole before they came.
 func TestDroppedAreCountedWithNothingPending(t *testing.T) {
