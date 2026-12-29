@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -135,7 +136,7 @@ func (s *SliceMemory) read() (limited bool, err error) {
 	if err := proc.EachKeyedUint64(stat, func(key []byte, value uint64) {
 		switch string(key) {
 		case "anon", "shmem":
-			if value > uint64(1<<63-1) {
+			if value > math.MaxInt64 {
 				tooLargePinned = true
 				return
 			}

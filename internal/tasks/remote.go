@@ -157,11 +157,8 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	if why := r.userHostStays(t, dir, args); why != "" {
 		return stayBound(why)
 	}
-	if r.userRemote && name == ExecTask && inputGiven(r.Stdin) {
-		return stay("its standard input is a pipe or a file, which the host does not get (add < /dev/null when the command does not read it)")
-	}
-	if r.keptWhole() {
-		return stay(partStaysHere)
+	if why := r.partOrInputHere(name); why != "" {
+		return stay(why)
 	}
 	if !r.remoteAsked {
 		r.remoteAsked = true
@@ -201,18 +198,28 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	return true, "", nil
 }
 
-// inputGiven reports whether in is a pipe or a file with content. The terminal,
-// /dev/null and the socket an agent's shell has instead carry nothing.
+// partOrInputHere is why the task stays here with the task it is part of, or
+// with the input given to graft exec, which the user's host does not get.
+func (r *Runner) partOrInputHere(name string) string {
+	if r.keptWhole() {
+		return partStaysHere
+	}
+	if r.userRemote && name == ExecTask && inputGiven(r.Stdin) {
+		return "its standard input is a pipe or a file, which the host does not get (add < /dev/null when the command does not read it)"
+	}
+	return ""
+}
+
+// inputGiven reports whether in is a pipe or a file with content, or cannot be
+// told. The terminal, /dev/null and the socket an agent's shell has instead
+// carry nothing.
 func inputGiven(in io.Reader) bool {
 	f, ok := in.(*os.File)
 	if !ok {
 		return false
 	}
 	info, err := f.Stat()
-	if err != nil {
-		return false // closed: there is nothing to read
-	}
-	return info.Mode()&os.ModeNamedPipe != 0 || info.Mode().IsRegular() && info.Size() > 0
+	return err != nil || info.Mode()&os.ModeNamedPipe != 0 || info.Mode().IsRegular() && info.Size() > 0
 }
 
 // sayRemote says that a heavy task runs on the host of remote_heavy.
