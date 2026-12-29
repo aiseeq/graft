@@ -398,8 +398,11 @@ type frame struct {
 	here   string
 	// keptWhole marks a task the queues left on this machine with all it
 	// starts, and placedCoreS is what they expected all of it to cost.
-	keptWhole   bool
-	placedCoreS float64
+	keptWhole bool
+	// queuesInside marks a part of an admitted task that the queues left here:
+	// it waits for an admission of its own.
+	queuesInside bool
+	placedCoreS  float64
 	// remoteStarted records whether any status-file step in this task frame
 	// proves that its command started on the host.
 	remoteStarted bool
@@ -6416,7 +6419,7 @@ func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax string) (leave 
 			f.releaseAdmission = nil
 		}
 	}()
-	if r.heavy == 0 && (r.gateSplit || !r.LightByHistory[name]) {
+	if (r.heavy == 0 || r.queuesInside()) && (r.gateSplit || !r.LightByHistory[name]) {
 		adm, admitted, admissionLog, err := r.localAdmission(ctx, name)
 		log = admissionLog
 		if err == nil {
@@ -6747,7 +6750,7 @@ const HeavyRefusalEnv = "GRAFT_HEAVY_REFUSAL_BYPASS"
 // admit waits until the machine takes a heavy task and returns how long it
 // waited, by why, and the release the task calls when it ends.
 func (r *Runner) admit(ctx context.Context, name string, log io.Writer) (loadgate.Admission, func() error, error) {
-	if r.admitTask == nil && (r.heavy > 0 || os.Getenv(AdmittedEnv) != "") {
+	if r.admitTask == nil && (r.heavy > 0 || os.Getenv(AdmittedEnv) != "") && !r.queuesInside() {
 		return loadgate.Admission{}, func() error { return nil }, nil
 	}
 	wait, err := r.prepareAdmission(name, log)

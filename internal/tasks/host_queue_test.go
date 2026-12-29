@@ -15,7 +15,6 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/cpucount"
-	"github.com/aiseeq/graft/v2/internal/loadavg"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -63,24 +62,6 @@ func queueHere(t *testing.T, minutes float64) {
 	}
 }
 
-// loadHere makes load the 1-minute load average of this machine.
-func loadHere(t *testing.T, load float64) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "loadavg")
-	writeTestFile(t, path, fmt.Sprintf("%.2f 0.00 0.00 1/100 1\n", load))
-	t.Setenv(loadavg.FileEnv, path)
-}
-
-// placedBefore records a task left on this machine some time ago.
-func placedBefore(t *testing.T, ago time.Duration, coreS float64) {
-	t.Helper()
-	path, err := LoadLock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, filepath.Join(filepath.Dir(path), "placed.json"), fmt.Sprintf(`[{"at":%q,"core_s":%g}]`, time.Now().Add(-ago).Format(time.RFC3339Nano), coreS))
-}
-
 // TestQueuedWorkChoosesTheMachine: neither machine gets a task that can go to
 // both while it has more than ten minutes queued and the other one is idle.
 func TestQueuedWorkChoosesTheMachine(t *testing.T) {
@@ -102,29 +83,14 @@ func TestQueuedWorkChoosesTheMachine(t *testing.T) {
 		"a step of a deploy": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
 			t.Setenv(loadgate.EnvQueueFirst, "deploy")
 		}},
-		"inside an admitted task": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(t *testing.T, r *Runner, _ *config.Task) {
+		"inside an admitted task": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(_ *testing.T, r *Runner, _ *config.Task) {
 			r.heavy = 1
-			loadHere(t, 0)
 		}},
 		"in a graft of an admitted task": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
 			t.Setenv(AdmittedEnv, "1")
-			loadHere(t, 0)
 		}},
-		"inside an admitted task, a queue here": {host: 11, here: 1, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
-			t.Setenv(AdmittedEnv, "1")
-			loadHere(t, 0)
-		}},
-		"inside an admitted task, load here": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
-			t.Setenv(AdmittedEnv, "1")
-			loadHere(t, float64(cpucount.Physical()))
-		}},
-		"inside an admitted task, a part of unknown cost just left here": {host: 11, says: "heavy, on hostA", setup: func(t *testing.T, r *Runner, _ *config.Task) {
+		"inside an admitted task, a long queue here": {host: 11, here: 8, says: "heavy, on hostA", setup: func(_ *testing.T, r *Runner, _ *config.Task) {
 			r.heavy = 1
-			loadHere(t, 0)
-			placedBefore(t, 90*time.Second, 0)
-		}},
-		"a task left here half a minute ago": {host: 11, why: "hostA has 11m0s of work queued, this machine 0s", setup: func(t *testing.T, _ *Runner, _ *config.Task) {
-			placedBefore(t, 30*time.Second, 90000)
 		}},
 		"without a heavy mark": {host: 11, says: "heavy, on hostA", setup: func(_ *testing.T, _ *Runner, task *config.Task) {
 			task.Heavy = false
@@ -331,7 +297,7 @@ func TestStuckChoiceDoesNotHoldTheTask(t *testing.T) {
 	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if _, err := r.chooseByQueue(ctx, queuedWork{Cores: 1}, 1, 1, false); err == nil || ctx.Err() != nil {
+	if _, err := r.chooseByQueue(ctx, queuedWork{Cores: 1}, 1, 1); err == nil || ctx.Err() != nil {
 		t.Errorf("chose beside a stuck graft: %v, %v", err, ctx.Err())
 	}
 }
@@ -363,7 +329,7 @@ func TestPlacedTaskIsForgotten(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "placed.json")
 	now := time.Now()
 	writeTestFile(t, path, fmt.Sprintf(`[{"at":%q,"host":"hostA","core_s":5},{"at":%q,"host":"hostA","core_s":7},{"at":%q,"core_s":9}]`,
-		now.Add(-loadShows).Format(time.RFC3339Nano), now.Add(-time.Second).Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano)))
+		now.Add(-placedUnseen).Format(time.RFC3339Nano), now.Add(-time.Second).Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano)))
 	if got := recentlyPlaced(path, now); len(got) != 1 || got[0].CoreS != 7 {
 		t.Errorf("recently placed = %v, want the one of 7 core seconds", got)
 	}
@@ -431,4 +397,52 @@ func TestExecStaysHereByQueuedWork(t *testing.T) {
 	if p.admitted != 1 || p.sent(t) != "" || stdout.String() != "here\n" {
 		t.Errorf("admitted here %d times, sent %q, printed %q; want it here", p.admitted, p.sent(t), stdout.String())
 	}
+}
+
+// TestPartLeftHereQueuesInside: a part of an admitted task that the queues
+// leave here waits for an admission of its own, in the graft of that task and
+// in one its step starts; what the part starts goes under that admission.
+func TestPartLeftHereQueuesInside(t *testing.T) {
+	step := func(line string) config.Step { return config.Step{Argv: []string{"sh", "-c", line}} }
+	tasks := map[string]*config.Task{
+		"outer": {Heavy: true, Remote: new(false), Run: []config.Step{step("echo own"), {Task: "part"}}},
+		"part":  {Heavy: true, Run: []config.Step{step("echo part"), {Task: "inner"}, step("echo rest")}},
+		"inner": {Heavy: true, Run: []config.Step{step("echo inner")}},
+	}
+	load := func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
+	t.Run("in one graft", func(t *testing.T) {
+		p := newPCFirst(t)
+		p.withHostQueue(t, 30)
+		var stderr bytes.Buffer
+		r := p.runner(&config.Config{Tasks: tasks}, io.Discard, &stderr)
+		r.Load = load
+		if err := r.Run(context.Background(), "outer", nil); err != nil {
+			t.Fatalf("%v\n%s", err, stderr.String())
+		}
+		if p.sent(t) != "" || p.admitted != 2 || r.heavy != 0 {
+			t.Errorf("sent %q, admitted here %d times, %d left running; want 2 admissions, of outer and part\n%s", p.sent(t), p.admitted, r.heavy, stderr.String())
+		}
+	})
+	t.Run("in a graft of its step", func(t *testing.T) {
+		p := newPCFirst(t)
+		p.withHostQueue(t, 30)
+		t.Setenv(AdmittedEnv, "1")
+		var stderr bytes.Buffer
+		r := p.runner(&config.Config{Tasks: tasks}, io.Discard, &stderr)
+		r.Load, r.admitTask = load, nil // the real queue
+		if err := r.Run(context.Background(), "part", nil); err != nil {
+			t.Fatalf("%v\n%s", err, stderr.String())
+		}
+		path, err := stats.Path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(stats.AdmissionsPath(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(data), `"verdict":"admitted"`); p.sent(t) != "" || got != 1 {
+			t.Errorf("sent %q, %d admissions; want the one of part\n%s", p.sent(t), got, stderr.String())
+		}
+	})
 }

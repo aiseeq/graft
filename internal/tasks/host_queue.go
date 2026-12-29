@@ -19,7 +19,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/cpucount"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/execx"
-	"github.com/aiseeq/graft/v2/internal/loadavg"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -35,9 +34,6 @@ const (
 	// placedUnseen is how long a placed task counts beside the queue: one sent
 	// to the host stands in no queue while its tree is on the way.
 	placedUnseen = 15 * time.Second
-	// loadShows is when the 1-minute load average shows most of the load of a
-	// task placed here: 86% of it, and only 63% after one minute.
-	loadShows = 2 * time.Minute
 	// askedCostsMax bounds the commands of a task the host is asked the cost of.
 	askedCostsMax = 40
 	// partStaysHere is why a part of a task the queues left here stays with it.
@@ -112,8 +108,7 @@ func (r *Runner) shorterQueueHere(ctx context.Context, name string, t *config.Ta
 		return "", nil
 	}
 	own, whole := placedCost(commands, host.Costs)
-	inside := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
-	why, err := r.chooseByQueue(ctx, host, own, whole, inside)
+	why, err := r.chooseByQueue(ctx, host, own, whole)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
 	}
@@ -123,6 +118,9 @@ func (r *Runner) shorterQueueHere(ctx context.Context, name string, t *config.Ta
 	}
 	if n := len(r.frames); why != "" && n > 0 {
 		r.frames[n-1].keptWhole, r.frames[n-1].placedCoreS = true, whole
+		// The choice counted on this machine's queue, so the part joins it. The
+		// admission of the task around it holds nothing the part could wait for.
+		r.frames[n-1].queuesInside = r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
 		if r.early != nil {
 			// The part takes the admission the task around it waits for, and
 			// what is left of that task must not hold it in the host's queue.
@@ -138,6 +136,12 @@ func (r *Runner) shorterQueueHere(ctx context.Context, name string, t *config.Ta
 // hold this machine while they wait.
 func (r *Runner) keptWhole() bool {
 	return slices.ContainsFunc(r.frames, func(f *frame) bool { return f.keptWhole })
+}
+
+// queuesInside tells whether the running task waits for an admission of its own
+// inside an admitted one.
+func (r *Runner) queuesInside() bool {
+	return len(r.frames) > 0 && r.frames[len(r.frames)-1].queuesInside
 }
 
 // choosesQueue says whether the queues decide where the task runs. A step of a
@@ -287,10 +291,7 @@ func placedCost(commands []placedCommand, onHost []stats.CostForecast) (own, who
 // chooseByQueue compares the work queued on the host with that queued here,
 // both with the tasks placed a moment ago, and records the choice for a task
 // whose own commands cost own there, and all of whose work costs whole here.
-// One inside an admitted task would start here at once, past the queue and the
-// load: it stays only on a machine with neither, where nothing was placed
-// until the load shows it.
-func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole float64, inside bool) (why string, retErr error) {
+func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole float64) (why string, retErr error) {
 	ctx, cancel := context.WithTimeout(ctx, hostQueueTimeout)
 	defer cancel()
 	loadLock, err := LoadLock()
@@ -310,37 +311,24 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 	if err != nil {
 		return "", err
 	}
-	hostCoreS, hereCoreS, quiet := host.coreS(), 0.0, true
+	hostCoreS, hereCoreS := host.coreS(), 0.0
 	for _, ticket := range tickets {
 		if ticket.Alive {
 			hereCoreS += ticketCost(ticket.CoreS)
-			quiet = false
 		}
 	}
 	next := placedTask{At: time.Now(), Host: r.remoteHeavy.Host, CoreS: own}
 	placed := recentlyPlaced(path, next.At)
 	for _, p := range placed {
-		unseen := next.At.Sub(p.At) < placedUnseen
-		switch {
-		case p.Host == "":
-			quiet = false
-			if unseen {
-				hereCoreS += p.CoreS
-			}
-		case p.Host == r.remoteHeavy.Host && unseen:
+		switch p.Host {
+		case "":
+			hereCoreS += p.CoreS
+		case r.remoteHeavy.Host:
 			hostCoreS += p.CoreS
 		}
 	}
 	onHost, here := workTime(hostCoreS, host.Cores), workTime(hereCoreS, cpucount.Physical())
-	stays := onHost >= hostQueueEnough && queueHereWeight*here < onHost
-	if stays && inside {
-		load, err := loadavg.Read()
-		if err != nil {
-			return "", fmt.Errorf("reading the load: %w", err)
-		}
-		stays = quiet && 2*load <= float64(cpucount.Physical())
-	}
-	if stays {
+	if onHost >= hostQueueEnough && queueHereWeight*here < onHost {
 		next.Host, next.CoreS = "", whole
 		why = fmt.Sprintf("%s has %s of work queued, this machine %s", r.remoteHeavy.Host, onHost.Round(time.Second), here.Round(time.Second))
 	}
@@ -366,7 +354,7 @@ func recentlyPlaced(path string, now time.Time) []placedTask {
 		return nil
 	}
 	for _, p := range all {
-		if age := now.Sub(p.At); age >= 0 && age < loadShows {
+		if age := now.Sub(p.At); age >= 0 && age < placedUnseen {
 			recent = append(recent, p)
 		}
 	}

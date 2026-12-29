@@ -548,9 +548,8 @@ each command of the task, and the host answers what it cost there. The queue
 here counts double, as other programs take a part of this machine. The task then
 waits for this machine's admission and does not move again, and all it starts
 stays with it. A part left here takes the admission its bound outer task waits for,
-and the rest of that task stays too. A task inside another admitted one starts at once,
-so it stays only while nothing is queued here, no task was left here in the last
-two minutes, and the 1-minute load average is at most half of the cores. The steps of a deploy, a rush or a split gate, and a task
+and the rest of that task stays too. A task inside an admitted one that stays
+here waits for an admission of its own. The steps of a deploy, a rush or a split gate, and a task
 without `heavy: true` still go to the host. When
 `queue` fails or takes 10 seconds, the task goes to the host and says why. Set
 `queue` once both machines have a graft that knows it: an older one refuses the
