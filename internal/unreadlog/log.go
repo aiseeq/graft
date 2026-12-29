@@ -46,7 +46,7 @@ func (l *Writer) Write(p []byte) (int, error) {
 func (l *Writer) pass() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for len(l.pending) > 0 {
+	for len(l.pending) > 0 || l.dropped > 0 {
 		out := l.pending
 		l.pending = nil
 		if l.dropped > 0 {
