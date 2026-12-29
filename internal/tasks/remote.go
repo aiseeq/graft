@@ -142,17 +142,17 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	if r.Config.StackTask(name) || r.Config.StackBuild(name) {
 		return stay(stackHere)
 	}
-	why, err := r.stayHere(t, dir, name != ExecTask)
+	bound, err := r.stayHere(t, dir, name != ExecTask)
 	if err != nil {
 		return false, "", err
 	}
-	if why != "" {
+	if bound != "" {
 		if name == ExecTask {
 			if err := r.adviseExecLocal(t, dir, args); err != nil {
 				return false, "", err
 			}
 		}
-		return stayBound(why)
+		return stayBound(bound)
 	}
 	if why := r.userHostStays(t, dir, args); why != "" {
 		return stayBound(why)
@@ -185,15 +185,21 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		}
 		return stay(why)
 	}
-	why, err = r.shorterQueueHere(ctx, name, t)
+	queued, err := r.shorterQueueHere(ctx, name, t)
 	if err != nil {
 		return false, "", err
 	}
-	if why != "" {
+	if queued != "" {
 		// The numbers differ from run to run, and the stats count by reason.
-		_, _, err := stay(why)
+		_, _, err := stay(queued)
 		return false, rh.Host + " has much more work queued", err
 	}
+	r.sayRemote(name, rh.Host)
+	return true, "", nil
+}
+
+// sayRemote says that a heavy task runs on the host of remote_heavy.
+func (r *Runner) sayRemote(name, host string) {
 	if name == ExecTask {
 		// The command line is the caller's: say what of its environment does
 		// not travel, as a test that reads TMPDIR or a flag would differ there;
@@ -205,11 +211,10 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		if r.NoTree {
 			files += ", only this directory is sent"
 		}
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here, for what only this machine has)\n", name, rh.Host, files)
+		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here, for what only this machine has)\n", name, host, files)
 	} else {
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s\n", name, rh.Host)
+		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s\n", name, host)
 	}
-	return true, "", nil
 }
 
 // userHostStays is why the user's remote_heavy keeps a task without

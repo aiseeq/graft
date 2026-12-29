@@ -58,9 +58,22 @@ func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
 			fmt.Fprintf(r.Stdout, "%s: passed %s\n", name, passed)
 		}
 	}
-	failed, err := r.FailedUnpassed(ctx, inner)
+	failed, err := r.failedInner(ctx, dir, inner)
 	if err != nil {
 		return err
+	}
+	if missing = append(failed, missing...); len(missing) > 0 {
+		return fmt.Errorf("not passed on this tree:\n  %s", strings.Join(missing, "\n  "))
+	}
+	return nil
+}
+
+// failedInner names the tasks of inner whose last run on this tree failed,
+// with what to run.
+func (r *Runner) failedInner(ctx context.Context, dir string, inner []string) ([]string, error) {
+	failed, err := r.FailedUnpassed(ctx, inner)
+	if err != nil {
+		return nil, err
 	}
 	// A run that failed without naming a test, as a build does, is not in failed.
 	for _, ref := range inner {
@@ -70,20 +83,17 @@ func (r *Runner) VerifyTasks(ctx context.Context, names []string) error {
 		}
 		key, err := r.cacheKey(ctx, ref, nil)
 		if err != nil {
-			return fmt.Errorf("%s: %w", ref, err)
+			return nil, fmt.Errorf("%s: %w", ref, err)
 		}
 		runs, err := taskcache.Runs(dir, ref, key.id, 1)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(runs) > 0 && runs[0].Result == stats.ResultFail {
 			failed = append(failed, ref+": the last run failed; run "+again)
 		}
 	}
-	if missing = append(failed, missing...); len(missing) > 0 {
-		return fmt.Errorf("not passed on this tree:\n  %s", strings.Join(missing, "\n  "))
-	}
-	return nil
+	return failed, nil
 }
 
 // passOf tells when task name passed as it is now and, for a task without such
