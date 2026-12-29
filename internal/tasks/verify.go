@@ -381,7 +381,7 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 func (r *Runner) otherInputsPass(dir, name string, key taskKey, content string) (string, error) {
 	var last taskcache.Entry
 	err := taskcache.VisitRuns(dir, name, r.recordRepo(), func(e taskcache.Entry) bool {
-		if !e.Full || e.Result != stats.ResultPass || e.Content != content || len(e.Args) != 0 || e.Key == key.id {
+		if !e.Full || e.Result != stats.ResultPass || len(e.Flaky) != 0 || e.Content != content || len(e.Args) != 0 || e.Key == key.id {
 			return true
 		}
 		last = e

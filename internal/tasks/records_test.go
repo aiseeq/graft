@@ -620,11 +620,13 @@ tasks:
 		full    bool
 		args    []string
 		result  string
+		flaky   []taskcache.Test
 	}{
 		{content: whole + "other", full: true, result: stats.ResultPass},
 		{content: whole, result: stats.ResultPass},
 		{content: whole, full: true, args: []string{"-run=TestOne"}, result: stats.ResultPass},
 		{content: whole, full: true, result: stats.ResultFail},
+		{content: whole, full: true, result: stats.ResultPass, flaky: []taskcache.Test{{"projectA", "TestOne"}}},
 	} {
 		parts := make(map[string]string, len(key.parts))
 		for part, sum := range key.parts {
@@ -632,7 +634,7 @@ tasks:
 		}
 		parts["definition"] = fmt.Sprintf("different-%d", i)
 		e := taskcache.Entry{Project: r.project(), Task: "unit", Time: time.Now().Add(time.Duration(i) * time.Second), Parts: parts,
-			Record: &taskcache.Record{Repo: r.recordRepo(), Key: fmt.Sprintf("foreign-%d", i), Content: tc.content, Full: tc.full, Args: tc.args, Result: tc.result}}
+			Record: &taskcache.Record{Repo: r.recordRepo(), Key: fmt.Sprintf("foreign-%d", i), Content: tc.content, Full: tc.full, Args: tc.args, Result: tc.result, Flaky: tc.flaky}}
 		if err := taskcache.Store(dir, e.Record.Key, e); err != nil {
 			t.Fatal(err)
 		}
