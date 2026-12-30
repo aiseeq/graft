@@ -581,6 +581,31 @@ func listWorktrees(repo *gitx.Repo) ([]worktree, error) {
 	return trees, nil
 }
 
+// workingDir reads link, the cwd of a process in /proc. The kernel does not
+// name a directory deeper than a path may be long: its nearest ancestor with a
+// name stands for it, which is in the same work tree.
+func workingDir(link string) (string, error) {
+	dir, err := os.Readlink(link)
+	if !errors.Is(err, syscall.ENAMETOOLONG) {
+		return dir, err
+	}
+	at, err := os.Open(link)
+	if err != nil {
+		return "", fmt.Errorf("open a directory too deep to name: %w", err)
+	}
+	for {
+		parent, err := os.Open(fmt.Sprintf("/proc/self/fd/%d/..", at.Fd()))
+		if err := errors.Join(err, at.Close()); err != nil {
+			return "", fmt.Errorf("go up from a directory too deep to name: %w", err)
+		}
+		at = parent
+		dir, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", at.Fd()))
+		if !errors.Is(err, syscall.ENAMETOOLONG) {
+			return dir, errors.Join(err, at.Close())
+		}
+	}
+}
+
 // openFileMark tells a process that holds a file open from one that works in
 // the directory.
 const openFileMark = " (a file open)"
@@ -599,7 +624,7 @@ func processPaths() (map[string][]string, error) {
 			continue
 		}
 		proc := filepath.Join("/proc", e.Name())
-		dir, err := os.Readlink(filepath.Join(proc, "cwd"))
+		dir, err := workingDir(filepath.Join(proc, "cwd"))
 		if gone(err) {
 			continue
 		}
