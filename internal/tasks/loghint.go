@@ -54,8 +54,9 @@ func (r *Runner) logCommand(t *config.Task, dir string) string {
 		return ""
 	}
 	tree, err := parseShell(text)
+	//nolint:error-masking,silent-error-handling // no hint for a text that is not a script: bash itself says what is wrong when it runs
 	if err != nil {
-		return "" // bash says what is wrong with it
+		return ""
 	}
 	h := &logHint{runner: r, task: t, tree: tree, text: text, dir: dir}
 	for _, stmt := range tree.file.Stmts {

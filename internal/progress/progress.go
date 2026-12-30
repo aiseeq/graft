@@ -56,6 +56,9 @@ func FirstLine(out io.Writer, message string) {
 	_, _ = Write(out, []byte(message+"\n"), Span{0, len(line) + 1})
 }
 
+// fileMode is of a progress file made here: only its user reads the lines.
+const fileMode = 0o600
+
 // Append records complete progress lines already delivered to stderr.
 func Append(message string) {
 	path := os.Getenv("GRAFT_PROGRESS_FILE")
@@ -68,7 +71,7 @@ func Append(message string) {
 	} else if err != nil && !os.IsNotExist(err) {
 		return
 	}
-	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileMode)
 	// silent-error-handling: safe — progress file failures must not affect stderr or the run.
 	if err != nil {
 		return

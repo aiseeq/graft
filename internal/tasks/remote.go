@@ -137,18 +137,7 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	}
 	stayBound := func(why string) (bool, string, error) {
 		remote, here, err := stay(why)
-		if name == ExecTask && r.localForNothing() {
-			return remote, here, err // adviseExecLocal has printed the call
-		}
-		ready := ""
-		if name == ExecTask {
-			ready = r.hintExec(t, dir)
-		}
-		if ready != "" {
-			progress.Printf(r.Stderr, "graft: exec: with --env NAME for a variable of yours the command needs, %s\n", ready)
-		} else {
-			r.hintScriptText(t, dir)
-		}
+		r.hintBound(name, t, dir)
 		return remote, here, err
 	}
 	if r.Config.StackTask(name) || r.Config.StackBuild(name) {

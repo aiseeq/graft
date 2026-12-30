@@ -13,6 +13,7 @@ import (
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -31,6 +32,20 @@ func (r *Runner) hintScriptText(t *config.Task, dir string) {
 		fmt.Fprintf(r.Stderr, "graft: exec: given as text, the script goes to %s; keep its temporary files in mktemp -d and print its result, as the files it writes stay there: %s\n",
 			r.remoteHeavy.Host, command)
 	}
+}
+
+// hintBound prints the call of a task that stays here which goes to the host.
+func (r *Runner) hintBound(name string, t *config.Task, dir string) {
+	if name == ExecTask {
+		if r.localForNothing() {
+			return // adviseExecLocal has printed it
+		}
+		if ready := r.hintExec(t, dir); ready != "" {
+			progress.Printf(r.Stderr, "graft: exec: with --env NAME for a variable of yours the command needs, %s\n", ready)
+			return
+		}
+	}
+	r.hintScriptText(t, dir)
 }
 
 // hintExec is the ready call for the host of a command that stays here, "" when
