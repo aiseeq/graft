@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/testutil"
 )
@@ -229,7 +230,7 @@ func TestExecRefusalsDoNotCreateLightHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(goShim, []byte("#!/bin/sh\nif [ \"$1\" = env ]; then exec '"+strings.ReplaceAll(goPath, "'", "'\\''")+"' \"$@\"; fi\nexit 0\n"), 0o700); err != nil {
+	if err := os.WriteFile(goShim, []byte("#!/bin/sh\nif [ \"$1\" = env ]; then exec "+shellcmd.Quote(goPath)+" \"$@\"; fi\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	f.env = append(f.env, "XDG_CACHE_HOME="+cacheHome, "XDG_CONFIG_HOME="+userHome, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))

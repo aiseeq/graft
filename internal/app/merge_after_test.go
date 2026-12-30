@@ -74,7 +74,7 @@ func TestMergeAfterFailureDoesNotFailMergeAndPrintsRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Merge failed: %v", err)
 	}
-	if !strings.Contains(stderr.String(), "graft: merge.after: projecta failed:") || !strings.Contains(stderr.String(), "rerun: graft -C '") || !strings.Contains(stderr.String(), "' 'projecta'") {
+	if !strings.Contains(stderr.String(), "graft: merge.after: projecta failed:") || !strings.Contains(stderr.String(), "rerun: graft -C "+f.work+" projecta\n") {
 		t.Fatalf("stderr %q; want one retry command", stderr.String())
 	}
 	if strings.Count(stderr.String(), "graft: merge.after: projecta failed:") != 1 {
@@ -329,7 +329,7 @@ func TestMergeAfterPassLimitNamesTasksOfLatestHead(t *testing.T) {
 		f.git(f.work, "commit", "-q", "-m", "moved again")
 	}})
 	out := stderr.String()
-	if !strings.Contains(out, "stopped after 5 passes; rerun: graft -C ") || !strings.Contains(out, " 'projectb'\n") {
+	if !strings.Contains(out, "stopped after 5 passes; rerun: graft -C ") || !strings.Contains(out, " projectb\n") {
 		t.Fatalf("stderr %q; want a rerun of the tasks of the latest HEAD", out)
 	}
 	if strings.Contains(out, "projecta") {

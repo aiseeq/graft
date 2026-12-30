@@ -1096,7 +1096,7 @@ func TestMergeWarnsAboutDeadTemporaryWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := f.mustGraft("merge", "feature/PROJ-42")
-	if !strings.Contains(out, "is left by a graft merge that is gone") || !strings.Contains(out, "git worktree remove --force '"+worktree+"' && rm -rf '"+root+"'") {
+	if !strings.Contains(out, "is left by a graft merge that is gone") || !strings.Contains(out, "git worktree remove --force "+worktree+" && rm -rf "+root) {
 		t.Errorf("missing warning about the left temporary worktree:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(worktree, "base.txt")); err != nil {
@@ -1131,7 +1131,7 @@ func TestMergeFindsOrphanUnderSymlinkedTMPDIR(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := f.mustGraft("merge", "feature/PROJ-42")
-	if !strings.Contains(out, "git worktree remove --force '"+resolvedWorktree+"'") {
+	if !strings.Contains(out, "git worktree remove --force "+resolvedWorktree) {
 		t.Errorf("missing registered worktree cleanup command:\n%s", out)
 	}
 }
@@ -1150,7 +1150,7 @@ func TestMergeWarnsHowToRemoveUnregisteredMergeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := f.mustGraft("merge", "feature/PROJ-42")
-	if !strings.Contains(out, "rm -rf '"+root+"'") {
+	if !strings.Contains(out, "rm -rf "+root) {
 		t.Errorf("missing cleanup command for an unregistered merge directory:\n%s", out)
 	}
 }

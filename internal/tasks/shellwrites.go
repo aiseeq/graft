@@ -11,14 +11,11 @@ import (
 )
 
 // redirWrites reports whether a redirection opens target, the source of its
-// word, to write. <> does too, though akit leaves it out: it asks for a file
-// written for sure, graft for one that may be.
+// word, to write. akit answers for a file written for sure, graft asks for one
+// that may be: <> opens it for both, and zsh writes the file of 2>&file, an
+// error in bash, so the descriptor is left out.
 func redirWrites(redir *syntax.Redirect, target string) bool {
-	n := ""
-	if redir.N != nil {
-		n = redir.N.Value
-	}
-	return redir.Op == syntax.RdrInOut || shellcmd.RedirWrites(redir.Op.String(), n, target, !strings.ContainsAny(target, "$`"))
+	return redir.Op == syntax.RdrInOut || shellcmd.RedirWrites(redir.Op.String(), "", target, !strings.ContainsAny(target, "$`"))
 }
 
 // writes is why a redirection in the text writes a file here.

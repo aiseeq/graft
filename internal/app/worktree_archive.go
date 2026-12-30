@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -653,19 +654,15 @@ func pushWorktreeArchiveTag(a *App, repo *gitx.Repo, remotes []string, plan *wor
 }
 
 func archiveRetryCommand(o WorktreeArchiveOptions, reason string) string {
-	args := []string{"graft worktree archive", "--reason", shellQuote(reason)}
+	args := []string{"graft worktree archive", "--reason", shellcmd.Quote(reason)}
 	if o.Name != "" {
-		args = append(args, "--name", shellQuote(o.Name))
+		args = append(args, "--name", shellcmd.Quote(o.Name))
 	}
 	if o.Trunk != "" {
-		args = append(args, "--trunk", shellQuote(o.Trunk))
+		args = append(args, "--trunk", shellcmd.Quote(o.Trunk))
 	}
-	args = append(args, shellQuote(o.Branch))
+	args = append(args, shellcmd.Quote(o.Branch))
 	return strings.Join(args, " ")
-}
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
 // remains says what of the branch is still there.

@@ -292,7 +292,7 @@ func (a *App) mergeAfterPassLimit(repo *gitx.Repo) {
 	}
 	var reruns []string
 	for _, name := range cfg.Merge.After {
-		reruns = append(reruns, "graft -C "+shellQuote(repo.Root)+" "+shellQuote(name))
+		reruns = append(reruns, "graft -C "+shellcmd.Quote(repo.Root)+" "+shellcmd.Quote(name))
 	}
 	if len(reruns) == 0 {
 		fmt.Fprintf(a.Stderr, "graft: merge.after: stopped after 5 passes; %s has no tasks now\n", gitx.Short(head))
@@ -303,7 +303,7 @@ func (a *App) mergeAfterPassLimit(repo *gitx.Repo) {
 
 func (a *App) mergeAfterFailure(root, task string, err error, taskStderr string) {
 	message := strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\r\n", "\n"), "\n", "; ")
-	fmt.Fprintf(a.Stderr, "graft: merge.after: %s failed: %s; rerun: graft -C %s %s\n", task, message, shellQuote(root), shellQuote(task))
+	fmt.Fprintf(a.Stderr, "graft: merge.after: %s failed: %s; rerun: graft -C %s %s\n", task, message, shellcmd.Quote(root), shellcmd.Quote(task))
 	trimmed := strings.TrimRight(taskStderr, "\r\n")
 	if trimmed == "" {
 		return
@@ -925,11 +925,11 @@ func worktreesInMergeRoot(root string, trees []worktree) ([]string, error) {
 }
 
 func registeredMergeCleanup(root, wt string) string {
-	return "git worktree remove --force " + shellQuote(wt) + " && rm -rf " + shellQuote(root)
+	return "git worktree remove --force " + shellcmd.Quote(wt) + " && rm -rf " + shellcmd.Quote(root)
 }
 
 func unregisteredMergeCleanup(root string) string {
-	return "rm -rf " + shellQuote(root)
+	return "rm -rf " + shellcmd.Quote(root)
 }
 
 func (s *mergeState) cleanup() {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -36,7 +37,7 @@ func TestNoCloneReasonExplicitlyShowsUntrackedFiles(t *testing.T) {
 	}
 	bin := t.TempDir()
 	argsLog := filepath.Join(t.TempDir(), "git-args")
-	shim := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\nexec %s \"$@\"\n", shellQuote(argsLog), shellQuote(realGit))
+	shim := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\nexec %s \"$@\"\n", shellcmd.Quote(argsLog), shellcmd.Quote(realGit))
 	gitShim := filepath.Join(bin, "git")
 	if err := os.WriteFile(gitShim, []byte(shim), 0o755); err != nil {
 		t.Fatal(err)
@@ -57,5 +58,3 @@ func TestNoCloneReasonExplicitlyShowsUntrackedFiles(t *testing.T) {
 		t.Fatalf("git status args = %q", args)
 	}
 }
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }

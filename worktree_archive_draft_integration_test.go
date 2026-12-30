@@ -218,7 +218,7 @@ func TestWorktreeArchiveContinuesOnRemote(t *testing.T) {
 	f.commitIn(path, ownEmail, "more.txt", "more\n")
 	hook := f.hook("origin", "update", `case "$3" in 0000*) echo no deletion; exit 1;; esac`)
 	out, code := f.archive("idea")
-	if code == 0 || !strings.Contains(out, "remote branch idea on origin is not removed") || !strings.Contains(out, "continue with: graft worktree archive --reason 'superseded' 'idea'") || !f.onOrigin("idea") {
+	if code == 0 || !strings.Contains(out, "remote branch idea on origin is not removed") || !strings.Contains(out, "continue with: graft worktree archive --reason superseded idea") || !f.onOrigin("idea") {
 		t.Fatalf("a failed deletion was not reported, exit %d:\n%s", code, out)
 	}
 	if err := os.Remove(hook); err != nil {

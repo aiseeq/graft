@@ -666,12 +666,24 @@ func unquoted(word string) (string, bool) {
 var doubleQuoteEnds = regexp.MustCompile(`(?:^|[^\\])"`)
 
 // source reads a file sourced by a path graft can tell; one named by a
-// variable, mostly a library of the machine, is let go.
+// variable, mostly a library of the machine, is let go. A first word like -p is
+// an option in bash and the name of a file in zsh, so both are read.
 func (c *callReader) source(call shellcmd.Call, args []string) string {
+	if len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "--" {
+		if why := c.sourced(call, args, 0); why != "" {
+			return why
+		}
+	}
 	file, ok := shellcmd.SourceFile(args)
 	if !ok {
 		return ""
 	}
+	return c.sourced(call, args, file)
+}
+
+// sourced reads the file args name at index file; the words after it are its
+// arguments.
+func (c *callReader) sourced(call shellcmd.Call, args []string, file int) string {
 	args = args[file:]
 	switch {
 	case unknownWord(args[0]):
