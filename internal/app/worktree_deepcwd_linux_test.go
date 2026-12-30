@@ -10,12 +10,13 @@ import (
 )
 
 // TestProcessPathsBelowTheLongestPath: the kernel does not name a working
-// directory deeper than a path may be long, and one such process must not
-// stop graft worktree clean; an ancestor inside the same tree stands for it.
+// directory deeper than a path may be long, nor an open one, and one such
+// process must not stop graft worktree clean; an ancestor inside the same tree
+// stands for either.
 func TestProcessPathsBelowTheLongestPath(t *testing.T) {
 	root := t.TempDir()
 	name := strings.Repeat("d", 250)
-	cmd := exec.Command("sh", "-c", `i=0; while [ $i -lt 20 ]; do mkdir "$1" && cd -P "$1" 2>/dev/null || exit 1; i=$((i+1)); done; echo ready; read -r _`, "sh", name)
+	cmd := exec.Command("sh", "-c", `i=0; while [ $i -lt 20 ]; do mkdir "$1" && cd -P "$1" 2>/dev/null || exit 1; i=$((i+1)); done; exec 3<.; echo ready; read -r _`, "sh", name)
 	cmd.Dir = root
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -40,10 +41,14 @@ func TestProcessPathsBelowTheLongestPath(t *testing.T) {
 	if pathsErr != nil {
 		t.Fatal(pathsErr)
 	}
-	for dir, who := range paths {
-		if strings.HasPrefix(dir, root+"/"+name) && slices.ContainsFunc(who, func(w string) bool { return strings.HasSuffix(w, "pid "+strconv.Itoa(cmd.Process.Pid)) }) {
-			return
+	pid := "pid " + strconv.Itoa(cmd.Process.Pid)
+	for _, mark := range []string{pid, pid + openFileMark} {
+		found := false
+		for dir, who := range paths {
+			found = found || strings.HasPrefix(dir, root+"/"+name) && slices.ContainsFunc(who, func(w string) bool { return strings.HasSuffix(w, mark) })
+		}
+		if !found {
+			t.Errorf("no directory under %s for %q", root, mark)
 		}
 	}
-	t.Errorf("no directory under %s for pid %d", root, cmd.Process.Pid)
 }

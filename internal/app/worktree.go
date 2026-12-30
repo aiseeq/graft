@@ -581,15 +581,17 @@ func listWorktrees(repo *gitx.Repo) ([]worktree, error) {
 	return trees, nil
 }
 
-// workingDir reads link, the cwd of a process in /proc. The kernel does not
-// name a directory deeper than a path may be long: its nearest ancestor with a
-// name stands for it, which is in the same work tree.
-func workingDir(link string) (string, error) {
+// processPath reads link, the cwd or an open file of a process in /proc. The
+// kernel does not name what is deeper than a path may be long: for a directory
+// its nearest ancestor with a name stands, which is in the same work tree. A
+// file that deep is an error, as it does not lead to its directory.
+func processPath(link string) (string, error) {
 	dir, err := os.Readlink(link)
 	if !errors.Is(err, syscall.ENAMETOOLONG) {
 		return dir, err
 	}
-	at, err := os.Open(link)
+	// Nothing but a directory is opened: a pipe or a device could block.
+	at, err := os.OpenFile(link, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return "", fmt.Errorf("open a directory too deep to name: %w", err)
 	}
@@ -624,7 +626,7 @@ func processPaths() (map[string][]string, error) {
 			continue
 		}
 		proc := filepath.Join("/proc", e.Name())
-		dir, err := workingDir(filepath.Join(proc, "cwd"))
+		dir, err := processPath(filepath.Join(proc, "cwd"))
 		if gone(err) {
 			continue
 		}
@@ -648,7 +650,7 @@ func processPaths() (map[string][]string, error) {
 			return nil, fmt.Errorf("a process's open files: %w", err)
 		}
 		for _, fd := range fds {
-			file, err := os.Readlink(filepath.Join(proc, "fd", fd.Name()))
+			file, err := processPath(filepath.Join(proc, "fd", fd.Name()))
 			switch {
 			case gone(err):
 				// Closed while being read.
