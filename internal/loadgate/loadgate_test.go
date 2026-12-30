@@ -1511,9 +1511,15 @@ func TestPriorityZeroBudgetDoesNotStartOverLA1(t *testing.T) {
 	if _, err := p.spend(context.Background(), base, base.Add(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	progressFile := filepath.Join(t.TempDir(), "progress")
+	t.Setenv("GRAFT_PROGRESS_FILE", progressFile)
 	log := newNoteLog()
 	done := startPriorityWait("deploy-step", p, log, testLoad, filepath.Join(t.TempDir(), "load.lock"))
 	note := log.awaitNote(t)
+	// The note can carry why a measurement failed, so it is no progress.
+	if data, err := os.ReadFile(progressFile); err != nil && !errors.Is(err, os.ErrNotExist) || strings.Contains(string(data), "budget exhausted") {
+		t.Errorf("progress file: %q, %v", data, err)
+	}
 	assertSpentNote(t, note, "deploy-step", "budget exhausted (budget 10s), spent by other tasks of this deploy before this task", "last wait: ", "budget on entry 0s; now: load average 1m 22.00", "limit 11")
 	if strings.Contains(note, "last wait: this task did not wait") {
 		t.Errorf("note without what the task waited for:\n%s", note)

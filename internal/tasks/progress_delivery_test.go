@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,6 +42,39 @@ func TestProgressHeldDelivery(t *testing.T) {
 				t.Fatalf("missing line: %q", data)
 			}
 		})
+	}
+}
+
+// writes keeps each write apart: another writer to the same stderr can get
+// between two of them.
+type writes []string
+
+func (w *writes) Write(p []byte) (int, error) {
+	*w = append(*w, string(p))
+	return len(p), nil
+}
+
+func TestProgressHeldOutputIsOneWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "progress")
+	t.Setenv("GRAFT_PROGRESS_FILE", path)
+	var out writes
+	log := &stepLog{dst: &out}
+	log.hold()
+	if err := log.flush(); err != nil || len(out) != 0 {
+		t.Fatalf("nothing held: %q, %v", out, err)
+	}
+	log.hold()
+	fmt.Fprintln(log, "before")
+	progress.Printf(log, "graft: waiting\n")
+	progress.FirstLine(log, "graft: placed\nwarning")
+	if err := log.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if want := "before\ngraft: waiting\ngraft: placed\nwarning\n"; len(out) != 1 || out[0] != want {
+		t.Errorf("writes %q, want one of %q", out, want)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "graft: waiting\ngraft: placed\n" {
+		t.Errorf("file %q, %v", data, err)
 	}
 }
 

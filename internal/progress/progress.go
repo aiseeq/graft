@@ -10,9 +10,12 @@ import (
 	"syscall"
 )
 
+// Span is the bytes of an output, whole lines, that are progress.
+type Span struct{ Start, End int }
+
 // Receiver can defer progress until it delivers its output.
 type Receiver interface {
-	WriteProgress(p []byte, progressBytes int) (int, error)
+	WriteProgress(p []byte, spans ...Span) (int, error)
 }
 
 // OutputOnly keeps diagnostics sent to stdout out of the stderr progress file.
@@ -20,18 +23,21 @@ func OutputOnly(out io.Writer) io.Writer { return outputOnly{out} }
 
 type outputOnly struct{ io.Writer }
 
-func (out outputOnly) WriteProgress(p []byte, _ int) (int, error) {
+func (out outputOnly) WriteProgress(p []byte, _ ...Span) (int, error) {
 	return out.Write(p)
 }
 
-// Write sends the complete output to out and marks its initial progressBytes.
-func Write(out io.Writer, p []byte, progressBytes int) (int, error) {
+// Write sends the complete output to out in one write, so no other writer
+// gets between its lines, and marks its spans.
+func Write(out io.Writer, p []byte, spans ...Span) (int, error) {
 	if receiver, ok := out.(Receiver); ok {
-		return receiver.WriteProgress(p, progressBytes)
+		return receiver.WriteProgress(p, spans...)
 	}
 	n, err := out.Write(p)
-	if progressBytes > 0 {
-		Append(string(p[:min(n, progressBytes)]))
+	for _, s := range spans {
+		if s.Start < n {
+			Append(string(p[s.Start:min(n, s.End)]))
+		}
 	}
 	return n, err
 }
@@ -40,14 +46,14 @@ func Write(out io.Writer, p []byte, progressBytes int) (int, error) {
 func Printf(out io.Writer, format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	// ignored-error: safe — diagnostic writes have always been best effort.
-	_, _ = Write(out, []byte(line), len(line))
+	_, _ = Write(out, []byte(line), Span{0, len(line)})
 }
 
 // FirstLine prints a message whose first line alone is progress.
 func FirstLine(out io.Writer, message string) {
 	line, _, _ := strings.Cut(message, "\n")
 	// ignored-error: safe — diagnostic writes have always been best effort.
-	_, _ = Write(out, []byte(message+"\n"), len(line)+1)
+	_, _ = Write(out, []byte(message+"\n"), Span{0, len(line) + 1})
 }
 
 // Append records complete progress lines already delivered to stderr.

@@ -1302,7 +1302,8 @@ func (m *machine) noteSpent(ctx context.Context, p *Priority) {
 		m.budgetTotal, by, lastWait, time.Since(m.admissionStart).Round(time.Millisecond), entry, m.priorityNow, m.name, then)
 	// The record goes first: a reader that sees the line finds the record.
 	m.recordBudgetSpent(line)
-	progress.Printf(m.log, "graft: %s\n", line)
+	// Not progress: it may carry the reason a measurement failed.
+	fmt.Fprintf(m.log, "graft: %s\n", line)
 }
 
 // queuedBehind names who as what the last wait was behind. The task's record

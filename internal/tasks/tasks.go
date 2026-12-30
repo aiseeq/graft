@@ -6485,39 +6485,38 @@ type stepLog struct {
 	tell           func(reason string) error
 	reason         string
 	reasonProgress bool
-	progress       []progressSpan
+	progress       []progress.Span
 }
-
-type progressSpan struct{ start, end int }
 
 func (l *stepLog) Write(p []byte) (int, error) {
-	return l.write(p, 0)
+	return l.write(p)
 }
 
-func (l *stepLog) WriteProgress(p []byte, progressBytes int) (int, error) {
-	return l.write(p, progressBytes)
+func (l *stepLog) WriteProgress(p []byte, spans ...progress.Span) (int, error) {
+	return l.write(p, spans...)
 }
 
-func (l *stepLog) write(p []byte, progressBytes int) (int, error) {
+func (l *stepLog) write(p []byte, spans ...progress.Span) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.held == nil {
-		return progress.Write(l.dst, p, progressBytes)
+		return progress.Write(l.dst, p, spans...)
 	}
 	offset := 0
 	for line := range bytes.Lines(p) {
-		marked := min(len(line), max(0, progressBytes-offset))
+		from := offset
 		offset += len(line)
+		marked := slices.ContainsFunc(spans, func(s progress.Span) bool { return s.Start <= from && offset <= s.End })
 		if l.tell != nil && saysWait(line) {
-			l.reason, l.reasonProgress = string(line), marked == len(line)
+			l.reason, l.reasonProgress = string(line), marked
 			if l.tell(l.reason) == nil {
 				continue
 			}
 		}
 		start := l.held.Len()
 		l.held.Write(line)
-		if marked > 0 {
-			l.progress = append(l.progress, progressSpan{start, start + marked})
+		if marked {
+			l.progress = append(l.progress, progress.Span{Start: start, End: l.held.Len()})
 		}
 	}
 	return len(p), nil
@@ -6560,26 +6559,11 @@ func (l *stepLog) flush() error {
 	start := l.held.Len()
 	l.held.WriteString(l.reason)
 	if l.reasonProgress {
-		l.progress = append(l.progress, progressSpan{start, l.held.Len()})
+		l.progress = append(l.progress, progress.Span{Start: start, End: l.held.Len()})
 	}
-	data := l.held.Bytes()
 	var err error
-	pos := 0
-	for _, span := range l.progress {
-		if pos < span.start {
-			// silent-error-handling: safe — flush returns the error to its caller.
-			if _, err = l.dst.Write(data[pos:span.start]); err != nil {
-				break
-			}
-		}
-		// silent-error-handling: safe — flush returns the error to its caller.
-		if _, err = progress.Write(l.dst, data[span.start:span.end], span.end-span.start); err != nil {
-			break
-		}
-		pos = span.end
-	}
-	if err == nil && pos < len(data) {
-		_, err = l.dst.Write(data[pos:])
+	if l.held.Len() > 0 {
+		_, err = progress.Write(l.dst, l.held.Bytes(), l.progress...)
 	}
 	l.held, l.tell, l.reason, l.reasonProgress, l.progress = nil, nil, "", false, nil
 	return err
