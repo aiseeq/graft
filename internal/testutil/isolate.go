@@ -47,12 +47,16 @@ func trapCommands(dir string, commands []string) error {
 	return os.Setenv(trapEnv, trap)
 }
 
-// IsolateUser gives tests a private HOME, config and cache and traps remote
-// commands. Go caches and settings are pinned before HOME changes. The
-// returned function removes the private directory; children inherit it.
+// IsolateUser gives tests a private HOME, config and cache, takes them out of
+// the run of a graft that started them and traps remote commands. Go caches
+// and settings are pinned before HOME changes. The returned function removes
+// the private directory; children inherit it.
 func IsolateUser() (func() error, error) {
 	if os.Getenv(userEnv) != "" {
 		return func() error { return nil }, nil
+	}
+	if err := leaveRun(); err != nil {
+		return nil, err
 	}
 	if err := pinGo(); err != nil {
 		return nil, err
@@ -100,6 +104,23 @@ func IsolateUser() (func() error, error) {
 		return fail(err)
 	}
 	return cleanup, nil
+}
+
+// leaveRun unsets the variables graft gives the steps of a task: with them a
+// graft under test reports its waits to the task the tests run in. All go by
+// the prefix, so that a new one needs no change here; GRAFT_TEST_* are the
+// tests' own.
+func leaveRun() error {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, "GRAFT_") || strings.HasPrefix(name, "GRAFT_TEST_") {
+			continue
+		}
+		if err := os.Unsetenv(name); err != nil {
+			return fmt.Errorf("leave the run of graft: %w", err)
+		}
+	}
+	return nil
 }
 
 func pinGo() error {

@@ -10,22 +10,9 @@ import (
 )
 
 func TestIsolateUserTrapsRemoteCommands(t *testing.T) {
-	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PATH", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV", "GOGC", "GOMEMLIMIT", trapEnv, userEnv} {
-		t.Setenv(name, os.Getenv(name))
-	}
-	if err := errors.Join(os.Unsetenv(trapEnv), os.Unsetenv(userEnv)); err != nil {
-		t.Fatal(err)
-	}
+	restoreIsolated(t)
 	home, cache, gocache := os.Getenv("HOME"), os.Getenv("XDG_CACHE_HOME"), goEnv(t, "GOCACHE")
-	cleanup, err := IsolateUser()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := cleanup(); err != nil {
-			t.Error(err)
-		}
-	})
+	isolateUser(t)
 	if os.Getenv("HOME") == home || !strings.HasPrefix(os.Getenv("XDG_CONFIG_HOME"), filepath.Dir(os.Getenv("HOME"))) {
 		t.Errorf("HOME = %q, XDG_CONFIG_HOME = %q; want both fresh", os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"))
 	}
@@ -49,6 +36,60 @@ func TestIsolateUserTrapsRemoteCommands(t *testing.T) {
 	} else if err := again(); err != nil {
 		t.Error(err)
 	}
+}
+
+// TestIsolateUserLeavesTheRunOfGraft: a test graft runs must not report to the
+// task it runs in. A child of a test keeps what the test gave it.
+func TestIsolateUserLeavesTheRunOfGraft(t *testing.T) {
+	restoreIsolated(t)
+	run := []string{"GRAFT_CHILD_WAITS", "GRAFT_RUN_ID", "GRAFT_X_NEW"}
+	for _, name := range append(run, "GRAFT_TEST_PG_DSN") {
+		t.Setenv(name, "outer")
+	}
+	isolateUser(t)
+	for _, name := range run {
+		if value, ok := os.LookupEnv(name); ok {
+			t.Errorf("%s = %q; want it gone", name, value)
+		}
+	}
+	if got := os.Getenv("GRAFT_TEST_PG_DSN"); got != "outer" {
+		t.Errorf("GRAFT_TEST_PG_DSN = %q; want it kept", got)
+	}
+	t.Setenv("GRAFT_X_NEW", "test")
+	isolateUser(t)
+	if got := os.Getenv("GRAFT_X_NEW"); got != "test" {
+		t.Errorf("isolated again: GRAFT_X_NEW = %q; want the test's own", got)
+	}
+}
+
+// restoreIsolated puts back after the test what IsolateUser changes, and lets
+// it isolate a process that is isolated already.
+func restoreIsolated(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PATH", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV", "GOGC", "GOMEMLIMIT", "GORACE", trapEnv, userEnv} {
+		t.Setenv(name, os.Getenv(name))
+	}
+	for _, entry := range os.Environ() {
+		if name, value, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "GRAFT_") {
+			t.Setenv(name, value)
+		}
+	}
+	if err := errors.Join(os.Unsetenv(trapEnv), os.Unsetenv(userEnv)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func isolateUser(t *testing.T) {
+	t.Helper()
+	cleanup, err := IsolateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := cleanup(); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func goEnv(t *testing.T, name string) string {
