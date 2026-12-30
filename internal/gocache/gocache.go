@@ -19,6 +19,9 @@ import (
 // directory without it is not trimmed.
 const readme = "This directory holds cached build artifacts from the Go build system."
 
+// Subdirs is the number of the cache's subdirectories, 00 to ff.
+const Subdirs = 256
+
 // MarkInterval is how seldom the go command refreshes the mtime of an entry
 // it uses: an entry used within this long may look that much older.
 const MarkInterval = time.Hour
@@ -35,6 +38,12 @@ type Result struct {
 	Removed, Kept, Remaining                int
 	RemovedBytes, KeptBytes, RemainingBytes int64
 	CacheValidated                          bool
+	// Next is where a later run starts when this one stopped before the end
+	// of the cache (Stopped): the subdirectory it had no time for, or the one
+	// after an error, for an entry that cannot be removed must not keep every
+	// run from the others.
+	Next    int
+	Stopped bool
 }
 
 // Options controls a trim. BeforeBatch is called before each batch of
@@ -42,6 +51,7 @@ type Result struct {
 // later run. A nil callback removes entries without waiting.
 type Options struct {
 	Apply       bool
+	Start       int                // the subdirectory (0 to 255) an apply starts at; it goes round all.
 	BatchSync   string             // "fs" syncs the filesystem; "none" skips it.
 	SyncFS      func(string) error // nil uses syncfs; may be supplied for testing.
 	BeforeBatch func() (bool, error)
@@ -71,7 +81,7 @@ func TrimWithOptions(dir string, older time.Duration, now time.Time, opts Option
 }
 
 func trimDryRun(dir string, cutoff time.Time, r Result) (Result, error) {
-	for i := range 256 {
+	for i := range Subdirs {
 		sub := filepath.Join(dir, fmt.Sprintf("%02x", i))
 		entries, err := os.ReadDir(sub)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -111,15 +121,22 @@ func trimApply(dir string, cutoff time.Time, r Result, opts Options) (Result, er
 		}
 	}
 	batch := trimBatch{batch: trimbatch.New(opts.BeforeBatch, syncBatch, opts.OnBatch), result: &r, remove: opts.RemoveEntry}
-	for i := range 256 {
-		if err := batch.trimSubdir(filepath.Join(dir, fmt.Sprintf("%02x", i)), cutoff); err != nil {
+	for n := range Subdirs {
+		i := (opts.Start + n) % Subdirs
+		err := batch.trimSubdir(filepath.Join(dir, fmt.Sprintf("%02x", i)), cutoff)
+		// After a stop the walk goes on to count the rest: only the first
+		// subdirectory with a remainder is the place to go on from.
+		if !r.Stopped && r.Remaining > 0 {
+			r.Next, r.Stopped = i, true
+		}
+		if err != nil {
+			if !r.Stopped {
+				r.Next, r.Stopped = (i+1)%Subdirs, true
+			}
 			return r, err
 		}
 	}
-	if err := batch.batch.Finish(); err != nil {
-		return r, err
-	}
-	return r, nil
+	return r, batch.batch.Finish()
 }
 
 func (b *trimBatch) trimSubdir(sub string, cutoff time.Time) error {

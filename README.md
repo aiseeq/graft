@@ -933,7 +933,7 @@ needs `--heavy`.
 | `graft worktree stale [--here] [--uncommitted 3h] [--unmerged 24h] [--trunk <ref>] [--in <directory>]...` | report old uncommitted and unmerged work; changes nothing |
 | `graft worktree archive [--trunk <ref>] [--name <slug>] [--reason <text>] <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with the reason and remove it, or list the archived ones |
 | `graft tools [install]` | check the pinned tools, or install those that fail |
-| `graft gocache trim [--older 25h] [--apply] [--max-wait 2h] [--free-below SIZE]` | remove old entries of the [Go build cache](#go-build-cache) |
+| `graft gocache trim [--older 25h] [--apply] [--max-wait 4h] [--free-below SIZE]` | remove old entries of the [Go build cache](#go-build-cache) |
 | `graft help --json` | the same list for programs, see below |
 | `graft --version` | print graft's own version |
 
@@ -3652,8 +3652,10 @@ builds cold once. The fuzz corpus stays, and a directory that is not a Go cache
 is refused.
 
 It removes in batches of up to 1000 entries or 256 MiB. Before each one it waits
-until less than 64 MiB is dirty or being written and the disk and memory are
-calm, up to `--max-wait` (2h) in total, and leaves the rest to the next run. A
+until the disk and memory are calm, and for up to two seconds until less than
+64 MiB is dirty or being written on the whole machine. After `--max-wait` (4h)
+of waiting in total it leaves the rest to the next run, which starts at the
+subdirectory where this one stopped: `<GOCACHE>.graft-trim.next` names it. A
 stopped run finishes its batch and prints a summary marked `interrupted`.
 `--batch-sync fs` (or `GRAFT_GOCACHE_BATCH_SYNC=fs`) also syncs the filesystem
 after each batch. The default is `none`, for on a shared filesystem such as

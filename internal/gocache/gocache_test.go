@@ -322,3 +322,70 @@ func TestGoCacheTrimSyncErrorNamesTheCache(t *testing.T) {
 		t.Fatalf("error %v, want the sync error after %q", err, "sync the cache after trimming: ")
 	}
 }
+
+// TestTrimGoesOnWhereTheLastRunStopped: a run out of time names the first
+// subdirectory with a remainder, though it counts the entries of all the
+// others, and the next one starts there and goes round the whole cache.
+func TestTrimGoesOnWhereTheLastRunStopped(t *testing.T) {
+	now := time.Now()
+	ages := map[string]time.Duration{}
+	for i := range Subdirs {
+		ages[fmt.Sprintf("%02x/%s-a", i, strings.Repeat("a", 64))] = 48 * time.Hour
+	}
+	dir := cacheDir(t, now, ages)
+	var removed []string
+	opts := Options{BatchSync: "none", Apply: true,
+		BeforeBatch: func() (bool, error) { return len(removed) == 0, nil },
+		RemoveEntry: func(path string, _ bool) error {
+			sub := filepath.Base(filepath.Dir(path))
+			// An entry over the byte bound closes its batch: the next one is refused.
+			if sub == "3f" {
+				if err := os.Truncate(filepath.Join(dir, "40", filepath.Base(path)), batchBytes+1); err != nil {
+					return err
+				}
+				if err := os.Chtimes(filepath.Join(dir, "40", filepath.Base(path)), now.Add(-48*time.Hour), now.Add(-48*time.Hour)); err != nil {
+					return err
+				}
+			}
+			removed = append(removed, sub)
+			return os.Remove(path)
+		}}
+	r, err := TrimWithOptions(dir, 25*time.Hour, now, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Stopped || r.Next != 0x40 || r.Removed != 0x40 || r.Remaining != Subdirs-0x40 {
+		t.Fatalf("result %+v; want a stop at 40 with the rest counted", r)
+	}
+	// New old entries in what the first run went through come last.
+	if err := os.WriteFile(filepath.Join(dir, "00", strings.Repeat("b", 64)+"-a"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "00", strings.Repeat("b", 64)+"-a"), now.Add(-48*time.Hour), now.Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	removed = nil
+	opts.BeforeBatch, opts.Start = nil, r.Next
+	r, err = TrimWithOptions(dir, 25*time.Hour, now, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Stopped || r.Remaining != 0 || len(removed) != Subdirs-0x40+1 || removed[0] != "40" || removed[len(removed)-1] != "00" {
+		t.Errorf("result %+v, removed from %v; want 40 to ff, then 00", r, removed)
+	}
+}
+
+// TestTrimGoesOnPastAnEntryItCannotRemove: the next run starts after it, or no
+// run would reach the subdirectories behind it.
+func TestTrimGoesOnPastAnEntryItCannotRemove(t *testing.T) {
+	now := time.Now()
+	for sub, next := range map[string]int{"40": 0x41, "ff": 0} {
+		dir := cacheDir(t, now, map[string]time.Duration{sub + "/" + strings.Repeat("a", 64) + "-a": 48 * time.Hour})
+		broken := errors.New("broken")
+		r, err := TrimWithOptions(dir, 25*time.Hour, now, Options{BatchSync: "none", Apply: true,
+			RemoveEntry: func(string, bool) error { return broken }})
+		if !errors.Is(err, broken) || !r.Stopped || r.Next != next {
+			t.Errorf("%s: result %+v, %v; want the next run to start at %02x", sub, r, err, next)
+		}
+	}
+}

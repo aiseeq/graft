@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/gocache"
@@ -353,6 +355,93 @@ func TestTrimWaitsForDirty(t *testing.T) {
 		trimMemoryCalm, func(context.Context) (string, error) { calls++; return "", nil })
 	if err != nil || !proceed || waits[loadgate.WhyWriteback] < 20*time.Millisecond || calls != 1 {
 		t.Fatalf("proceed %v, waits %v, disk checks %d, error %v", proceed, waits, calls, err)
+	}
+}
+
+// TestTrimDirtyDataHoldsABatchForTwoSeconds: the data of the whole machine is
+// seldom low on a busy one, and waiting for it alone took all the time of a
+// nightly trim; the disk still holds the batch for as long as it is busy.
+func TestTrimDirtyDataHoldsABatchForTwoSeconds(t *testing.T) {
+	never := func() (bool, error) { return false, nil }
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		proceed, waits, err := waitForTrimBatch(t.Context(), time.Hour, every(5*time.Second), never,
+			func(context.Context) (string, error) { return "", nil })
+		if err != nil || !proceed || time.Since(started) != maxDirtyWait || waits[loadgate.WhyWriteback] != maxDirtyWait {
+			t.Errorf("calm disk: proceed %v after %s, waits %v, error %v", proceed, time.Since(started), waits, err)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		proceed, waits, err := waitForTrimBatch(t.Context(), time.Hour, every(5*time.Second), never,
+			func(context.Context) (string, error) {
+				if time.Since(started) < time.Minute {
+					return loadgate.WhyIO, nil
+				}
+				return "", nil
+			})
+		if err != nil || !proceed || waits[loadgate.WhyWriteback] != maxDirtyWait || waits[loadgate.WhyIO] < time.Minute-maxDirtyWait {
+			t.Errorf("busy disk: proceed %v after %s, waits %v, error %v", proceed, time.Since(started), waits, err)
+		}
+	})
+}
+
+// TestGocacheTrimSavesWhereItStopped: the command keeps the place between its
+// runs, a report without --apply leaves it alone, and a whole pass clears it.
+func TestGocacheTrimSavesWhereItStopped(t *testing.T) {
+	dir, old := makeTrimCache(t)
+	quietConfigHome(t)
+	serveTrimDisk(t, 0)
+	t.Setenv("GOCACHE", dir)
+	next := dir + ".graft-trim.next"
+	trim := func(apply bool, dirty int, maxWait time.Duration) (string, string) {
+		t.Helper()
+		trimProc(t, dirty, 1)
+		var out, log bytes.Buffer
+		if err := (&App{Stdout: &out, Stderr: &log}).GocacheTrim(t.Context(), 25*time.Hour, apply, maxWait, 0, "none"); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), log.String()
+	}
+	sub := filepath.Base(filepath.Dir(old))
+	out, _ := trim(true, maxDirtyWritebackKB, 0)
+	if data, err := os.ReadFile(next); err != nil || string(data) != sub+"\n" || !strings.Contains(out, "; the next run starts at "+sub+";") {
+		t.Errorf("out of time: %s holds %q, %v; output %q", next, data, err, out)
+	}
+	trim(false, 1, time.Minute)
+	if _, err := os.Stat(next); err != nil {
+		t.Errorf("a report took the place away: %v", err)
+	}
+	if err := os.WriteFile(next, []byte("100\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, log := trim(true, 1, time.Minute)
+	if !strings.Contains(out, "removed 1 entries") || !strings.Contains(log, "starting at 00, for "+next) {
+		t.Errorf("a broken place: output %q, log %q", out, log)
+	}
+	if _, err := os.Stat(next); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a whole pass left the place: %v", err)
+	}
+}
+
+// TestGocacheTrimStartsWhereTheLastRunStopped: the saved place reaches the walk.
+func TestGocacheTrimStartsWhereTheLastRunStopped(t *testing.T) {
+	trimProc(t, 1, 1)
+	dir, _ := makeTrimCache(t)
+	quietConfigHome(t)
+	t.Setenv("GOCACHE", dir)
+	if err := os.WriteFile(dir+".graft-trim.next", []byte("9f\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := trimWithOptions
+	t.Cleanup(func() { trimWithOptions = previous })
+	start := -1
+	trimWithOptions = func(dir string, older time.Duration, now time.Time, opts gocache.Options) (gocache.Result, error) {
+		start = opts.Start
+		return gocache.Result{CacheValidated: true}, nil
+	}
+	if err := (&App{Stdout: io.Discard, Stderr: io.Discard}).GocacheTrim(t.Context(), 25*time.Hour, true, time.Minute, 0, "none"); err != nil || start != 0x9f {
+		t.Errorf("the walk started at %d, %v; want 159", start, err)
 	}
 }
 

@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/execx"
@@ -21,6 +25,14 @@ import (
 )
 
 const maxDirtyWritebackKB = 64 * 1024
+
+// maxDirtyWait is how long the data other processes have yet to write may hold
+// one batch: it is counted for the whole machine, so on a busy one it is seldom
+// low, and a trim that waits for that alone never ends. Held by it, a trim
+// removes at most 500 entries a second, where 1700 a second froze a machine. A
+// busy disk holds a batch for as long as it is busy.
+const maxDirtyWait = 2 * time.Second
+
 const trimKind = "gocache-trim"
 
 var gocacheTrimLockMaxWait = 3 * time.Minute
@@ -70,7 +82,13 @@ func (a *App) GocacheTrim(ctx context.Context, older time.Duration, apply bool, 
 	if err != nil {
 		return err
 	}
+	if apply {
+		options.Start = readTrimStart(dir, a.Stderr)
+	}
 	r, err := trimWithOptions(dir, older, time.Now(), options)
+	if apply && r.CacheValidated {
+		err = errors.Join(err, writeTrimStart(dir, r))
+	}
 	if err != nil {
 		if apply && r.CacheValidated {
 			var freeAfter *int64
@@ -131,6 +149,45 @@ func gocacheTrimLockPath(dir string) string {
 		dir = real
 	}
 	return filepath.Clean(dir) + ".graft-trim.lock"
+}
+
+// gocacheTrimStartPath is the file that says where the next trim starts, beside
+// the lock it is read and written under.
+func gocacheTrimStartPath(dir string) string {
+	return strings.TrimSuffix(gocacheTrimLockPath(dir), ".lock") + ".next"
+}
+
+// readTrimStart is the subdirectory the last trim stopped at, the first one
+// when it went through the whole cache.
+func readTrimStart(dir string, stderr io.Writer) int {
+	path := gocacheTrimStartPath(dir)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0
+	}
+	var start uint64
+	if err == nil {
+		start, err = strconv.ParseUint(strings.TrimSpace(string(data)), 16, 8)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "graft: gocache trim: starting at 00, for %s does not say where the last run stopped: %v\n", path, err)
+		return 0
+	}
+	return int(start)
+}
+
+func writeTrimStart(dir string, r gocache.Result) error {
+	path := gocacheTrimStartPath(dir)
+	if r.Stopped {
+		if err := atomicfile.Write(path, fmt.Appendf(nil, "%02x\n", r.Next), 0o600); err != nil {
+			return fmt.Errorf("saving where the next gocache trim starts: %w", err)
+		}
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing where the last gocache trim stopped: %w", err)
+	}
+	return nil
 }
 
 func acquireGocacheTrimLock(ctx context.Context, dir string, log io.Writer) (*lock.Lock, error) {
@@ -216,6 +273,9 @@ func formatTrimSummary(dir string, older time.Duration, apply bool, batchSync st
 			fmt.Fprintf(&summary, "; %d entries, %s remain", r.Remaining, checks.FormatSize(r.RemainingBytes))
 		}
 	}
+	if r.Stopped {
+		fmt.Fprintf(&summary, "; the next run starts at %02x", r.Next)
+	}
 	fmt.Fprintf(&summary, "; %d entries, %s kept", r.Kept, checks.FormatSize(r.KeptBytes))
 	if measureFree {
 		fmt.Fprintf(&summary, "; free space %s before", checks.FormatSize(freeBefore))
@@ -247,7 +307,7 @@ func waitForTrimBatch(ctx context.Context, maxWait time.Duration, poll func() ti
 	// The budget runs on the clock, so a wait is the whole time since the
 	// last one ended, the checks with it, not only the sleep between them.
 	started := time.Now()
-	deadline := started.Add(maxWait)
+	deadline, dirtyDeadline := started.Add(maxWait), started.Add(maxDirtyWait)
 	charge := func(why string) {
 		now := time.Now()
 		waits[why] += now.Sub(started)
@@ -261,8 +321,9 @@ func waitForTrimBatch(ctx context.Context, maxWait time.Duration, poll func() ti
 		if err != nil {
 			return false, waits, err
 		}
-		blockedBy := loadgate.WhyWriteback
-		if calm {
+		blockedBy, wakeAt := loadgate.WhyWriteback, dirtyDeadline
+		if calm || !time.Now().Before(dirtyDeadline) {
+			wakeAt = deadline
 			blockedBy, err = why(ctx)
 			if err != nil {
 				return false, waits, err
@@ -275,7 +336,7 @@ func waitForTrimBatch(ctx context.Context, maxWait time.Duration, poll func() ti
 			charge(blockedBy)
 			return false, waits, nil
 		}
-		pauseErr := pause.For(ctx, min(poll(), time.Until(deadline)))
+		pauseErr := pause.For(ctx, min(poll(), time.Until(wakeAt), time.Until(deadline)))
 		charge(blockedBy)
 		if pauseErr != nil {
 			return false, waits, ctx.Err()
