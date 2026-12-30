@@ -246,6 +246,67 @@ func TestTaskStaysWholeByQueuedWork(t *testing.T) {
 	})
 }
 
+// TestGateStaysWholeByQueuedWork: a gate is compared by the queues once, before
+// it is split. Left here, it runs all its steps under one admission and names
+// the queue in its record; a deploy's gate is split whatever the queues hold.
+func TestGateStaysWholeByQueuedWork(t *testing.T) {
+	for name, c := range map[string]struct {
+		host, here float64
+		deploy     bool
+		stays      bool
+	}{
+		"host has a long queue": {host: 11, stays: true},
+		"host busy, short":      {host: 2},
+		"both have long queues": {host: 11, here: 8},
+		"a gate of a deploy":    {host: 11, deploy: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			p.withHostQueue(t, c.host)
+			if c.here > 0 {
+				queueHere(t, c.here)
+			}
+			if c.deploy {
+				t.Setenv(loadgate.EnvQueueFirst, "deploy")
+			}
+			step := func(text string) config.Step {
+				return config.Step{Argv: []string{"sh", "-c", text}, Source: text}
+			}
+			cfg := &config.Config{
+				GoFmt: config.GoFmt{Enabled: new(false)},
+				GoVet: config.GoVet{Enabled: new(false)},
+				Gate:  []config.Step{step("echo own"), {Task: "check"}, {Task: "more"}},
+				Tasks: map[string]*config.Task{
+					"check": {Heavy: true, Run: []config.Step{step("echo check")}},
+					"more":  {Heavy: true, Run: []config.Step{step("echo more")}},
+				},
+			}
+			var stdout, stderr bytes.Buffer
+			if err := p.runner(cfg, &stdout, &stderr).Gate(context.Background()); err != nil {
+				t.Fatalf("%v\n%s", err, stderr.String())
+			}
+			sent, here := p.sent(t), readGateRecord(t).Here
+			if !c.stays {
+				if !strings.Contains(sent, "echo check") || !strings.Contains(sent, "echo more") || strings.Contains(here, "work queued") {
+					t.Errorf("sent %q, here %q; want both tasks on the host\n%s", sent, here, stderr.String())
+				}
+				return
+			}
+			if sent != "" || p.admitted != 1 || here != "hostA has much more work queued" {
+				t.Errorf("sent %q, admitted here %d times, here %q; want the whole gate here under one admission\n%s", sent, p.admitted, here, stderr.String())
+			}
+			if want := "graft: gate: heavy, on this machine whole: hostA has 11m0s of work queued, this machine 0s"; !strings.Contains(stderr.String(), want) {
+				t.Errorf("the line does not say why:\n%s", stderr.String())
+			}
+			for _, out := range []string{"own\n", "check\n", "more\n"} {
+				if !strings.Contains(stdout.String(), out) {
+					t.Errorf("no output %q of a step:\n%s", out, stdout.String())
+				}
+			}
+		})
+	}
+}
+
 // TestStepCostKeyIsTheOneSent: the host is asked by the key it will keep the
 // step by, whatever the command holds.
 func TestStepCostKeyIsTheOneSent(t *testing.T) {

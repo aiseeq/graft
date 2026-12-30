@@ -193,11 +193,14 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	if queued != "" {
 		// The numbers differ from run to run, and the stats count by reason.
 		_, _, err := stay(queued)
-		return false, rh.Host + " has much more work queued", err
+		return false, whyHostQueued(rh.Host), err
 	}
 	r.sayRemote(name, rh.Host)
 	return true, "", nil
 }
+
+// whyHostQueued is why the queues left a task here, as the stats count it.
+func whyHostQueued(host string) string { return host + " has much more work queued" }
 
 // partOrInputHere is why the task stays here with the task it is part of, or
 // with the input given to graft exec, which the user's host does not get.

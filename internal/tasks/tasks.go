@@ -932,10 +932,19 @@ func (r *Runner) configSteps(steps []gateStep) []gateStep {
 	return steps
 }
 
+// gateAsTask is the gate as one heavy task, for the choice of its machine.
+func gateAsTask(gate []gateStep) *config.Task {
+	t := &config.Task{Heavy: true}
+	for i := range gate {
+		t.Run = append(t.Run, gate[i].step)
+	}
+	return t
+}
+
 // splitGateForHost enables per-step placement of a gate, on a busy machine or
-// not, when the user's host answers and at least one process step may go there,
-// those of nested tasks included. A gate with the user's host that stays here
-// whole gets why, for its task line.
+// not, when the user's host answers, has no much longer queue than this machine
+// and at least one process step may go there, those of nested tasks included.
+// A gate with the user's host that stays here whole gets why, for its task line.
 func (r *Runner) splitGateForHost(ctx context.Context, gate []gateStep) (bool, string, error) {
 	if r.Config.RemoteHeavy != nil {
 		return false, WhyGateProjectHost, nil
@@ -980,6 +989,14 @@ func (r *Runner) splitGateForHost(ctx context.Context, gate []gateStep) (bool, s
 		return false, why, nil
 	}
 	r.userRemote, r.remoteAsked = true, true
+	queued, err := r.shorterQueueHere(ctx, stats.GateTask, gateAsTask(gate))
+	if err != nil {
+		return false, "", err
+	}
+	if queued != "" {
+		progress.Printf(r.Stderr, "graft: gate: heavy, on this machine whole: %s\n", queued)
+		return false, whyHostQueued(rh.Host), nil
+	}
 	return true, WhyGateSplit, nil
 }
 

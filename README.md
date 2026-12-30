@@ -552,7 +552,8 @@ less than its oldest task has waited. The task then
 waits for this machine's admission and does not move again, and all it starts
 stays with it. A part left here takes the admission its bound outer task waits for,
 and the rest of that task stays too. A task inside an admitted one that stays
-here waits for an admission of its own. The steps of a deploy, a rush or a split gate, and a task
+here waits for an admission of its own. A gate is compared once,
+before it is split: left here, it runs here whole. The steps of a deploy or a rush, and a task
 without `heavy: true` still go to the host. When
 `queue` fails or takes 10 seconds, the task goes to the host and says why. Set
 `queue` once both machines have a graft that knows it: an older one refuses the
