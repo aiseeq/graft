@@ -6,14 +6,20 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// shellWriteOps are the redirections that open a file to write. >& does so
-// before a word that is no descriptor.
-var shellWriteOps = []syntax.RedirOperator{syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.RdrInOut, syntax.RdrAll, syntax.AppAll, syntax.DplOut}
-
-var descriptor = regexp.MustCompile(`^(?:[0-9]+-?|-)$`)
+// redirWrites reports whether a redirection opens target, the source of its
+// word, to write. <> does too, though akit leaves it out: it asks for a file
+// written for sure, graft for one that may be.
+func redirWrites(redir *syntax.Redirect, target string) bool {
+	n := ""
+	if redir.N != nil {
+		n = redir.N.Value
+	}
+	return redir.Op == syntax.RdrInOut || shellcmd.RedirWrites(redir.Op.String(), n, target, !strings.ContainsAny(target, "$`"))
+}
 
 // writes is why a redirection in the text writes a file here.
 func (c *callReader) writes() string {
@@ -26,7 +32,7 @@ func (c *callReader) writes() string {
 		for _, redir := range stmt.Redirs {
 			target := c.tree.source(redir.Word)
 			_, process := redir.Word.Parts[0].(*syntax.ProcSubst)
-			if process || !slices.Contains(shellWriteOps, redir.Op) || redir.Op == syntax.DplOut && descriptor.MatchString(target) {
+			if process || !redirWrites(redir, target) {
 				continue
 			}
 			if why = c.writesTo(target, offsetOf(redir.Word)); why != "" {

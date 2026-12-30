@@ -668,11 +668,13 @@ var doubleQuoteEnds = regexp.MustCompile(`(?:^|[^\\])"`)
 // source reads a file sourced by a path graft can tell; one named by a
 // variable, mostly a library of the machine, is let go.
 func (c *callReader) source(call shellcmd.Call, args []string) string {
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
+	file, ok := shellcmd.SourceFile(args)
+	if !ok {
+		return ""
 	}
+	args = args[file:]
 	switch {
-	case len(args) == 0 || unknownWord(args[0]):
+	case unknownWord(args[0]):
 		return ""
 	case standardInput(args[0]):
 		c.inShell = true
@@ -950,28 +952,13 @@ func (w workDirs) cd(dir string) workDirs {
 
 // env holds its -C for the command it starts.
 func (c *callReader) env(call shellcmd.Call, args []string) {
-	if dir, ok := envDir(args); ok {
-		c.cd([]string{dir}, call.Offset, call.Offset+len(call.Raw))
-	}
-}
-
-// envDir is the directory env -C names.
-func envDir(args []string) (string, bool) {
-	for i, arg := range args {
-		switch {
-		case (arg == "-C" || arg == "--chdir") && i+1 < len(args):
-			return args[i+1], true
-		case strings.HasPrefix(arg, "--chdir="):
-			return strings.TrimPrefix(arg, "--chdir="), true
-		case strings.HasPrefix(arg, "-C"):
-			return arg[2:], true
-		case !strings.HasPrefix(arg, "-") && !strings.Contains(arg, "="):
-			if i == 0 || !slices.Contains([]string{"-u", "--unset", "-a", "--argv0"}, args[i-1]) {
-				return "", false
-			}
+	options, _ := shellcmd.WrapperOptions("env", args)
+	for _, option := range slices.Backward(options) {
+		if option.Name == "-C" || option.Name == "--chdir" {
+			c.cd([]string{option.Value}, call.Offset, call.Offset+len(call.Raw))
+			return
 		}
 	}
-	return "", false
 }
 
 var shellVariable = regexp.MustCompile(`\$(?:([A-Za-z_]\w*|[0-9])|\{([A-Za-z_]\w*|[0-9]+)\})`)
