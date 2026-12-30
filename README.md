@@ -263,6 +263,11 @@ order says only who is next; the load still decides when. Priority tasks go
 first as before, and `order: arrival` returns the order of arrival for the
 tasks that join from then on.
 
+The steps of `graft merge` stand at their arrival whatever they cost: they hold
+up work that is done. A project that merges with a script of its own gets the
+same for `graft exec --heavy` with `GRAFT_QUEUE_FIRST="graft merge"` in its
+environment. It is no priority and skips no limit.
+
 The expected cost is the geometric mean of recent runs, from the first of these
 that has enough of them:
 
