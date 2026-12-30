@@ -1641,7 +1641,9 @@ dotenv_sets:                   # key lists several tasks share
 graft appends its progress lines there as well as printing them on stderr. A
 file it cannot write changes nothing in the run. Nested grafts inherit it. A
 remote host does not receive this path. Of the host graft’s messages, only its
-first admission line is also copied to the file; all remain in stderr.
+first admission line is also copied to the file; all remain in stderr. When a
+command leaves its last line without a newline, the next progress line follows
+it on the same stderr line; the file has the progress line alone.
 
 Steps get graft's environment without Git's hook variables, without `PWD` and
 without the `.env` file. graft adds the keys of `dotenv` and `dotenv_sets`, the
