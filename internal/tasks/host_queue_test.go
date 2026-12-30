@@ -133,6 +133,8 @@ func TestStuckQueueHereSendsTheTask(t *testing.T) {
 		remote bool
 	}{
 		"moves":           {waited: 2 * time.Minute},
+		"moves slowly":    {waited: 8 * time.Minute},
+		"no shorter":      {waited: 12 * time.Minute, remote: true},
 		"stands":          {waited: 40 * time.Minute, remote: true},
 		"clock went back": {waited: -time.Hour},
 	} {

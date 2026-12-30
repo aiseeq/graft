@@ -333,10 +333,10 @@ func (r *Runner) chooseByQueue(ctx context.Context, host queuedWork, own, whole 
 	}
 	onHost, here := workTime(hostCoreS, host.Cores), workTime(hereCoreS, cpucount.Physical())
 	// Work of other programs can hold back even a queue with little work in it.
-	here = max(here, oldest)
-	if onHost >= hostQueueEnough && queueHereWeight*here < onHost {
+	// The age of a ticket already has their part in it, so it counts once.
+	if onHost >= hostQueueEnough && max(queueHereWeight*here, oldest) < onHost {
 		next.Host, next.CoreS = "", whole
-		why = fmt.Sprintf("%s has %s of work queued, this machine %s", r.remoteHeavy.Host, onHost.Round(time.Second), here.Round(time.Second))
+		why = fmt.Sprintf("%s has %s of work queued, this machine %s", r.remoteHeavy.Host, onHost.Round(time.Second), max(here, oldest).Round(time.Second))
 	}
 	data, err := json.Marshal(append(placed, next))
 	if err != nil {
