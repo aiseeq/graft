@@ -2287,7 +2287,7 @@ func (r *Runner) runChecked(ctx context.Context, name string, args []string, rer
 	parent := lightParentTask(r)
 	retry := "graft " + name + " --heavy"
 	if rerun != nil {
-		retry = taskCommand(rerun.source) + " --heavy --rerun " + envs.Quote(rerun.selector)
+		retry = taskCommand(rerun.source) + " --heavy --rerun " + shellcmd.Quote(rerun.selector)
 	}
 	if err := r.admitTaskHistoryWithRetry(name, t, retry); err != nil {
 		if parent != "" {

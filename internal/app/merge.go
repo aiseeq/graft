@@ -17,8 +17,8 @@ import (
 
 	"github.com/aiseeq/akit/v2/gitroot"
 	akitproc "github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
-	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -1397,7 +1397,7 @@ func (s *mergeState) reportMissingMirrors(rev string) error {
 			}
 			fields := strings.Fields(remoteHead)
 			if len(fields) < 2 || fields[1] != "refs/heads/"+s.trunk {
-				msg := fmt.Sprintf("push URL %s for remote %s has no trunk %s; catch it up with: git push --no-follow-tags -- %s %s:refs/heads/%s", url, remote, s.trunk, envs.Quote(url), gitx.Short(rev), s.trunk)
+				msg := fmt.Sprintf("push URL %s for remote %s has no trunk %s; catch it up with: git push --no-follow-tags -- %s %s:refs/heads/%s", url, remote, s.trunk, shellcmd.Quote(url), gitx.Short(rev), s.trunk)
 				if remote == s.primary {
 					s.a.warn("%s", msg)
 					continue
@@ -1415,7 +1415,7 @@ func (s *mergeState) reportMissingMirrors(rev string) error {
 				continue
 			}
 			if !contains {
-				cmd := fmt.Sprintf("git push --no-follow-tags -- %s %s:refs/heads/%s", envs.Quote(url), gitx.Short(rev), s.trunk)
+				cmd := fmt.Sprintf("git push --no-follow-tags -- %s %s:refs/heads/%s", shellcmd.Quote(url), gitx.Short(rev), s.trunk)
 				msg := fmt.Sprintf("push URL %s for remote %s is missing %s; catch it up with: %s", url, remote, gitx.Short(rev), cmd)
 				if remote == s.primary {
 					s.a.warn("%s", msg)

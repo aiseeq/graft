@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
-	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/gomods"
 	"github.com/aiseeq/graft/v2/internal/hooks"
@@ -1031,7 +1031,7 @@ func alreadyReleasedRefusal(repo *gitx.Repo, cfg *config.Config, tags []string, 
 	var details []string
 	for _, tag := range tags {
 		for _, remote := range remotes {
-			details = append(details, fmt.Sprintf("if a push of %s stopped, finish it with: git push --no-follow-tags -- %s refs/tags/%s", tag, envs.Quote(remote), envs.Quote(tag)))
+			details = append(details, fmt.Sprintf("if a push of %s stopped, finish it with: git push --no-follow-tags -- %s refs/tags/%s", tag, shellcmd.Quote(remote), shellcmd.Quote(tag)))
 		}
 	}
 	if len(details) == 0 {

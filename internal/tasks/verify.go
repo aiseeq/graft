@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
-	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
@@ -284,7 +284,7 @@ func (l workLine) reruns(ctx context.Context, name string, open []taskcache.Test
 	runs, _ := singleRuns(spec, failure.Failed)
 	for _, run := range runs {
 		if slices.ContainsFunc(run.tests, func(test taskcache.Test) bool { return slices.Contains(open, test) }) {
-			commands = append(commands, command+" --rerun "+envs.Quote(run.selector))
+			commands = append(commands, command+" --rerun "+shellcmd.Quote(run.selector))
 		}
 	}
 	return commands, nil
@@ -670,7 +670,7 @@ func (l workLine) showSubsets(ctx context.Context, out io.Writer) ([]nextRun, er
 		}
 		command := r.verifyInvocation(ctx, name, spec.Task, false)
 		for _, run := range runs {
-			next = append(next, nextRun{task: name, command: command + " --rerun " + envs.Quote(run.selector)})
+			next = append(next, nextRun{task: name, command: command + " --rerun " + shellcmd.Quote(run.selector)})
 		}
 	}
 	return next, nil
@@ -734,7 +734,7 @@ func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, wh
 			fmt.Fprintf(out, "%s: %s passed alone %s ago; now the whole task: %s\n", name, run.title, ago(at), whole)
 			continue
 		}
-		commands = append(commands, base+" --rerun "+envs.Quote(run.selector))
+		commands = append(commands, base+" --rerun "+shellcmd.Quote(run.selector))
 	}
 	return commands, nil
 }

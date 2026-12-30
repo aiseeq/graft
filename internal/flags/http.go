@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/envs"
@@ -254,7 +255,7 @@ func (s *HTTPSource) viaCommand(ctx context.Context, method, path string, body [
 		"method":   method,
 		"path":     path,
 		"body_b64": base64.StdEncoding.EncodeToString(body),
-	}, envs.Quote)
+	}, shellcmd.Quote)
 	if err != nil {
 		return nil, err
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/aiseeq/akit/v2/pause"
 	"golang.org/x/term"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/execx"
@@ -584,10 +585,10 @@ func PeekDeployedSHA(ctx context.Context, env *envs.Env, rec *config.DeployedSHA
 func readDeployedSHA(ctx context.Context, env *envs.Env, rec *config.DeployedSHA, sudoPrefix string) (string, error) {
 	// The existence check runs under sudo too: a file in a directory only
 	// root can enter looks absent to the deploy user.
-	read := "if [ -e " + envs.Quote(rec.Path) + " ]; then cat " + envs.Quote(rec.Path) + "; fi"
+	read := "if [ -e " + shellcmd.Quote(rec.Path) + " ]; then cat " + shellcmd.Quote(rec.Path) + "; fi"
 	line := read
 	if sudoPrefix != "" {
-		line = sudoPrefix + "sh -c " + envs.Quote(read)
+		line = sudoPrefix + "sh -c " + shellcmd.Quote(read)
 	}
 	cmd := env.Shell(ctx, line)
 	var stderr strings.Builder
@@ -601,7 +602,7 @@ func readDeployedSHA(ctx context.Context, env *envs.Env, rec *config.DeployedSHA
 
 // WriteDeployedSHA records sha in the environment.
 func WriteDeployedSHA(ctx context.Context, env *envs.Env, rec *config.DeployedSHA, sha string) error {
-	cmd := env.Shell(ctx, sudo(rec)+"tee "+envs.Quote(rec.Path)+" >/dev/null")
+	cmd := env.Shell(ctx, sudo(rec)+"tee "+shellcmd.Quote(rec.Path)+" >/dev/null")
 	cmd.Stdin = strings.NewReader(sha + "\n")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -624,9 +625,9 @@ type TakeBackJournal struct {
 // Close, so Write cannot fail because the journal path later changes.
 func OpenTakeBackJournal(ctx context.Context, env *envs.Env, rec *config.DeployedSHA) (*TakeBackJournal, error) {
 	path := rec.Path + ".journal"
-	open := "exec 3>>" + envs.Quote(path) + " || exit; printf 'GRAFT_JOURNAL_READY\\n'; while IFS= read -r line; do printf '%s\\n' \"$line\" >&3 || exit; printf 'GRAFT_JOURNAL_WRITTEN\\n' || exit; done"
+	open := "exec 3>>" + shellcmd.Quote(path) + " || exit; printf 'GRAFT_JOURNAL_READY\\n'; while IFS= read -r line; do printf '%s\\n' \"$line\" >&3 || exit; printf 'GRAFT_JOURNAL_WRITTEN\\n' || exit; done"
 	if rec.Sudo {
-		open = "sudo sh -c " + envs.Quote(open)
+		open = "sudo sh -c " + shellcmd.Quote(open)
 	}
 	cmd := env.Shell(ctx, open)
 	stdout, err := cmd.StdoutPipe()

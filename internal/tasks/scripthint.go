@@ -58,7 +58,7 @@ func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 	asText := *t
 	asText.Run = []config.Step{{Argv: argv}}
 	if r.keptHere(t, dir) && !r.keptHere(&asText, dir) {
-		return r.ExecAgain + " -- " + envs.QuoteArgs(shell) + ` -c "$(cat ` + envs.Quote(script) + `)"`
+		return r.ExecAgain + " -- " + envs.QuoteArgs(shell) + ` -c "$(cat ` + shellcmd.Quote(script) + `)"`
 	}
 	return ""
 }

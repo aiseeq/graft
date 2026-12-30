@@ -389,7 +389,7 @@ func argvWithoutAddresses(argv []string) []string {
 				spans[i+1+span.word] = append(spans[i+1+span.word], [2]int{span.start, span.end})
 			}
 		}
-		offset += len(envs.Quote(arg)) + 1
+		offset += len(shellcmd.Quote(arg)) + 1
 	}
 	code := make([]string, len(argv))
 	for i, arg := range argv {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 )
@@ -147,7 +148,7 @@ func ShellArgs(line string, args []string, fill func(string) (string, error)) (s
 		case wholeWord:
 			b.WriteString(QuoteArgs(args))
 		case len(args) == 1:
-			b.WriteString(Quote(args[0]))
+			b.WriteString(shellcmd.Quote(args[0]))
 		default:
 			return "", fmt.Errorf("%s inside a word in %q takes exactly one argument, got %d", config.ArgsPlaceholder, line, len(args))
 		}
@@ -182,21 +183,11 @@ func (e *Env) sshArgs() []string {
 	return append(args, e.Destination())
 }
 
-// Quote makes s a single POSIX shell word.
-func Quote(s string) string {
-	if s != "" && safeWord.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-var safeWord = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+,-]+$`)
-
 // QuoteArgs joins argv into a shell command line.
 func QuoteArgs(argv []string) string {
 	quoted := make([]string, len(argv))
 	for i, a := range argv {
-		quoted[i] = Quote(a)
+		quoted[i] = shellcmd.Quote(a)
 	}
 	return strings.Join(quoted, " ")
 }

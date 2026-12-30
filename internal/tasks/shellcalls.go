@@ -1104,7 +1104,7 @@ func quoteWords(words []string) string {
 	for i, word := range words {
 		quoted[i] = word
 		if !unknownWord(word) {
-			quoted[i] = envs.Quote(word)
+			quoted[i] = shellcmd.Quote(word)
 		}
 	}
 	return strings.Join(quoted, " ")
@@ -1199,16 +1199,21 @@ func readShellArgs(shell string, args []string) shellRun {
 		options.operands(&run, args)
 		return run
 	}
-	source, index, script := shellcmd.ShellScript(shell, original)
+	run.read(shell, original)
+	return run
+}
+
+// read puts what the shell runs with args in run, by the reader of akit.
+func (run *shellRun) read(shell string, args []string) {
+	source, index, script := shellcmd.ShellScript(shell, args)
 	switch source {
 	case shellcmd.ScriptText:
-		run.from, run.script, run.params = shellRunsText, script, original[index+1:]
+		run.from, run.script, run.params = shellRunsText, script, args[index+1:]
 	case shellcmd.ScriptFile:
-		run.from, run.script, run.params = shellRunsFile, script, original[index+1:]
+		run.from, run.script, run.params = shellRunsFile, script, args[index+1:]
 	case shellcmd.ScriptStdin:
-		run.from, run.params = shellRunsInput, original[index:]
+		run.from, run.params = shellRunsInput, args[index:]
 	}
-	return run
 }
 
 // operands puts what the shell runs, of the arguments after its options, in run.

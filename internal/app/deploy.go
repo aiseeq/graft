@@ -26,6 +26,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/deploy"
 	"github.com/aiseeq/graft/v2/internal/deploystate"
@@ -4466,7 +4467,7 @@ func (a *App) DeployLogs(ctx context.Context, target string, lines int, grep str
 		return fmt.Errorf("deploy.targets.%s.logs takes no arguments (no %s in it)", target, config.ArgsPlaceholder)
 	}
 	line, err := envs.ShellArgs(r.target.Logs, args, func(s string) (string, error) {
-		return envs.Fill(s, map[string]string{"lines": strconv.Itoa(lines)}, envs.Quote)
+		return envs.Fill(s, map[string]string{"lines": strconv.Itoa(lines)}, shellcmd.Quote)
 	})
 	if err != nil {
 		return err

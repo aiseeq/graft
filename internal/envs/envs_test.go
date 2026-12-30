@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 )
 
-func TestQuote(t *testing.T) {
+func TestQuoteArgs(t *testing.T) {
 	cases := map[string]string{
 		"plain":      "plain",
 		"":           "''",
@@ -22,11 +23,12 @@ func TestQuote(t *testing.T) {
 		"$HOME":      "'$HOME'",
 		"/opt/app/x": "/opt/app/x",
 		"k=v":        "k=v",
+		"=ls":        "'=ls'", // zsh puts the path of ls there
 		"a;rm -rf /": "'a;rm -rf /'",
 	}
 	for in, want := range cases {
-		if got := Quote(in); got != want {
-			t.Errorf("Quote(%q) = %s, want %s", in, got, want)
+		if got := QuoteArgs([]string{in}); got != want {
+			t.Errorf("QuoteArgs(%q) = %s, want %s", in, got, want)
 		}
 	}
 }
@@ -36,10 +38,10 @@ func TestFill(t *testing.T) {
 	if err != nil || got != "/api/items/a%20b%2Fc/status?x=a%20b%2Fc" {
 		t.Errorf("got %q, %v", got, err)
 	}
-	if _, err := Fill("{method} {pth}", map[string]string{"method": "GET"}, Quote); err == nil || !strings.Contains(err.Error(), "{pth}") {
+	if _, err := Fill("{method} {pth}", map[string]string{"method": "GET"}, shellcmd.Quote); err == nil || !strings.Contains(err.Error(), "{pth}") {
 		t.Errorf("typo not reported: %v", err)
 	}
-	got, err = Fill("X={body} bash -s", map[string]string{"body": "a'b"}, Quote)
+	got, err = Fill("X={body} bash -s", map[string]string{"body": "a'b"}, shellcmd.Quote)
 	if err != nil || got != `X='a'\''b' bash -s` {
 		t.Errorf("got %q", got)
 	}

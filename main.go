@@ -28,6 +28,7 @@ import (
 	// Release windows name their time zone; Windows has no zoneinfo of its own.
 	_ "time/tzdata"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/app"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/crashlog"
@@ -589,7 +590,7 @@ func misplacedDir(a *app.App, args []string) error {
 			continue
 		}
 		rest := append(slices.Clone(args[:i]), args[i+2:]...)
-		return fmt.Errorf("%w: -C goes before the command: graft -C %s %s", errUsage, envs.Quote(args[i+1]), envs.QuoteArgs(rest))
+		return fmt.Errorf("%w: -C goes before the command: graft -C %s %s", errUsage, shellcmd.Quote(args[i+1]), envs.QuoteArgs(rest))
 	}
 	return nil
 }
