@@ -372,7 +372,7 @@ func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
 		// Every inherited git variable (trace, attributes, identity, config) and
 		// every graft variable but the test task's own GRAFT_TEST_* can change
 		// what a fixture commits or how the graft under test behaves.
-		if strings.HasPrefix(name, "GIT_") || (strings.HasPrefix(name, "GRAFT_") && !strings.HasPrefix(name, "GRAFT_TEST_")) {
+		if strings.HasPrefix(name, "GIT_") || testutil.RunVariable(name) {
 			continue
 		}
 		if !slices.ContainsFunc(drop, func(d string) bool { return envname.Same("linux", d, name) }) {

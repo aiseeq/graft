@@ -42,7 +42,7 @@ func TestIsolateUserTrapsRemoteCommands(t *testing.T) {
 // task it runs in. A child of a test keeps what the test gave it.
 func TestIsolateUserLeavesTheRunOfGraft(t *testing.T) {
 	restoreIsolated(t)
-	run := []string{"GRAFT_CHILD_WAITS", "GRAFT_RUN_ID", "GRAFT_X_NEW"}
+	run := []string{"GRAFT_CHILD_WAITS", "GRAFT_RUN_ID", "GRAFT_TEST_REPORT", "GRAFT_X_NEW"}
 	for _, name := range append(run, "GRAFT_TEST_PG_DSN") {
 		t.Setenv(name, "outer")
 	}

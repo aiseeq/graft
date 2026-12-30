@@ -107,13 +107,11 @@ func IsolateUser() (func() error, error) {
 }
 
 // leaveRun unsets the variables graft gives the steps of a task: with them a
-// graft under test reports its waits to the task the tests run in. All go by
-// the prefix, so that a new one needs no change here; GRAFT_TEST_* are the
-// tests' own.
+// graft under test reports its waits to the task the tests run in.
 func leaveRun() error {
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if !strings.HasPrefix(name, "GRAFT_") || strings.HasPrefix(name, "GRAFT_TEST_") {
+		if !RunVariable(name) {
 			continue
 		}
 		if err := os.Unsetenv(name); err != nil {
@@ -121,6 +119,13 @@ func leaveRun() error {
 		}
 	}
 	return nil
+}
+
+// RunVariable tells whether tests must not inherit the variable from a graft
+// that runs them. It goes by the prefix, so that a new one needs no change
+// here; GRAFT_TEST_* are the tests' own but for the report file of a step.
+func RunVariable(name string) bool {
+	return name == "GRAFT_TEST_REPORT" || strings.HasPrefix(name, "GRAFT_") && !strings.HasPrefix(name, "GRAFT_TEST_")
 }
 
 func pinGo() error {
