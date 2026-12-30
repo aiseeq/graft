@@ -34,7 +34,8 @@ const (
 	// placedUnseen is how long a placed task counts beside the queue: one sent
 	// to the host stands in no queue while its tree is on the way.
 	placedUnseen = 15 * time.Second
-	// askedCostsMax bounds the commands of a task the host is asked the cost of.
+	// askedCostsMax bounds the commands of a task the host is asked the cost
+	// of; the others count by the runs here.
 	askedCostsMax = 40
 	// partStaysHere is why a part of a task the queues left here stays with it.
 	partStaysHere = "the task it is part of stays here"
@@ -180,7 +181,7 @@ func (r *Runner) hostQueue(ctx context.Context, commands []placedCommand) (queue
 	defer cancel()
 	argv := r.remoteHeavy.Queue
 	asked := slices.Clone(argv)
-	for _, c := range commands {
+	for _, c := range commands[:min(len(commands), askedCostsMax)] {
 		// ssh hands its words to a shell: an escaped key has nothing for it.
 		asked = append(asked, "--cost", url.QueryEscape(c.key.String()))
 	}
@@ -228,7 +229,7 @@ func (r *Runner) placedCommands(name string, t *config.Task) []placedCommand {
 	var commands []placedCommand
 	add := func(f *frame, t *config.Task, own bool) {
 		for _, s := range t.Run {
-			if len(commands) == askedCostsMax || s.Task != "" || len(s.Argv) == 0 && s.Shell == "" || f.task != ExecTask && admitsItself(s) {
+			if s.Task != "" || len(s.Argv) == 0 && s.Shell == "" || f.task != ExecTask && admitsItself(s) {
 				continue
 			}
 			commands = append(commands, priced(placedCommand{key: r.stepCostKey(f, t, s), own: own, heavy: f.task == ExecTask || t.Heavy}))
@@ -269,7 +270,7 @@ func (r *Runner) gateCommands(gate []gateStep) ([]placedCommand, error) {
 	var commands []placedCommand
 	add := func(name string, t *config.Task, s config.Step, builtin, heavy bool) error {
 		bare := len(s.Argv) == 0 && s.Shell == ""
-		if len(commands) == askedCostsMax || bare && !isBuiltinStaticcheck(s) || !bare && admitsItself(s) {
+		if bare && !isBuiltinStaticcheck(s) || !bare && admitsItself(s) {
 			return nil
 		}
 		remote, _, err := r.gateStepPlacement(s, t, name, builtin)
@@ -318,7 +319,21 @@ func (r *Runner) gateCommands(gate []gateStep) ([]placedCommand, error) {
 			return nil, err
 		}
 	}
-	return commands, nil
+	return ownFirst(commands), nil
+}
+
+// ownFirst puts the commands that go to the host first: it knows best what
+// they cost, and is asked of the first ones only.
+func ownFirst(commands []placedCommand) []placedCommand {
+	sorted := make([]placedCommand, 0, len(commands))
+	for _, own := range []bool{true, false} {
+		for _, c := range commands {
+			if c.own == own {
+				sorted = append(sorted, c)
+			}
+		}
+	}
+	return sorted
 }
 
 // stepCostKey is the key the host keeps the cost of step s of f, a frame of t,

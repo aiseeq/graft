@@ -344,6 +344,18 @@ func TestGateCommandsNameTheMachine(t *testing.T) {
 	if own != 2*stats.UnknownCoreS || whole != 4*stats.UnknownCoreS {
 		t.Errorf("sent to the host %g core seconds, the whole %g; want 2 and 4 commands of %d", own, whole, stats.UnknownCoreS)
 	}
+
+	gate := make([]gateStep, 0, askedCostsMax+1)
+	for i := range askedCostsMax {
+		gate = append(gate, gateStep{step: step(fmt.Sprintf("echo own %d", i)), task: &config.Task{}})
+	}
+	commands, err = r.gateCommands(append(gate, gateStep{step: config.Step{Task: "inner"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, whole := placedCost(commands, nil); !commands[0].own || own != stats.UnknownCoreS || whole != (askedCostsMax+1)*stats.UnknownCoreS {
+		t.Errorf("after %d steps of its own the gate sends %g core seconds of %g; want its task counted and asked first", askedCostsMax, own, whole)
+	}
 }
 
 // TestStepCostKeyIsTheOneSent: the host is asked by the key it will keep the
