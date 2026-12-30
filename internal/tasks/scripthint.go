@@ -13,6 +13,7 @@ import (
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
+	"github.com/aiseeq/graft/v2/internal/stats"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -30,6 +31,47 @@ func (r *Runner) hintScriptText(t *config.Task, dir string) {
 		fmt.Fprintf(r.Stderr, "graft: exec: given as text, the script goes to %s; keep its temporary files in mktemp -d and print its result, as the files it writes stay there: %s\n",
 			r.remoteHeavy.Host, command)
 	}
+}
+
+// hintExec is the ready call for the host of a command that stays here, "" when
+// the call would stay here too or the command would not run there as it does here.
+func (r *Runner) hintExec(t *config.Task, dir string) string {
+	by := os.Getenv(HeavyByEnv)
+	if r.ExecAgain == "" || by != "" && by != os.Getenv(stats.EnvRun) || len(t.Run) != 1 || len(t.Run[0].Argv) == 0 || r.partOrInputHere(ExecTask) != "" {
+		return ""
+	}
+	if mutGroup(t.Run[0].Argv) {
+		return ""
+	}
+	if !r.localForNothing() && !r.keptHere(t, dir) {
+		return ""
+	}
+	if command := r.logCommand(t, dir); command != "" {
+		return "to run on " + r.remoteHeavy.Host + " and keep the log here: " + command
+	}
+	candidate := *t
+	candidate.Dir = ""
+	if r.keptHere(&candidate, dir) {
+		return ""
+	}
+	return "to run on " + r.remoteHeavy.Host + ": " + pasteLine(r.ExecAgain+" -- "+envs.QuoteArgs(t.Run[0].Argv))
+}
+
+// mutGroup reports whether argv is mut --group: main places its parts itself.
+func mutGroup(argv []string) bool {
+	return len(argv) > 1 && filepath.Base(argv[0]) == "mut" && slices.Contains(argv[1:], "--group")
+}
+
+// localForNothing reports whether exec has --local and nothing else was found
+// that keeps its command here.
+func (r *Runner) localForNothing() bool {
+	return ownExecLocal() && len(r.frames) > 0 && r.frames[len(r.frames)-1].localNeeds == ""
+}
+
+// pasteLine is a quoted command without line breaks: those of its words are
+// written as $'\n'.
+func pasteLine(command string) string {
+	return strings.ReplaceAll(command, "\n", `'$'\n''`)
 }
 
 // scriptTextCommand is that command, "" when there is none.

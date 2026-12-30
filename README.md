@@ -564,7 +564,8 @@ A task or command stays here when:
   or sets `GRAFT_HEAVY=local` (any other value is an error). `--local` holds the
   command itself: nested project tasks still follow their own rule.
   When nothing else keeps the command here, graft says that it would go to the
-  host without `--local`, with `--env NAME` for a caller's variable;
+  host without `--local`, with `--env NAME` for a caller's variable, and gives
+  the call ready to paste;
 - it is in `stack.tasks` or `stack.build`: the shared stack is on this machine;
 - it reads `.env` keys, or a `${KEY}` that is neither its own variable nor
   `GRAFT_VERSION` (nor `GRAFT_TEST_REPORT` in a task with a report file);
@@ -643,6 +644,19 @@ an alias, a Makefile included through a variable, the scripts that the code of
 Nor does graft count as a write a `>` or a `go` command inside `eval`, `trap`, a
 string, a data here-document, an `awk` program or a script of another language.
 If such a step needs this machine, give the task `remote: false`.
+
+When a command of `graft exec --heavy` stays here only because of how it is
+written, a line before the queue gives the call that goes to the host, with the
+same `--env NAME`; the run itself is not changed. For a script of `bash -c`
+with a log outside the tree exec goes into the script, before the logged
+command: `bash -c 'COMMAND > LOG 2>&1; rc=$?'` becomes
+`bash -c 'graft exec --heavy -- bash -c "COMMAND 2>&1" > LOG; rc=$?'`. So the
+log is written here and has no lines of graft, and `cd` and the exit code are
+the script's as before. There is no such line when exec is given an input, and
+for a script when it sets a variable before the logged command, feeds that
+command through a pipe or `<`, or runs beside it anything but `cd`, `set` and
+small commands such as `echo`, `mkdir`, `grep` and `tail`: a build or a `sort`
+would run here outside the queue.
 
 A script outside the tree can go as text:
 `graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`. It must keep its

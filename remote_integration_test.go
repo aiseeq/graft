@@ -613,10 +613,18 @@ func TestExecLocalWarningAndStatsMark(t *testing.T) {
 				t.Fatalf("exec failed (%d):\n%s", code, out)
 			}
 			warningLine := "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to pc, --env NAME passes a variable; keep --local for a test that needs a service or files of this machine"
+			ready := ""
+			if tc.warning {
+				ready = map[string]string{"go-test": "graft exec --heavy -- go test ./...", "shell-vet": "graft exec --heavy -- sh -c 'go vet ./...'", "true": "graft exec --heavy -- true"}[tc.command]
+			}
 			warningCount := 0
 			for line := range strings.SplitSeq(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
-				if line == warningLine {
-					warningCount++
+				if !strings.HasPrefix(line, "graft: exec --local: found nothing") {
+					continue
+				}
+				warningCount++
+				if !strings.HasPrefix(line, warningLine+"; to run on ") || !strings.HasSuffix(line, ": "+ready) {
+					t.Errorf("warning %q, want it to end with %q", line, ready)
 				}
 			}
 			if warningCount != btoi(tc.warning) {
