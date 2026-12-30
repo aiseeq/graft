@@ -12,6 +12,7 @@ import (
 	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/execx"
+	"github.com/aiseeq/graft/v2/internal/progress"
 )
 
 // systemctl runs systemctl --user and returns its output.
@@ -101,7 +102,7 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service,
 			lastErr = fmt.Errorf("not listening on %s", addr)
 		}
 		if !time.Now().Before(nextReport) {
-			m.logf("graft: waiting for service readiness (%s): waited %s; last check: %v\n", s.SystemdUnit, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
+			progress.Printf(m.Log, "graft: waiting for service readiness (%s): waited %s; last check: %v\n", s.SystemdUnit, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
 			nextReport = time.Now().Add(startReport)
 		}
 		if pause.For(ctx, 100*time.Millisecond) != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/aiseeq/akit/v2/pause"
 
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/progress"
 )
 
 // connect opens a connection to postgres, the database initdb creates:
@@ -53,7 +54,7 @@ func (d *DB) openDatabase(ctx context.Context, database string) (*pgx.Conn, erro
 			return conn, err
 		}
 		if now := time.Now(); !now.Before(next) {
-			fmt.Fprintf(d.Log, "graft: %s takes no connection now (%s), waiting, waited %s\n", d.Cfg.Container, refusal.Message, now.Sub(start).Round(time.Millisecond))
+			progress.Printf(d.Log, "graft: %s takes no connection now (%s), waiting, waited %s\n", d.Cfg.Container, refusal.Message, now.Sub(start).Round(time.Millisecond))
 			next = now.Add(interval)
 		}
 		if pauseErr := pause.For(ctx, busyRetry); pauseErr != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/progress"
 )
 
 const (
@@ -249,7 +250,7 @@ func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, wait
 		}
 		sort.Strings(whats)
 		if names := strings.Join(whats, "; "); names != shown {
-			fmt.Fprintf(stderr, "graft: confirmed; waiting for install to finish replacing %s\n", names)
+			progress.Printf(stderr, "graft: confirmed; waiting for install to finish replacing %s\n", names)
 			shown = names
 		}
 		if pause.For(ctx, 20*time.Millisecond) != nil {
@@ -394,11 +395,11 @@ func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer,
 		}
 		names := describe(others)
 		if names != shown {
-			fmt.Fprintf(stderr, "graft: install: waiting for deploy: %s\n", names)
+			progress.Printf(stderr, "graft: install: waiting for deploy: %s\n", names)
 			shown = names
 		}
 		if !time.Now().Before(nextMessage) {
-			fmt.Fprintf(stderr, "graft: install: still waiting for deploy: %s, waited %s\n", names, time.Since(waitStart).Round(time.Millisecond))
+			progress.Printf(stderr, "graft: install: still waiting for deploy: %s, waited %s\n", names, time.Since(waitStart).Round(time.Millisecond))
 			nextMessage = time.Now().Add(interval)
 		}
 		pauseFor := min(time.Until(nextMessage), 100*time.Millisecond)

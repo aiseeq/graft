@@ -20,6 +20,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/testdb"
 )
@@ -92,7 +93,7 @@ func (a *App) TestDB(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	db := testdb.New(cfg.TestDB, a.Stdout, source, repo.Root)
+	db := testdb.New(cfg.TestDB, progress.OutputOnly(a.Stdout), source, repo.Root)
 	if !action.locked {
 		return action.run(a, ctx, repo, cfg, db)
 	}

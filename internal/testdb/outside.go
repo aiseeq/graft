@@ -16,6 +16,7 @@ import (
 	"github.com/aiseeq/akit/v2/pause"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/progress"
 )
 
 // Server is the part of a test_db section that brings the server up, all
@@ -181,6 +182,6 @@ func (d *DB) sayWaiting(ctx context.Context, conn *pgx.Conn, start time.Time) er
 	if len(rows) > 0 {
 		held = " (held by server process " + rows[0][0] + ")"
 	}
-	fmt.Fprintf(d.Log, "graft: still waiting for the migration lock of %s%s, waited %s\n", d.Cfg.Container, held, time.Since(start).Round(time.Millisecond))
+	progress.Printf(d.Log, "graft: still waiting for the migration lock of %s%s, waited %s\n", d.Cfg.Container, held, time.Since(start).Round(time.Millisecond))
 	return nil
 }

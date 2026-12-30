@@ -24,6 +24,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/progress"
 )
 
 // CheckTree refuses a work tree whose content is not exactly a commit: a
@@ -466,7 +467,7 @@ func confirmFingerprint(ctx context.Context, subject, command string, limits fin
 			return
 		}
 		minutes := int(now.Sub(started).Round(time.Minute) / time.Minute)
-		fmt.Fprintf(log, "graft: waiting for confirmation of %s for %d min\n", subject, minutes)
+		progress.Printf(log, "graft: waiting for confirmation of %s for %d min\n", subject, minutes)
 		lastReport = now
 	}
 	refuse := func(reason string) error {

@@ -85,3 +85,16 @@ func TestSpecialFilesAndFirstLine(t *testing.T) {
 		t.Fatalf("stderr %q file %q error %v", out.String(), data, err)
 	}
 }
+
+func TestOutputOnlyDoesNotRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "progress")
+	t.Setenv("GRAFT_PROGRESS_FILE", path)
+	var stdout bytes.Buffer
+	Printf(OutputOnly(&stdout), "waiting\n")
+	if stdout.String() != "waiting\n" {
+		t.Fatal(stdout.String())
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		t.Fatalf("stdout was recorded: %q", data)
+	}
+}

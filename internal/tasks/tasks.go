@@ -5237,7 +5237,7 @@ func (r *Runner) watchLongStep(source string, notices io.Writer) (stop func()) {
 			case <-done:
 				return
 			case <-ticker.C:
-				fmt.Fprintf(notices, "graft: %s has not finished in %s, still waiting for it (its waits included)\n", what, time.Since(start).Round(time.Second))
+				progress.Printf(notices, "graft: %s has not finished in %s, still waiting for it (its waits included)\n", what, time.Since(start).Round(time.Second))
 			}
 		}
 	}()
@@ -6482,23 +6482,43 @@ type stepLog struct {
 	held *bytes.Buffer
 	// tell, set while the log is held, takes each line that says what the
 	// admission waits for; only the last of them, reason, is kept.
-	tell   func(reason string) error
-	reason string
+	tell           func(reason string) error
+	reason         string
+	reasonProgress bool
+	progress       []progressSpan
 }
 
+type progressSpan struct{ start, end int }
+
 func (l *stepLog) Write(p []byte) (int, error) {
+	return l.write(p, 0)
+}
+
+func (l *stepLog) WriteProgress(p []byte, progressBytes int) (int, error) {
+	return l.write(p, progressBytes)
+}
+
+func (l *stepLog) write(p []byte, progressBytes int) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.held == nil {
-		return l.dst.Write(p)
+		return progress.Write(l.dst, p, progressBytes)
 	}
+	offset := 0
 	for line := range bytes.Lines(p) {
+		marked := min(len(line), max(0, progressBytes-offset))
+		offset += len(line)
 		if l.tell != nil && saysWait(line) {
-			if l.reason = string(line); l.tell(l.reason) == nil {
+			l.reason, l.reasonProgress = string(line), marked == len(line)
+			if l.tell(l.reason) == nil {
 				continue
 			}
 		}
+		start := l.held.Len()
 		l.held.Write(line)
+		if marked > 0 {
+			l.progress = append(l.progress, progressSpan{start, start + marked})
+		}
 	}
 	return len(p), nil
 }
@@ -6522,7 +6542,7 @@ func (l *stepLog) holdBut(tell func(reason string) error) {
 func (l *stepLog) settle() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.tell, l.reason = nil, ""
+	l.tell, l.reason, l.reasonProgress = nil, "", false
 }
 
 func (l *stepLog) hold() {
@@ -6537,9 +6557,31 @@ func (l *stepLog) flush() error {
 	if l.held == nil {
 		return nil
 	}
+	start := l.held.Len()
 	l.held.WriteString(l.reason)
-	_, err := l.held.WriteTo(l.dst)
-	l.held, l.tell, l.reason = nil, nil, ""
+	if l.reasonProgress {
+		l.progress = append(l.progress, progressSpan{start, l.held.Len()})
+	}
+	data := l.held.Bytes()
+	var err error
+	pos := 0
+	for _, span := range l.progress {
+		if pos < span.start {
+			// silent-error-handling: safe — flush returns the error to its caller.
+			if _, err = l.dst.Write(data[pos:span.start]); err != nil {
+				break
+			}
+		}
+		// silent-error-handling: safe — flush returns the error to its caller.
+		if _, err = progress.Write(l.dst, data[span.start:span.end], span.end-span.start); err != nil {
+			break
+		}
+		pos = span.end
+	}
+	if err == nil && pos < len(data) {
+		_, err = l.dst.Write(data[pos:])
+	}
+	l.held, l.tell, l.reason, l.reasonProgress, l.progress = nil, nil, "", false, nil
 	return err
 }
 
@@ -6620,7 +6662,7 @@ func (r *Runner) holdCeiling(ctx context.Context, name, memoryMax string) error 
 	r.halfProcs = procs
 	req := r.memoryRequest(name, memoryMax)
 	req.CPUQuotaUSec, req.HalfUntil = quota, until
-	req.Note = func(line string) { fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, line) }
+	req.Note = func(line string) { progress.Printf(r.Stderr, "graft: %s: %s\n", name, line) }
 	place, err := configureHeavy(ctx, os.Getpid(), os.Getenv(loadgate.ProcEnv), req)
 	if err != nil {
 		return err
@@ -6901,8 +6943,8 @@ const (
 // the remote host. Other run scripts may use the same line format.
 func remoteAdmissionWait(stderr string) time.Duration {
 	const prefix, marker, suffix = "graft: ", ": heavy, admitted after ", "s"
-	for line := range strings.SplitSeq(stderr, "\n") {
-		line = strings.TrimSuffix(line, "\r")
+	for raw := range strings.SplitAfterSeq(stderr, "\n") {
+		line := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
 		if !strings.HasPrefix(line, prefix) {
 			continue
 		}
@@ -6928,6 +6970,7 @@ func remoteAdmissionWait(stderr string) time.Duration {
 		}
 		d, err := time.ParseDuration(value + "s")
 		if err == nil {
+			progress.Append(raw)
 			return d
 		}
 	}

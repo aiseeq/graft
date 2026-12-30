@@ -15,6 +15,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gomods"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/services"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/tools"
@@ -97,7 +98,7 @@ func (a *App) Service(ctx context.Context, action ServiceAction, name string) (r
 	}
 	runner := a.runner(repo, cfg)
 	defer func() { retErr = errors.Join(retErr, runner.Close()) }()
-	return a.serviceAction(ctx, services.New(repo.Root, cfg, runner, a.Stdout), action, name)
+	return a.serviceAction(ctx, services.New(repo.Root, cfg, runner, progress.OutputOnly(a.Stdout)), action, name)
 }
 
 // serviceAction acts on one service, or on all of them when name is empty
@@ -148,7 +149,7 @@ func (a *App) ServiceLogs(ctx context.Context, name string, lines int, follow bo
 	if err != nil {
 		return err
 	}
-	m := services.New(repo.Root, cfg, a.runner(repo, cfg), a.Stdout)
+	m := services.New(repo.Root, cfg, a.runner(repo, cfg), progress.OutputOnly(a.Stdout))
 	if _, err := m.Names(name); err != nil {
 		return err
 	}
@@ -162,7 +163,7 @@ func (a *App) Status(ctx context.Context) error {
 		return err
 	}
 	if len(cfg.Services) > 0 {
-		m := services.New(repo.Root, cfg, a.runner(repo, cfg), a.Stdout)
+		m := services.New(repo.Root, cfg, a.runner(repo, cfg), progress.OutputOnly(a.Stdout))
 		for _, name := range slices.Sorted(maps.Keys(cfg.Services)) {
 			st, err := m.State(ctx, name)
 			if err != nil {

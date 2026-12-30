@@ -23,6 +23,7 @@ import (
 	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/progress"
 )
 
 // DB is the configured test database.
@@ -527,7 +528,7 @@ func waitReadyWith(ctx context.Context, interval, poll time.Duration, ready func
 			}
 		}
 		if !time.Now().Before(nextReport) {
-			fmt.Fprintf(log, "graft: waiting for test database readiness (%s): waited %s; last check: %v\n", name, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
+			progress.Printf(log, "graft: waiting for test database readiness (%s): waited %s; last check: %v\n", name, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
 			nextReport = time.Now().Add(interval)
 		}
 		if pause.For(ctx, min(poll, time.Until(nextReport))) != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/hooks"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/services"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -263,10 +264,10 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return a.testDB(ctx, repo.Root, cfg) }
 	}
 	r.Service = func(ctx context.Context, action, name string) error {
-		return a.serviceAction(ctx, services.New(repo.Root, cfg, r, a.Stdout), ServiceAction(action), name)
+		return a.serviceAction(ctx, services.New(repo.Root, cfg, r, progress.OutputOnly(a.Stdout)), ServiceAction(action), name)
 	}
 	r.ServiceRunning = func(ctx context.Context, name string) (bool, error) {
-		return services.New(repo.Root, cfg, r, a.Stdout).IsRunning(ctx, name)
+		return services.New(repo.Root, cfg, r, progress.OutputOnly(a.Stdout)).IsRunning(ctx, name)
 	}
 	r.Version = func() (string, bool, error) {
 		// r.Repo: a task with an install step may run in a clean clone of
@@ -764,7 +765,7 @@ func (a *App) gitPushAll(repo *gitx.Repo, remotes, env []string, args func(remot
 		case <-timer.C:
 			for i, remote := range remotes {
 				if !done[i] {
-					fmt.Fprintf(a.Stderr, "graft: push to %s is taking longer than 60s; still waiting\n", remote)
+					progress.Printf(a.Stderr, "graft: push to %s is taking longer than 60s; still waiting\n", remote)
 				}
 			}
 		}

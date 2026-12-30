@@ -10,21 +10,48 @@ import (
 	"syscall"
 )
 
+// Receiver can defer progress until it delivers its output.
+type Receiver interface {
+	WriteProgress(p []byte, progressBytes int) (int, error)
+}
+
+// OutputOnly keeps diagnostics sent to stdout out of the stderr progress file.
+func OutputOnly(out io.Writer) io.Writer { return outputOnly{out} }
+
+type outputOnly struct{ io.Writer }
+
+func (out outputOnly) WriteProgress(p []byte, _ int) (int, error) {
+	return out.Write(p)
+}
+
+// Write sends the complete output to out and marks its initial progressBytes.
+func Write(out io.Writer, p []byte, progressBytes int) (int, error) {
+	if receiver, ok := out.(Receiver); ok {
+		return receiver.WriteProgress(p, progressBytes)
+	}
+	n, err := out.Write(p)
+	if progressBytes > 0 {
+		Append(string(p[:min(n, progressBytes)]))
+	}
+	return n, err
+}
+
 // Printf preserves the diagnostic output and appends each complete progress line.
 func Printf(out io.Writer, format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
-	fmt.Fprint(out, line)
-	appendLines(line)
+	// ignored-error: safe — diagnostic writes have always been best effort.
+	_, _ = Write(out, []byte(line), len(line))
 }
 
 // FirstLine prints a message whose first line alone is progress.
 func FirstLine(out io.Writer, message string) {
-	fmt.Fprintln(out, message)
 	line, _, _ := strings.Cut(message, "\n")
-	appendLines(line + "\n")
+	// ignored-error: safe — diagnostic writes have always been best effort.
+	_, _ = Write(out, []byte(message+"\n"), len(line)+1)
 }
 
-func appendLines(message string) {
+// Append records complete progress lines already delivered to stderr.
+func Append(message string) {
 	path := os.Getenv("GRAFT_PROGRESS_FILE")
 	if !filepath.IsAbs(path) {
 		return

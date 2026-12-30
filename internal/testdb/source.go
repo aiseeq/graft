@@ -28,6 +28,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/testdbowner"
 )
 
@@ -284,7 +285,7 @@ func (d *DB) recreateOnceIdle(ctx context.Context, conn *pgx.Conn) error {
 			return err
 		}
 		if now := time.Now(); !now.Before(next) {
-			fmt.Fprintf(d.Log, "graft: %s is still connected to, waiting to create it anew, waited %s\n", d.Source, now.Sub(start).Round(time.Millisecond))
+			progress.Printf(d.Log, "graft: %s is still connected to, waiting to create it anew, waited %s\n", d.Source, now.Sub(start).Round(time.Millisecond))
 			next = now.Add(interval)
 		}
 		if err := pause.For(ctx, seatRetry); err != nil {
