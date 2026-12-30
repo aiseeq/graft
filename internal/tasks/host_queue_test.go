@@ -309,6 +309,43 @@ func TestGateStaysWholeByQueuedWork(t *testing.T) {
 	}
 }
 
+// TestGateCommandsNameTheMachine: the choice of a gate counts on the host what
+// the split sends there, the steps of its tasks too, and not its own steps
+// that run here; left here it costs all of them, staticcheck too.
+func TestGateCommandsNameTheMachine(t *testing.T) {
+	p := newPCFirst(t)
+	step := func(text string) config.Step {
+		return config.Step{Argv: []string{"sh", "-c", text}, Source: text}
+	}
+	r := p.runner(&config.Config{Tasks: map[string]*config.Task{
+		"check": {Heavy: true, Deps: []string{"dep"}, Run: []config.Step{{Task: "inner"}}},
+		"inner": {Heavy: true, Run: []config.Step{step("echo inner")}},
+		"dep":   {Heavy: true, Remote: new(false), Run: []config.Step{step("echo dep")}},
+		"light": {Run: []config.Step{step("echo light")}},
+	}}, io.Discard, io.Discard)
+	rh, err := userconfig.RemoteHeavySettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.remoteHeavy, r.userRemote = rh, true
+	commands, err := r.gateCommands([]gateStep{
+		{step: step("echo own"), task: &config.Task{}},
+		{step: config.Step{Source: StaticcheckSource}, task: &config.Task{}},
+		{step: config.Step{Source: GoFmtSource}, task: &config.Task{}},
+		{step: config.Step{Task: "check"}},
+		{step: config.Step{Task: "inner"}},
+		{step: config.Step{Task: "light"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On the host: staticcheck and inner. Here: the gate's own step and dep.
+	own, whole := placedCost(commands, nil)
+	if own != 2*stats.UnknownCoreS || whole != 4*stats.UnknownCoreS {
+		t.Errorf("sent to the host %g core seconds, the whole %g; want 2 and 4 commands of %d", own, whole, stats.UnknownCoreS)
+	}
+}
+
 // TestStepCostKeyIsTheOneSent: the host is asked by the key it will keep the
 // step by, whatever the command holds.
 func TestStepCostKeyIsTheOneSent(t *testing.T) {

@@ -96,9 +96,27 @@ func (r *Runner) shorterQueueHere(ctx context.Context, name string, t *config.Ta
 	if len(r.remoteHeavy.Queue) == 0 || !r.choosesQueue(name, t) {
 		return "", nil
 	}
+	return r.compareQueues(ctx, name, r.placedCommands(name, t))
+}
+
+// gateQueueHere is why a gate that may be split by step stays on this machine
+// whole, as shorterQueueHere is of a task. Its steps choose no machine later,
+// so what it sends to the host is all its steps that may go there.
+func (r *Runner) gateQueueHere(ctx context.Context, gate []gateStep) (string, error) {
+	if len(r.remoteHeavy.Queue) == 0 || !r.choosesQueue(stats.GateTask, &config.Task{Heavy: true}) {
+		return "", nil
+	}
+	commands, err := r.gateCommands(gate)
+	if err != nil {
+		return "", err
+	}
+	return r.compareQueues(ctx, stats.GateTask, commands)
+}
+
+// compareQueues is why the queues leave name, which runs commands, here.
+func (r *Runner) compareQueues(ctx context.Context, name string, commands []placedCommand) (string, error) {
 	started := time.Now()
 	defer r.recordCheckWait("host-check", started)
-	commands := r.placedCommands(name, t)
 	host, err := r.hostQueue(ctx, commands)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
@@ -191,8 +209,9 @@ func (r *Runner) hostQueue(ctx context.Context, commands []placedCommand) (queue
 // placedCommand is one command of a task that gets its machine.
 type placedCommand struct {
 	key stats.CostKey
-	// own tells a command of the task itself from one of a task it starts,
-	// which gets its machine by itself when this one goes to the host.
+	// own tells a command that goes to the host by this choice from one of a
+	// task it starts, which gets its machine by itself, and from a step of a
+	// split gate that runs here all the same.
 	own bool
 	// heavy is false for a command of an unmarked task: it counts only when
 	// its cost is known.
@@ -206,21 +225,13 @@ func (r *Runner) placedCommands(name string, t *config.Task) []placedCommand {
 	if len(r.frames) == 0 {
 		return nil
 	}
-	path, pathErr := stats.Path()
 	var commands []placedCommand
 	add := func(f *frame, t *config.Task, own bool) {
 		for _, s := range t.Run {
 			if len(commands) == askedCostsMax || s.Task != "" || len(s.Argv) == 0 && s.Shell == "" || f.task != ExecTask && admitsItself(s) {
 				continue
 			}
-			c := placedCommand{key: r.stepCostKey(f, t, s), own: own, heavy: f.task == ExecTask || t.Heavy}
-			c.here = stats.CostForecast{By: stats.ForecastUnknown}
-			if pathErr == nil {
-				if forecast, err := stats.ForecastCost(path, c.key); err == nil {
-					c.here = forecast
-				}
-			}
-			commands = append(commands, c)
+			commands = append(commands, priced(placedCommand{key: r.stepCostKey(f, t, s), own: own, heavy: f.task == ExecTask || t.Heavy}))
 		}
 	}
 	add(r.frames[len(r.frames)-1], t, true)
@@ -239,6 +250,75 @@ func (r *Runner) placedCommands(name string, t *config.Task) []placedCommand {
 	}
 	parts(t)
 	return commands
+}
+
+// priced is c with what it costs by the runs on this machine.
+func priced(c placedCommand) placedCommand {
+	c.here = stats.CostForecast{By: stats.ForecastUnknown}
+	if path, err := stats.Path(); err == nil {
+		if forecast, err := stats.ForecastCost(path, c.key); err == nil {
+			c.here = forecast
+		}
+	}
+	return c
+}
+
+// gateCommands are the commands of the gate's steps and of all tasks they run,
+// own when the split sends them to the host.
+func (r *Runner) gateCommands(gate []gateStep) ([]placedCommand, error) {
+	var commands []placedCommand
+	add := func(name string, t *config.Task, s config.Step, builtin, heavy bool) error {
+		bare := len(s.Argv) == 0 && s.Shell == ""
+		if len(commands) == askedCostsMax || bare && !isBuiltinStaticcheck(s) || !bare && admitsItself(s) {
+			return nil
+		}
+		remote, _, err := r.gateStepPlacement(s, t, name, builtin)
+		if err != nil {
+			return err
+		}
+		key := stats.NewCostKey(r.profile(&frame{task: "staticcheck"}), nil)
+		if !bare {
+			key = r.stepCostKey(&frame{task: name}, t, s)
+		}
+		commands = append(commands, priced(placedCommand{key: key, own: remote, heavy: heavy}))
+		return nil
+	}
+	seen := map[string]bool{}
+	var visit func(name string) error
+	visit = func(name string) error {
+		t := r.Config.Tasks[name]
+		if t == nil || seen[name] {
+			return nil
+		}
+		seen[name] = true
+		for _, part := range t.Refs() {
+			if err := visit(part); err != nil {
+				return err
+			}
+		}
+		for _, s := range t.Run {
+			if s.Task != "" {
+				continue
+			}
+			if err := add(name, t, s, false, t.Heavy); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for i := range gate {
+		gs := &gate[i]
+		var err error
+		if gs.step.Task != "" {
+			err = visit(gs.step.Task)
+		} else {
+			err = add(stats.GateTask, gs.task, gs.step, gs.builtin || isBuiltinStaticcheck(gs.step), true)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return commands, nil
 }
 
 // stepCostKey is the key the host keeps the cost of step s of f, a frame of t,
