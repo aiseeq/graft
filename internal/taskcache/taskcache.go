@@ -59,6 +59,11 @@ type Entry struct {
 	Inputs map[string]string `json:"input_fingerprints,omitempty"`
 }
 
+// SkippedOn reports whether the run was on content and skipped tests.
+func (e Entry) SkippedOn(content string) bool {
+	return e.Content == content && len(e.Skipped) > 0
+}
+
 // Dir is where the passes are kept, under the user's cache directory.
 func Dir() (string, error) {
 	dir, err := os.UserCacheDir()

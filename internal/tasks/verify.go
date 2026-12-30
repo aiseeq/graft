@@ -350,30 +350,44 @@ func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) 
 		}
 		if shown, ok := r.showRuns(out, name, line.whole, runs, full); !ok {
 			if !shown {
-				other, err := r.otherInputsPass(dir, name, key, line.whole)
+				other, err := r.sayNoPass(out, dir, name, key, line.whole)
 				if err != nil {
 					return nil, err
 				}
-				none := "no pass on this tree"
-				if other != "" {
-					none += ": " + other
-					why = cmp.Or(why, none)
-				}
-				fmt.Fprintf(out, "%s: %s\n", name, none)
+				why = cmp.Or(why, other)
 			}
 			missing, unread[name] = append(missing, name), why
-		} else if required && slices.ContainsFunc(runs, func(e taskcache.Entry) bool {
-			return e.Content == line.whole && len(e.Skipped) > 0
-		}) {
+		} else if required && slices.ContainsFunc(runs, func(e taskcache.Entry) bool { return e.SkippedOn(line.whole) }) {
 			skipped = append(skipped, name)
 		}
 	}
 	next, err := line.showNext(ctx, missing, skipped, full, out)
-	for i, n := range next {
-		next[i].why = unread[n.task]
-		delete(unread, n.task)
-	}
+	sayWhy(next, unread)
 	return next, err
+}
+
+// sayWhy gives the first command of each task why its passes do not count.
+func sayWhy(next []nextRun, why map[string]string) {
+	for i, n := range next {
+		next[i].why = why[n.task]
+		delete(why, n.task)
+	}
+}
+
+// sayNoPass prints that task name has no pass on this content. It returns the
+// line when a full pass with other inputs explains it, "" otherwise.
+func (r *Runner) sayNoPass(out io.Writer, dir, name string, key taskKey, content string) (string, error) {
+	other, err := r.otherInputsPass(dir, name, key, content)
+	if err != nil {
+		return "", err
+	}
+	none, why := "no pass on this tree", ""
+	if other != "" {
+		none += ": " + other
+		why = none
+	}
+	fmt.Fprintf(out, "%s: %s\n", name, none)
+	return why, nil
 }
 
 // otherInputsPass tells how the last full pass of task name on this content
