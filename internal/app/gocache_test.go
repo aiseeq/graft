@@ -416,7 +416,7 @@ func TestGocacheTrimSavesWhereItStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, log := trim(true, 1, time.Minute)
-	if !strings.Contains(out, "removed 1 entries") || !strings.Contains(log, "starting at 00, for "+next) {
+	if !strings.Contains(out, "removed 1 entries") || !strings.Contains(log, "starting at 00: where the last run stopped, in "+next) {
 		t.Errorf("a broken place: output %q, log %q", out, log)
 	}
 	if _, err := os.Stat(next); !errors.Is(err, os.ErrNotExist) {

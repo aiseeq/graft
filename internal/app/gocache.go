@@ -82,13 +82,7 @@ func (a *App) GocacheTrim(ctx context.Context, older time.Duration, apply bool, 
 	if err != nil {
 		return err
 	}
-	if apply {
-		options.Start = readTrimStart(dir, a.Stderr)
-	}
-	r, err := trimWithOptions(dir, older, time.Now(), options)
-	if apply && r.CacheValidated {
-		err = errors.Join(err, writeTrimStart(dir, r))
-	}
+	r, err := trimFromLastStop(dir, older, options, a.Stderr)
 	if err != nil {
 		if apply && r.CacheValidated {
 			var freeAfter *int64
@@ -157,23 +151,40 @@ func gocacheTrimStartPath(dir string) string {
 	return strings.TrimSuffix(gocacheTrimLockPath(dir), ".lock") + ".next"
 }
 
+// trimFromLastStop trims from the place the last run left and saves its own. A
+// place that cannot be read costs only the order: the trim starts at 00.
+func trimFromLastStop(dir string, older time.Duration, options gocache.Options, stderr io.Writer) (gocache.Result, error) {
+	if !options.Apply {
+		return trimWithOptions(dir, older, time.Now(), options)
+	}
+	start, err := readTrimStart(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "graft: gocache trim: starting at 00: %v\n", err)
+	}
+	options.Start = start
+	r, err := trimWithOptions(dir, older, time.Now(), options)
+	if r.CacheValidated {
+		err = errors.Join(err, writeTrimStart(dir, r))
+	}
+	return r, err
+}
+
 // readTrimStart is the subdirectory the last trim stopped at, the first one
 // when it went through the whole cache.
-func readTrimStart(dir string, stderr io.Writer) int {
+func readTrimStart(dir string) (int, error) {
 	path := gocacheTrimStartPath(dir)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0
-	}
-	var start uint64
-	if err == nil {
-		start, err = strconv.ParseUint(strings.TrimSpace(string(data)), 16, 8)
+		return 0, nil
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "graft: gocache trim: starting at 00, for %s does not say where the last run stopped: %v\n", path, err)
-		return 0
+		return 0, fmt.Errorf("where the last run stopped: %w", err)
 	}
-	return int(start)
+	start, err := strconv.ParseUint(strings.TrimSpace(string(data)), 16, 8)
+	if err != nil {
+		return 0, fmt.Errorf("where the last run stopped, in %s: %w", path, err)
+	}
+	return int(start), nil
 }
 
 func writeTrimStart(dir string, r gocache.Result) error {
