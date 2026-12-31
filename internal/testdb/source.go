@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sys/unix"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/pause"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -526,12 +527,14 @@ func WorktreeSources(cfg *config.TestDB, root string, log io.Writer) map[string]
 		fmt.Fprintf(log, skip, err)
 		return nil
 	}
+	trees, err := gitroot.ParseWorktrees(out)
+	if err != nil {
+		fmt.Fprintf(log, skip, err)
+		return nil
+	}
 	sources := map[string]bool{}
-	for field := range strings.SplitSeq(out, "\x00") {
-		tree, ok := strings.CutPrefix(field, "worktree ")
-		if !ok {
-			continue
-		}
+	for _, w := range trees {
+		tree := w.Path
 		// git lists a tree whose directory was deleted until it is pruned.
 		if _, err := os.Lstat(tree); errors.Is(err, fs.ErrNotExist) {
 			continue

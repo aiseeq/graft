@@ -551,32 +551,22 @@ func (c *cleaner) subjectsOf(trunk string) (map[string]bool, error) {
 	return subjects, nil
 }
 
-// listWorktrees reads git worktree list --porcelain.
+// listWorktrees lists the worktrees of repo, the main one first.
 func listWorktrees(repo *gitx.Repo) ([]worktree, error) {
 	out, err := repo.Git("worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
-	var trees []worktree
-	var w *worktree
-	for field := range strings.SplitSeq(out, "\x00") {
-		key, value, _ := strings.Cut(field, " ")
-		switch key {
-		case "worktree":
-			trees = append(trees, worktree{path: filepath.FromSlash(value)})
-			w = &trees[len(trees)-1]
-		case "HEAD":
-			// An unborn branch is all zeros here.
-			if strings.Trim(value, "0") != "" {
-				w.head = value
-			}
-		case "branch":
-			w.branch = strings.TrimPrefix(value, "refs/heads/")
-		case "locked":
-			w.locked, w.lockReason = true, value
-		case "prunable":
-			w.prunable = true
-		}
+	listed, err := gitroot.ParseWorktrees(out)
+	if err != nil {
+		return nil, fmt.Errorf("list the worktrees: %w", err)
+	}
+	trees := make([]worktree, 0, len(listed))
+	for _, w := range listed {
+		trees = append(trees, worktree{
+			path: w.Path, head: w.Head, branch: w.Branch,
+			locked: w.Locked, prunable: w.Prunable, lockReason: w.LockReason,
+		})
 	}
 	return trees, nil
 }

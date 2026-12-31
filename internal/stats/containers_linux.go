@@ -97,10 +97,10 @@ func (w *containerWatch) finish() Sample {
 }
 
 func scopeDirs() []string {
-	dirs := []string{"/sys/fs/cgroup/system.slice"}
-	user := filepath.Join("/sys/fs/cgroup/user.slice", fmt.Sprintf("user-%d.slice", os.Getuid()), fmt.Sprintf("user@%d.service", os.Getuid()), "user.slice")
-	dirs = append(dirs, user)
-	return dirs
+	return []string{
+		filepath.Join(systemCgroupRoot, "system.slice"),
+		filepath.Join(akitproc.UserManagerCgroup(systemCgroupRoot, os.Getuid()), "user.slice"),
+	}
 }
 
 func containerScopes(dirs []string) map[string]string {

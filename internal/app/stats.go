@@ -666,14 +666,12 @@ func (a *App) statsProjectTrees(root string) (map[string]bool, string, error) {
 		}
 		return nil, "", err
 	}
-	out, err := repo.Git("worktree", "list", "--porcelain")
+	trees, err := listWorktrees(repo)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing project worktrees: %w", err)
 	}
-	for line := range strings.SplitSeq(out, "\n") {
-		if path, ok := strings.CutPrefix(line, "worktree "); ok {
-			roots[filepath.Clean(path)] = true
-		}
+	for _, w := range trees {
+		roots[filepath.Clean(w.path)] = true
 	}
 	name := filepath.Base(filepath.Dir(repo.CommonDir))
 	return roots, name, nil

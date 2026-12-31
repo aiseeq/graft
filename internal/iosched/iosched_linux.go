@@ -349,7 +349,7 @@ func notEntered(move plan, from, source, why string) Placement {
 // hasUserManager says whether the user systemd manager of uid runs: its
 // cgroup user@uid.service exists.
 func hasUserManager(procRoot string, uid int) (bool, error) {
-	managerPath := cgroupBase(procRoot, path.Join("/user.slice", fmt.Sprintf("user-%d.slice", uid), fmt.Sprintf("user@%d.service", uid)))
+	managerPath := proc.UserManagerCgroup(cgroupBase(procRoot, "/"), uid)
 	info, err := os.Stat(managerPath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

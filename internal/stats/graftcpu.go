@@ -32,11 +32,14 @@ type GraftCPUSampler struct {
 	uid  int
 }
 
+// systemCgroupRoot is where the kernel shows the cgroups.
+const systemCgroupRoot = "/sys/fs/cgroup"
+
 // NewGraftCPUSampler creates a sampler. cgroupRoot is empty in production
 // (/sys/fs/cgroup); a test passes a directory standing in for it.
 func NewGraftCPUSampler(cgroupRoot string) *GraftCPUSampler {
 	if cgroupRoot == "" {
-		cgroupRoot = "/sys/fs/cgroup"
+		cgroupRoot = systemCgroupRoot
 	}
 	return &GraftCPUSampler{root: cgroupRoot, uid: os.Getuid()}
 }
