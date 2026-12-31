@@ -359,13 +359,15 @@ func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
 		return nil, fmt.Errorf("the environment of the tests: %w", err)
 	}
 	// Go's build cache lives in the user cache too; the tests that build
-	// keep the warm one.
-	gocache, err := exec.Command("go", "env", "GOCACHE").Output()
+	// keep the warm one. A graft that is not told both caches asks go for them,
+	// and the tests that count the calls of go would depend on the caller.
+	out, err := exec.Command("go", "env", "GOCACHE", "GOMODCACHE").Output()
 	if err != nil {
 		return nil, err
 	}
+	gocache, modcache, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	drop = append(drop, "GOMAXPROCS", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA",
-		"XDG_CACHE_HOME", "LOCALAPPDATA", "GOCACHE", "GOLANGCI_LINT_CACHE", "XDG_RUNTIME_DIR", "WORKER_JOB")
+		"XDG_CACHE_HOME", "LOCALAPPDATA", "GOCACHE", "GOMODCACHE", "GOLANGCI_LINT_CACHE", "XDG_RUNTIME_DIR", "WORKER_JOB")
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
@@ -388,7 +390,8 @@ func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
 		"APPDATA="+userConfig,
 		"XDG_CACHE_HOME="+cache,
 		"LOCALAPPDATA="+cache,
-		"GOCACHE="+strings.TrimSpace(string(gocache)),
+		"GOCACHE="+gocache,
+		"GOMODCACHE="+modcache,
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 	), nil
 }
