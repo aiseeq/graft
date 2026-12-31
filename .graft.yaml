@@ -1,8 +1,8 @@
 schema: 1
-# The gate runs the race-free short tests of a large tool: 141 s by median, 211 s
-# at p95 with the load below 16 (18.11). The cost is spread over some 420 root
-# scenarios, no class worth 10% of the CPU (gate-over-limit: parallel tests,
-# scenarios left to test-race, fewer git runs, a CPU breakdown).
+# The gate runs the race-free short tests of a large tool. The tests of
+# internal/tasks and internal/app set the environment, so they take turns in one
+# process: testutil.SplitTests runs them in four and three, 204 s and 102 s
+# became 59 and 31 (31.12).
 # all (gate, then test-race) takes 10m49s by median with the load below 16
 # (19.11). Its root suite spends 46% of its CPU in 65 thousand git children of
 # the integration scenarios; shared fixtures would save a few percent
@@ -180,8 +180,8 @@ tasks:
     # test-race, not test-race-full: a pass is kept under the name of the choice.
     cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]], covered_by: [test-race]}
     run:
-      # -parallel 4: only the root package runs its tests in parallel, and it ends
-      # long before internal/tasks. With 16 at once they crowd each other out:
+      # -parallel 4: only the root package runs its tests in parallel. With 16 at
+      # once they crowd each other out:
       # a tenth more CPU for the run, which ends no sooner (28.12, three rounds each).
       - [go, test, -json, -p, '{threads}', -parallel, '4', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   smoke:

@@ -15,6 +15,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	testutil.SplitTests(3)
 	if err := gittest.IsolateTestProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, "isolate app test git environment:", err)
 		os.Exit(1)
