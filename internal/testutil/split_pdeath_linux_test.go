@@ -34,13 +34,7 @@ func waitPart(t *testing.T, name string) {
 func TestAlpha(t *testing.T) { waitPart(t, "alpha") }
 func TestBeta(t *testing.T) { waitPart(t, "beta") }
 `)
-	binary := filepath.Join(dir, "probe.test")
-	build := exec.Command("go", "test", "-c", "-o", binary)
-	build.Dir = dir
-	build.Env = append(os.Environ(), "GOWORK=off")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build probe binary: %v\n%s", err, output)
-	}
+	binary := buildProbe(t, dir)
 	cmd := exec.Command(binary)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GRAFT_TEST_SPLIT_PID_DIR="+dir)

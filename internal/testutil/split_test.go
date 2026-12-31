@@ -7,6 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,15 +26,15 @@ func TestSplitTestsProbe(t *testing.T) {
 	root := repositoryRoot(t)
 	dir := t.TempDir()
 	writeProbe(t, dir, root, `package probe
-import ("os"; "testing")
-func TestRouting(t *testing.T) { if os.Getenv("GRAFT_TEST_SPLIT_EXPECT_SPLIT") != "" && os.Getenv("GRAFT_TEST_SPLIT_PART") == "" { t.Fatal("package was not split") } }
-func TestAlpha(t *testing.T) { t.Log("alpha ran") }
+import ("fmt"; "os"; "testing")
+func TestAlpha(t *testing.T) { fmt.Printf("pid %d;\n", os.Getpid()); fmt.Println("PASS"); fmt.Print("no end") }
 func TestGamma(t *testing.T) { t.Skip("skip marker") }
 func TestDelta(t *testing.T) { t.Run("child", func(t *testing.T) { t.Log("child ran") }) }
-func TestSolo(t *testing.T) { if os.Getenv("GRAFT_TEST_SPLIT_EXPECT_SINGLE") != "" && os.Getenv("GRAFT_TEST_SPLIT_PART") != "" { t.Fatal("single run was split") } }
+func TestSolo(t *testing.T) { fmt.Printf("pid %d;\n", os.Getpid()); fmt.Println("FAIL"); fmt.Print("no end") }
 func TestZuluFailure(t *testing.T) { t.Error("beta failed") }
+func TestMark(t *testing.T) { for _, v := range os.Environ() { t.Log(v) } }
 `)
-	output, code := probeGoTest(t, dir, []string{"GRAFT_TEST_SPLIT_EXPECT_SPLIT=1"}, "-json", "-count=1")
+	output, code := probeGoTest(t, dir, nil, "-json", "-count=1")
 	if code == 0 {
 		t.Fatal("expected the probe package to fail")
 	}
@@ -66,35 +69,79 @@ func TestZuluFailure(t *testing.T) { t.Error("beta failed") }
 	}
 	raw := runProbeBinary(t, dir)
 	lines := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
-	markers := 0
-	for _, line := range lines {
-		if isStatusLine([]byte(line + "\n")) {
-			markers++
-		}
-	}
+	markers := strings.Count(raw, "\x16PASS") + strings.Count(raw, "\x16FAIL")
 	if markers != 1 || len(lines) == 0 || lines[len(lines)-1] != "\x16FAIL" {
 		t.Errorf("raw test2json output should end with one prefixed FAIL marker, got %d markers:\n%q", markers, raw)
 	}
-	if out, code := probeGoTest(t, dir, []string{"GRAFT_TEST_SPLIT_EXPECT_SINGLE=1"}, "-json", "-count=1", "-run", "^TestSolo$"); code != 0 {
-		t.Fatalf("a selected test was split or failed (exit %d):\n%s", code, out)
+	for name, line := range map[string]string{"TestAlpha": "PASS\n", "TestSolo": "FAIL\n"} {
+		if !slices.ContainsFunc(events, func(e testEvent) bool { return e.Test == name && e.Output == line }) {
+			t.Errorf("%s printed %q, which is lost:\n%s", name, line, output)
+		}
+	}
+	if n := processes(output); n != 2 {
+		t.Errorf("the tests ran in %d processes, want 2:\n%s", n, output)
+	}
+	if strings.Contains(output, splitByEnv) {
+		t.Errorf("a test sees the mark of a part:\n%s", output)
+	}
+	// Runs of one process: go test -run and those whose flag asks for one.
+	for _, flag := range []string{"-run=.", "-failfast", "-shuffle=on", "-cover"} {
+		if out, _ := probeGoTest(t, dir, nil, "-json", "-count=1", flag); processes(out) != 1 {
+			t.Errorf("with %s the tests ran in %d processes, want 1:\n%s", flag, processes(out), out)
+		}
 	}
 }
 
-func TestStatusOfAPartIsDroppedBeforeTrailingOutput(t *testing.T) {
-	const output = "before\n\x16PASS\nafter\nPASS: not a result\nend"
-	const want = "before\nafter\nPASS: not a result\nend"
-	if got := string(withoutStatus([]byte(output))); got != want {
-		t.Errorf("withoutStatus = %q, want %q", got, want)
+// A part that gets as far as splitting stops: otherwise each would start the
+// next until no process is left on the machine. The tests are not split here by
+// a part's flags, so only the mark of the parent stands in the way.
+func TestSplitTestsPartDoesNotSplit(t *testing.T) {
+	root := repositoryRoot(t)
+	dir := t.TempDir()
+	writeProbe(t, dir, root, `package probe
+import "testing"
+func TestAlpha(t *testing.T) { t.Log("ran") }
+func TestBeta(t *testing.T) { t.Log("ran") }
+`)
+	binary := buildProbe(t, dir)
+	cmd := exec.Command(binary, "-test.v")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), splitByEnv+"="+strconv.Itoa(os.Getpid()))
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "a part was about to split again") || strings.Contains(string(output), "ran") {
+		t.Fatalf("a part split again: %v\n%s", err, output)
 	}
-	var live bytes.Buffer
-	w := &statusFilter{dst: &live}
-	for _, b := range []byte(output) { // however the writes cut the lines
-		if _, err := w.Write([]byte{b}); err != nil {
-			t.Fatal(err)
+}
+
+// processes counts the processes that say "pid N;" in output.
+func processes(output string) int {
+	pids := map[string]bool{}
+	for _, pid := range regexp.MustCompile(`pid \d+;`).FindAllString(output, -1) {
+		pids[pid] = true
+	}
+	return len(pids)
+}
+
+func TestStatusFilter(t *testing.T) {
+	for _, c := range []struct{ marker, output, want string }{
+		{"", "before\nPASS\nafter\nPASS: not a result\nend", "before\nafter\nPASS: not a result\nend"},
+		{"", "PASS\nof a test\nno endPASS\nFAIL\n", "PASS\nof a test\nno endPASS\n"},
+		{"\x16", "PASS\nof a test\nno end\x16FAIL\nafter\n", "PASS\nof a test\nno endafter\n"},
+		{"\x16", "\x16PASS\none\n\x16PASS\ntwo\n", "\x16PASS\none\ntwo\n"},
+		{"", "no result", "no result"},
+	} {
+		for _, size := range []int{1, len(c.output)} { // however the writes cut the lines
+			var got bytes.Buffer
+			w := &statusFilter{dst: &got, marker: c.marker}
+			for part := range slices.Chunk([]byte(c.output), size) {
+				if _, err := w.Write(part); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := w.close(); err != nil || got.String() != c.want {
+				t.Errorf("statusFilter(%q) of %q by %d = %q, %v; want %q", c.marker, c.output, size, got.String(), err, c.want)
+			}
 		}
-	}
-	if err := w.close(); err != nil || live.String() != want {
-		t.Errorf("statusFilter = %q, %v; want %q", live.String(), err, want)
 	}
 }
 
@@ -106,7 +153,7 @@ import "testing"
 func TestAlpha(t *testing.T) { t.Log("alpha ran") }
 func TestCrash(t *testing.T) { panic("probe panic") }
 `)
-	output, code := probeGoTest(t, dir, []string{"GRAFT_TEST_SPLIT_EXPECT_SPLIT=1"}, "-json", "-count=1")
+	output, code := probeGoTest(t, dir, nil, "-json", "-count=1")
 	if code == 0 || !strings.Contains(output, "probe panic") || !strings.Contains(output, "split tests: part 2 of 2 failed: exit status 2") {
 		t.Fatalf("panic was not reported as a part failure (exit %d):\n%s", code, output)
 	}
@@ -120,7 +167,7 @@ import ("os"; "syscall"; "testing")
 func TestAlpha(t *testing.T) { t.Log("alpha ran") }
 func TestKilled(t *testing.T) { _ = syscall.Kill(os.Getpid(), syscall.SIGKILL) }
 `)
-	output, code := probeGoTest(t, dir, []string{"GRAFT_TEST_SPLIT_EXPECT_SPLIT=1"}, "-json", "-count=1")
+	output, code := probeGoTest(t, dir, nil, "-json", "-count=1")
 	if code != 1 || !strings.Contains(output, "split tests: part 2 of 2 failed: signal: killed") {
 		t.Fatalf("signal termination was not identified (exit %d):\n%s", code, output)
 	}
@@ -217,7 +264,7 @@ func probeGoTest(t *testing.T, dir string, env []string, args ...string) (string
 	return "", 1
 }
 
-func runProbeBinary(t *testing.T, dir string) string {
+func buildProbe(t *testing.T, dir string) string {
 	t.Helper()
 	binary := filepath.Join(dir, "probe.test")
 	build := exec.Command("go", "test", "-c", "-o", binary)
@@ -226,9 +273,15 @@ func runProbeBinary(t *testing.T, dir string) string {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build probe binary: %v\n%s", err, output)
 	}
+	return binary
+}
+
+func runProbeBinary(t *testing.T, dir string) string {
+	t.Helper()
+	binary := buildProbe(t, dir)
 	cmd := exec.Command(binary, "-test.v=test2json")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GRAFT_TEST_SPLIT_EXPECT_SPLIT=1")
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatal("probe binary unexpectedly passed")
