@@ -84,9 +84,9 @@ func TestMark(t *testing.T) { for _, v := range os.Environ() { t.Log(v) } }
 	if strings.Contains(output, splitByEnv) {
 		t.Errorf("a test sees the mark of a part:\n%s", output)
 	}
-	// Runs of one process: go test -run and those whose flag asks for one.
-	for _, flag := range []string{"-run=.", "-failfast", "-shuffle=on", "-cover"} {
-		if out, _ := probeGoTest(t, dir, nil, "-json", "-count=1", flag); processes(out) != 1 {
+	// Runs of one process: of chosen tests and those whose flag asks for one.
+	for _, flag := range []string{"-run=.", "-failfast", "-shuffle=on", "-count=2", "-cover"} {
+		if out, _ := probeGoTest(t, dir, nil, "-json", flag); processes(out) != 1 {
 			t.Errorf("with %s the tests ran in %d processes, want 1:\n%s", flag, processes(out), out)
 		}
 	}
@@ -124,11 +124,9 @@ func processes(output string) int {
 
 func TestStatusFilter(t *testing.T) {
 	for _, c := range []struct{ marker, output, want string }{
-		{"", "before\nPASS\nafter\nPASS: not a result\nend", "before\nafter\nPASS: not a result\nend"},
-		{"", "PASS\nof a test\nno endPASS\nFAIL\n", "PASS\nof a test\nno endPASS\n"},
+		{"", "PASS\nof a test\nno endPASS\nFAIL\n", "PASS\nof a test\nno endPASS\nFAIL\n"},
 		{"\x16", "PASS\nof a test\nno end\x16FAIL\nafter\n", "PASS\nof a test\nno endafter\n"},
-		{"\x16", "\x16PASS\none\n\x16PASS\ntwo\n", "\x16PASS\none\ntwo\n"},
-		{"", "no result", "no result"},
+		{"\x16", "one\n\x16PASS\ntwo", "one\ntwo"},
 	} {
 		for _, size := range []int{1, len(c.output)} { // however the writes cut the lines
 			var got bytes.Buffer
@@ -279,12 +277,16 @@ func buildProbe(t *testing.T, dir string) string {
 func runProbeBinary(t *testing.T, dir string) string {
 	t.Helper()
 	binary := buildProbe(t, dir)
-	cmd := exec.Command(binary, "-test.v=test2json")
+	logs := t.TempDir()
+	cmd := exec.Command(binary, "-test.v=test2json", "-test.testlogfile="+filepath.Join(logs, "log"))
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatal("probe binary unexpectedly passed")
+	}
+	if left, err := filepath.Glob(filepath.Join(logs, "*")); err != nil || len(left) != 1 {
+		t.Errorf("beside the test log there is %q, %v", left, err)
 	}
 	return string(output)
 }

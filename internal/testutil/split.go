@@ -139,6 +139,10 @@ func splitDisabled() bool {
 		case "test.run", "test.list", "test.bench", "test.fuzz", "test.cpuprofile", "test.memprofile", "test.blockprofile",
 			"test.mutexprofile", "test.trace", "test.coverprofile", "test.gocoverdir", "test.failfast", "test.shuffle":
 			disabled = true
+		case "test.count":
+			// A part whose tests all skip does not run them again, unlike a
+			// package where another test ran.
+			disabled = disabled || f.Value.String() != "1"
 		}
 	})
 	return disabled
@@ -175,18 +179,23 @@ func joinTestLogs(path, cwd string, split []testPart) error {
 	if path == "" {
 		return nil
 	}
-	all := bytes.NewBufferString(testLogHeader)
+	all, whole := bytes.NewBufferString(testLogHeader), true
 	for i := range split {
 		data, err := os.ReadFile(split[i].log)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) {
+			whole = false
+			continue
+		}
+		if err := errors.Join(err, os.Remove(split[i].log)); err != nil {
 			return fmt.Errorf("the test log of a part: %w", err)
 		}
 		lines, ok := bytes.CutPrefix(data, []byte(testLogHeader))
-		if !ok {
-			return nil
-		}
+		whole = whole && ok
 		fmt.Fprintf(all, "chdir %s\n", cwd)
 		all.Write(lines)
+	}
+	if !whole {
+		return nil
 	}
 	if err := os.WriteFile(path, all.Bytes(), 0o666); err != nil {
 		// A cut log would name less than the tests read: the run fails, and go
@@ -196,32 +205,24 @@ func joinTestLogs(path, cwd string, split []testPart) error {
 	return nil
 }
 
-// statusFilter passes on all but the PASS or FAIL a whole test binary ends
-// with. A test may print the same line: only the last one is dropped.
+// statusFilter passes on all but the PASS or FAIL a part ends with under
+// go test -json, where testing marks it apart from what the tests print. Read
+// as the result of the package, it would end it too early. With no mark it
+// passes on everything: then these lines are only for the eye.
 type statusFilter struct {
 	dst    io.Writer
-	marker string // what testing puts before the result, see statusMarker
+	marker string
 	line   []byte // a line without its end yet
-	result string // the last line that may be the result, "" while there is none
-	held   []byte // what came after it
 }
 
 func (w *statusFilter) Write(p []byte) (int, error) {
+	if w.marker == "" {
+		return w.dst.Write(p)
+	}
 	w.line = append(w.line, p...)
 	end := bytes.LastIndexByte(w.line, '\n') + 1
-	var out []byte
-	for line := range bytes.Lines(w.line[:end]) {
-		before, result, ok := w.cutStatus(line)
-		switch {
-		case ok:
-			out = append(append(append(out, w.result...), w.held...), before...)
-			w.result, w.held = result, w.held[:0]
-		case w.result != "":
-			w.held = append(w.held, line...)
-		default:
-			out = append(out, line...)
-		}
-	}
+	out := bytes.ReplaceAll(w.line[:end], []byte(w.marker+"PASS\n"), nil)
+	out = bytes.ReplaceAll(out, []byte(w.marker+"FAIL\n"), nil)
 	w.line = append(w.line[:0], w.line[end:]...)
 	if _, err := w.dst.Write(out); err != nil {
 		return 0, err
@@ -229,20 +230,8 @@ func (w *statusFilter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// cutStatus splits off the result line ends with. The mark of testing tells it
-// even after a line a test did not end.
-func (w *statusFilter) cutStatus(line []byte) (before []byte, result string, ok bool) {
-	for _, status := range []string{"PASS\n", "FAIL\n"} {
-		result = w.marker + status
-		if before, ok := bytes.CutSuffix(line, []byte(result)); ok && (w.marker != "" || len(before) == 0) {
-			return before, result, true
-		}
-	}
-	return nil, "", false
-}
-
 func (w *statusFilter) close() error {
-	_, err := w.dst.Write(append(w.held, w.line...))
+	_, err := w.dst.Write(w.line)
 	return err
 }
 
