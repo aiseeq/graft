@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 // AdmissionsPath is the journal of the heavy queue's admissions next to the
@@ -89,18 +91,11 @@ func journalSettled(path string, since time.Time, names []string, files []gateFi
 		}
 	}
 	for _, f := range files {
-		opened, err := f.file.Stat()
+		same, err := filelock.SamePath(f.file, f.file.Name())
 		if err != nil {
 			return false, fmt.Errorf("reading %s: %w", f.file.Name(), err)
 		}
-		named, err := os.Stat(f.file.Name())
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("reading %s: %w", f.file.Name(), err)
-		}
-		if !os.SameFile(opened, named) {
+		if !same {
 			return false, nil
 		}
 	}

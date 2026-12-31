@@ -55,7 +55,7 @@ func (r *Runner) hintExec(t *config.Task, dir string) string {
 	if r.ExecAgain == "" || by != "" && by != os.Getenv(stats.EnvRun) || len(t.Run) != 1 || len(t.Run[0].Argv) == 0 || r.partOrInputHere(ExecTask) != "" {
 		return ""
 	}
-	if mutGroup(t.Run[0].Argv) {
+	if MutGroup(t.Run[0].Argv) {
 		return ""
 	}
 	if !r.localForNothing() && !r.keptHere(t, dir) {
@@ -72,9 +72,11 @@ func (r *Runner) hintExec(t *config.Task, dir string) string {
 	return "to run on " + r.remoteHeavy.Host + ": " + pasteLine(r.ExecAgain+" -- "+envs.QuoteArgs(t.Run[0].Argv))
 }
 
-// mutGroup reports whether argv is mut --group: main places its parts itself.
-func mutGroup(argv []string) bool {
-	return len(argv) > 1 && filepath.Base(argv[0]) == "mut" && slices.Contains(argv[1:], "--group")
+// MutGroup reports whether argv is mut --group: main places its parts itself.
+func MutGroup(argv []string) bool {
+	return len(argv) > 1 && filepath.Base(argv[0]) == "mut" && slices.ContainsFunc(argv[1:], func(word string) bool {
+		return word == "--group" || strings.HasPrefix(word, "--group=")
+	})
 }
 
 // localForNothing reports whether exec has --local and nothing else was found

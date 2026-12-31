@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 	"golang.org/x/mod/modfile"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -151,7 +152,7 @@ func loadsGoWork(words []string) bool {
 }
 
 func mutLoadsGoWork(words, command []string) (handled, result bool) {
-	if len(command) < 2 || filepath.Base(command[0]) != "mut" || !slices.ContainsFunc(command, func(word string) bool { return word == "--group" || strings.HasPrefix(word, "--group=") }) {
+	if !tasks.MutGroup(command) {
 		return false, false
 	}
 	return true, !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--chdir") })

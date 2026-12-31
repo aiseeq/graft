@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/cpucount"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
@@ -28,6 +29,8 @@ type queueWait struct {
 	Alive bool `json:"alive"`
 	// Holder is the text of a ticket.
 	Holder string `json:"holder,omitempty"`
+	// Queued is since when a ticket waits, absent when its text does not say.
+	Queued time.Time `json:"queued,omitzero"`
 	// CoreS is what a ticket's task is expected to cost, in core seconds,
 	// under load.order: cost.
 	CoreS *float64 `json:"core_s,omitempty"`
@@ -55,7 +58,7 @@ func (a *App) QueueJSON(ctx context.Context, keys []stats.CostKey) error {
 	}
 	waits := make([]queueWait, 0, len(tickets)+len(holds))
 	for _, t := range tickets {
-		waits = append(waits, queueWait{Kind: queueTicket, PID: t.PID, Alive: t.Alive, Holder: t.Holder, CoreS: t.CoreS})
+		waits = append(waits, queueWait{Kind: queueTicket, PID: t.PID, Alive: t.Alive, Holder: t.Holder, Queued: t.Queued, CoreS: t.CoreS})
 	}
 	for _, h := range holds {
 		waits = append(waits, queueWait{Kind: queueRush, PID: h.PID, Alive: h.Alive, Project: h.Project, Ticket: h.Ticket})

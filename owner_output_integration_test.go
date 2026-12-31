@@ -28,7 +28,8 @@ type queueAnswer struct {
 		Project string `json:"project"`
 		Ticket  string `json:"ticket"`
 
-		CoreS *float64 `json:"core_s"`
+		Queued *time.Time `json:"queued"`
+		CoreS  *float64   `json:"core_s"`
 	} `json:"waits"`
 }
 
@@ -60,7 +61,7 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 	path := filepath.Join(dir, "load.lock")
 	// The numbers of dead processes: what tells them is the lock nobody holds.
 	deadTicket := path + ".queue.00000000000000000001.dead.lticket"
-	writeFile(t, deadTicket, "projectA exec tool, pid 7, more, pid 4000001, queued since 2026-01-02T03:04:05Z")
+	writeFile(t, deadTicket, "projectA exec tool, queued since y, pid 7, more, pid 4000001, queued since 2026-01-02T03:04:05Z")
 	garbled := path + ".queue.00000000000000000002.garbled.lticket"
 	writeFile(t, garbled, "")
 	deadHold := filepath.Join(dir, "rush-held.4000002")
@@ -106,7 +107,22 @@ func TestQueueJSONMarksDeadTickets(t *testing.T) {
 	if len(answer.Waits) > 2 && !strings.HasPrefix(answer.Waits[2].Holder, "projectA test, pid ") {
 		t.Errorf("the holder of the live ticket: %q", answer.Waits[2].Holder)
 	}
+	queuedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for i, w := range answer.Waits {
+		switch i {
+		case 0:
+			if w.Queued == nil || !w.Queued.Equal(queuedAt) {
+				t.Errorf("the dead ticket is queued since %v, want %v\n%s", w.Queued, queuedAt, out)
+			}
+		case 2:
+			if w.Queued == nil || time.Since(*w.Queued) > time.Hour {
+				t.Errorf("the live ticket is queued since %v\n%s", w.Queued, out)
+			}
+		default:
+			if w.Queued != nil {
+				t.Errorf("wait %d is queued since %v, want none\n%s", i, w.Queued, out)
+			}
+		}
 		if live := i == 2; live != (w.CoreS != nil && *w.CoreS == cost) {
 			t.Errorf("wait %d has the cost %v, want 12.5 for the live ticket alone\n%s", i, w.CoreS, out)
 		}

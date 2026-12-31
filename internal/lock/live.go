@@ -54,7 +54,12 @@ func createLive(dir, pattern string, data []byte) (*os.File, string, error) {
 		if err != nil {
 			return nil, "", errors.Join(fmt.Errorf("locking %s: %w", name, err), fl.Close(), fsx.Remove(name))
 		}
-		if same, err := filelock.SamePath(fl, name); err == nil && same {
+		same, err := filelock.SamePath(fl, name)
+		if err != nil {
+			filelock.Unlock(fl)
+			return nil, "", errors.Join(fmt.Errorf("locking %s: %w", name, err), fsx.Remove(name))
+		}
+		if same {
 			return fl, name, nil
 		}
 		// A reader took it for dead before the lock was taken.

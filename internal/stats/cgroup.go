@@ -1,8 +1,6 @@
 package stats
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 // DBSample is what a CgroupWatch saw: the CPU time the cgroup's processes
@@ -88,17 +88,15 @@ func cgroupCPU(dir string) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("the cgroup's CPU time: %w", err)
 	}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
-		if v, ok := strings.CutPrefix(sc.Text(), "usage_usec "); ok {
-			usec, err := strconv.ParseInt(v, 10, 64)
-			if err != nil {
-				return 0, fmt.Errorf("%s: usage_usec %q: %w", path, v, err)
-			}
-			return time.Duration(usec) * time.Microsecond, nil
-		}
+	values, err := akitproc.ParseKeyed(data, nil)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", path, err)
 	}
-	return 0, fmt.Errorf("%s has no usage_usec", path)
+	usec, ok := values["usage_usec"]
+	if !ok {
+		return 0, fmt.Errorf("%s has no usage_usec", path)
+	}
+	return time.Duration(usec) * time.Microsecond, nil
 }
 
 // cgroupMemory is the cgroup's memory.current in bytes.

@@ -971,8 +971,9 @@ be set without it, so do not remove them unconditionally.
 `graft queue --json` prints `cores`, the physical cores of the machine, and
 `waits`, the tickets of the heavy queue head first, then the processes quiet
 mode holds during a rush: `kind` (`ticket` or `rush`), `pid` (0 when the ticket
-names none), `alive` (false for what a dead process left), `holder` of a ticket
-and its `core_s`, the expected core seconds under `load.order: cost`,
+names none), `alive` (false for what a dead process left), `holder` of a ticket,
+`queued`, since when it waits (absent when the ticket does not say), and its
+`core_s`, the expected core seconds under `load.order: cost`,
 `project` and `ticket` of a rush. It removes nothing. With `--cost <key>`, as
 often as there are commands, it also prints `costs`, what this machine expects of
 each: `core_s` and `by`, whose runs tell it (`none` without any). The keys are

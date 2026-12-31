@@ -179,7 +179,7 @@ func (h *logHint) insert(stmt *syntax.Stmt, call *syntax.CallExpr, log *syntax.R
 	candidate := *h.task
 	candidate.Dir = ""
 	candidate.Run = []config.Step{{Argv: argv}}
-	if mutGroup(argv) || h.runner.keptHere(&candidate, h.dir) {
+	if MutGroup(argv) || h.runner.keptHere(&candidate, h.dir) {
 		return false
 	}
 	op := " > "

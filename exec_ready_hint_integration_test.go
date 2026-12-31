@@ -130,6 +130,7 @@ func TestReadyExecHintDoesNotPrintWhenUnsafe(t *testing.T) {
 		"cd /tmp && sh check.sh > '" + log + "'",
 		"{ sh check.sh; } > '" + log + "'",
 		"mut --group sample > '" + log + "'",
+		"mut --group=sample > '" + log + "'",
 		"sh check.sh > \"$READY_HINT_LOG\"",
 	} {
 		out, _ := f.graft("", "exec", "--heavy", "--", "bash", "-c", text)

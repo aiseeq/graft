@@ -426,20 +426,27 @@ func TestShellOptionsEndAtScript(t *testing.T) {
 	}
 }
 
-func TestFishScriptAndOptions(t *testing.T) {
+func TestKshAndFishScriptAndOptions(t *testing.T) {
 	for _, tc := range []struct {
+		shell  string
 		args   []string
 		from   int
 		script string
 		params []string
 	}{
-		{[]string{"f.fish", "--foo"}, shellRunsFile, "f.fish", []string{"--foo"}},
-		{[]string{"-n", "f.fish"}, shellRunsNothing, "", nil},
-		{[]string{"-c", "текст"}, shellRunsText, "текст", nil},
+		{"fish", []string{"f.fish", "--foo"}, shellRunsFile, "f.fish", []string{"--foo"}},
+		{"fish", []string{"-n", "f.fish"}, shellRunsNothing, "", nil},
+		{"fish", []string{"-in", "f.fish"}, shellRunsFile, "f.fish", nil},
+		{"fish", []string{"-c", "текст"}, shellRunsText, "текст", nil},
+		{"ksh", []string{"-eo", "pipefail", "x.sh", "a"}, shellRunsFile, "x.sh", []string{"a"}},
+		{"ksh", []string{"-eo", "noexec", "x.sh"}, shellRunsNothing, "", nil},
 	} {
-		got := readShellArgs("fish", tc.args)
-		if got.from != tc.from || got.script != tc.script || !slices.Equal(got.params, tc.params) {
-			t.Errorf("readShellArgs(%q) = %#v", tc.args, got)
+		got := readShellArgs(tc.shell, tc.args)
+		if got.unread != "" || got.from != tc.from || got.script != tc.script || !slices.Equal(got.params, tc.params) {
+			t.Errorf("readShellArgs(%s, %q) = %#v", tc.shell, tc.args, got)
 		}
+	}
+	if got := readShellArgs("fish", []string{"-C", "go test ./...", "f.fish"}); got.unread == "" {
+		t.Errorf("the text fish runs before the script is passed over: %#v", got)
 	}
 }

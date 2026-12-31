@@ -1146,38 +1146,31 @@ type shellRun struct {
 	unread string // why graft cannot tell
 }
 
-// shellOptions are the options that change what a shell runs.
-type shellOptions struct{ text, input, interactive, checks bool }
-
-// set reads the letters of one argument, -euo or +x. words is how many of the
-// next arguments are their values, ok false when graft does not know a letter.
-func (o *shellOptions) set(shell, arg string) (words int, ok bool) {
-	on := arg[0] == '-'
+// readShellLetters reads the letters of one argument, -euo or +x. words is how
+// many of the next arguments are their values, ok false when graft does not
+// know a letter.
+func readShellLetters(shell, arg string, interactive *bool) (words int, ok bool) {
 	for _, letter := range arg[1:] {
 		switch {
 		case letter == 'o' || letter == 'O' && (shell == "bash" || shell == "sh"):
 			words++ // the option's name
-		case !strings.ContainsRune(shellOptionLetters, letter):
+		case !strings.ContainsRune(shellOptionLetters, letter) || letter == 'C' && shell == "fish":
+			// The value of fish's C is a text it runs before the script.
 			return 0, false
-		case letter == 'c':
-			o.text = on
-		case letter == 's':
-			o.input = on
 		case letter == 'i':
-			o.interactive = on
-		case letter == 'n':
-			o.checks = on
+			*interactive = arg[0] == '-'
 		}
 	}
 	return words, true
 }
 
-// readShellArgs reads the arguments of a shell as the shell does: the options
-// with their values, then the script or, after -c, its text.
+// readShellArgs reads the arguments of a shell: akit tells what it runs, and
+// the options are gone through for a file bash reads first and for one graft
+// does not know.
 func readShellArgs(shell string, args []string) shellRun {
 	original := args
 	var run shellRun
-	var options shellOptions
+	interactive := false
 	for len(args) > 0 && len(args[0]) > 1 && (args[0][0] == '-' || args[0][0] == '+') && args[0] != "--" {
 		arg := args[0]
 		args = args[1:]
@@ -1193,23 +1186,15 @@ func readShellArgs(shell string, args []string) shellRun {
 		case strings.HasPrefix(arg, "--"):
 			ok = slices.Contains(shellLongOptions, arg)
 		default:
-			words, ok = options.set(shell, arg)
+			words, ok = readShellLetters(shell, arg, &interactive)
 		}
 		if !ok {
 			return shellRun{unread: shell + "'s option " + arg + " is not a known one"}
 		}
 		args = args[min(words, len(args)):]
 	}
-	if !options.interactive {
+	if !interactive {
 		run.rcFile = ""
-	}
-	if shell == "ksh" || shell == "fish" {
-		// The shared option reader misreads ksh's pipefail and fish's script options.
-		if len(args) > 0 && (args[0] == "--" || args[0] == "-") {
-			args = args[1:]
-		}
-		options.operands(&run, args)
-		return run
 	}
 	run.read(shell, original)
 	return run
@@ -1225,20 +1210,6 @@ func (run *shellRun) read(shell string, args []string) {
 		run.from, run.script, run.params = shellRunsFile, script, args[index+1:]
 	case shellcmd.ScriptStdin:
 		run.from, run.params = shellRunsInput, args[index:]
-	}
-}
-
-// operands puts what the shell runs, of the arguments after its options, in run.
-func (o shellOptions) operands(run *shellRun, args []string) {
-	switch {
-	case o.checks, o.text && len(args) == 0:
-		// -n only checks the script.
-	case o.text:
-		run.from, run.script, run.params = shellRunsText, args[0], args[1:]
-	case o.input || len(args) == 0:
-		run.from, run.params = shellRunsInput, args
-	default:
-		run.from, run.script, run.params = shellRunsFile, args[0], args[1:]
 	}
 }
 
