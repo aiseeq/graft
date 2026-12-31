@@ -18,6 +18,7 @@ import (
 // theirs in the user's cache. A private home and trapped remote commands
 // keep installs and deploys in these tests off the machine's hosts.
 func TestMain(m *testing.M) {
+	testutil.SplitTests(4)
 	if err := gittest.IsolateTestProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, "isolate tasks test git environment:", err)
 		os.Exit(1)
