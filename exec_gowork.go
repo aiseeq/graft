@@ -130,7 +130,7 @@ func loadsGoWork(words []string) bool {
 		return false
 	}
 	command := stripCommandPrefixes(words)
-	leavesDir := func(word string) bool { return strings.HasPrefix(word, "-C") }
+	leavesDir := func(word string) bool { return strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--C") }
 	if tasks.MutGroup(command) {
 		return !slices.ContainsFunc(command, leavesDir)
 	}
