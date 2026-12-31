@@ -285,6 +285,8 @@ func TestShellCallReading(t *testing.T) {
 		{"bash -o", "left unread"},
 		{"bash -i --rcfile d.sh ok.sh", "(in d.sh)"},
 		{"bash --rcfile d.sh ok.sh", ""},
+		{"bash --version --rcfile d.sh -i", ""},
+		{"bash --rcfile d.sh --help -i", ""},
 		{"alias x=y; bash -e d.sh", "(in d.sh)"},
 		// Directories.
 		{"cd sub && bash -e in-sub.sh", "(in sub/in-sub.sh)"},

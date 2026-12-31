@@ -389,12 +389,12 @@ func atLeastDistance(high, low int64, threshold uint64) bool {
 	return high > low && distance(high, low) >= threshold
 }
 
-func (state *budgetState) spend(from, to int64) {
+func (state *budgetState) spend(from, to int64, now time.Time) {
 	if to <= from {
 		return
 	}
 	spans := state.Intervals
-	if wallClockMovedBack(spans, to, time.Now()) {
+	if wallClockMovedBack(spans, to, now) {
 		spans = nil // The wall clock moved backwards; begin a fresh accounting epoch.
 	}
 	state.Remaining = max(0, state.Remaining-int64(spans.uncovered(from, to)))
@@ -426,7 +426,7 @@ func (m *machine) updateBudget(ctx context.Context, p *Priority) (left time.Dura
 		return time.Duration(before), nil
 	}
 	for _, w := range m.owed {
-		state.spend(w[0].UnixNano(), w[1].UnixNano())
+		state.spend(w[0].UnixNano(), w[1].UnixNano(), m.now())
 	}
 	write := writeAtomic
 	if p.writeBudgetFile != nil {

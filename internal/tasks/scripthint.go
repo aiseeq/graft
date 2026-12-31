@@ -107,8 +107,11 @@ func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 	if !ok {
 		return ""
 	}
-	// Its text has no name or place of its own; one that cannot be read stays here anyway.
-	if own, err := shellcmd.NeedsOwnName(text); own || err != nil || r.runsHomeProgram(text, dir) {
+	own, err := shellcmd.NeedsOwnName(text)
+	if err != nil { //nolint:silent-error-handling // A text graft cannot read stays here anyway.
+		return ""
+	}
+	if own || r.runsHomeProgram(text, dir) { // the text has no name or place of its own
 		return ""
 	}
 	argv := append(slices.Clone(shell), "-c", text)

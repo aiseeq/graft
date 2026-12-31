@@ -839,7 +839,7 @@ func TestSwappingAloneStarts(t *testing.T) {
 
 // spend pays one wait as a separate task. Empty endpoints only read the balance.
 func (p *Priority) spend(ctx context.Context, from, to time.Time) (time.Duration, error) {
-	m := &machine{}
+	m := &machine{now: time.Now}
 	m.owe(from, to)
 	left, _, err := m.payOwed(ctx, p, false)
 	return left, err
@@ -895,7 +895,7 @@ func TestBudgetSequentialWaitsAddUp(t *testing.T) {
 func TestBudgetIntervalWriteFailureDoesNotChargeTwice(t *testing.T) {
 	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
 	from := time.Now().Add(-time.Hour)
-	m := &machine{}
+	m := &machine{now: time.Now}
 	m.owe(from, from.Add(5*time.Second))
 	m.owe(from.Add(10*time.Second), from.Add(15*time.Second))
 	// Simulate a failed rename. Neither the remaining time nor any part
@@ -933,7 +933,7 @@ func TestBudgetIntervalWriteFailureDoesNotChargeTwice(t *testing.T) {
 func TestBudgetCommittedPairNeedsNoMirror(t *testing.T) {
 	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
 	from := time.Now().Add(-time.Hour)
-	m := &machine{}
+	m := &machine{now: time.Now}
 	m.owe(from, from.Add(5*time.Second))
 	writes := 0
 	writer := func(path string, data []byte) error {
@@ -951,6 +951,27 @@ func TestBudgetCommittedPairNeedsNoMirror(t *testing.T) {
 	if err != nil || time.Duration(state.Remaining) != 55*time.Second {
 		t.Fatalf("persisted state = %+v, %v; want 55s", state, err)
 	}
+}
+
+// TestBudgetSeesTheMachinesClockMoveBack: whether the clock moved back is told
+// by the clock the waits were read on. The waits before the move are dropped,
+// so one after it that ends within them is spent whole.
+func TestBudgetSeesTheMachinesClockMoveBack(t *testing.T) {
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
+	now := time.Date(2001, 1, 1, 12, 0, 0, 0, time.UTC)
+	m := &machine{now: func() time.Time { return now }}
+	pay := func(want time.Duration) {
+		t.Helper()
+		m.owe(now.Add(-10*time.Second), now)
+		if left, _, err := m.payOwed(t.Context(), p, false); err != nil || left != want {
+			t.Fatalf("left %s, %v; want %s", left, err, want)
+		}
+	}
+	pay(50 * time.Second)
+	now = now.Add(-2 * time.Minute)
+	pay(40 * time.Second)
+	now = now.Add(2 * time.Minute)
+	pay(30 * time.Second)
 }
 
 func TestSpentBudgetAttributionUsesThisTasksCharge(t *testing.T) {

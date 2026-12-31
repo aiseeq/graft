@@ -1170,7 +1170,7 @@ func readShellLetters(shell, arg string, interactive *bool) (words int, ok bool)
 func readShellArgs(shell string, args []string) shellRun {
 	original := args
 	var run shellRun
-	interactive := false
+	interactive, answers := false, false
 	for len(args) > 0 && len(args[0]) > 1 && (args[0][0] == '-' || args[0][0] == '+') && args[0] != "--" {
 		arg := args[0]
 		args = args[1:]
@@ -1182,7 +1182,7 @@ func readShellArgs(shell string, args []string) shellRun {
 				run.rcFile = args[0]
 			}
 		case arg == "--version" || arg == "--help":
-			// akit knows which shells run something after it.
+			answers = true // akit knows which shells run something after it
 		case strings.HasPrefix(arg, "--"):
 			ok = slices.Contains(shellLongOptions, arg)
 		default:
@@ -1193,7 +1193,7 @@ func readShellArgs(shell string, args []string) shellRun {
 		}
 		args = args[min(words, len(args)):]
 	}
-	if !interactive {
+	if !interactive || answers {
 		run.rcFile = ""
 	}
 	run.read(shell, original)
