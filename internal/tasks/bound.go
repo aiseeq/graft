@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/envs"
@@ -419,6 +420,21 @@ func buildsToNull(words []string) bool {
 // interpreterScriptArg returns the script file passed to a common language
 // interpreter. Inline code and module execution do not name a file to inspect.
 func interpreterScriptArg(interpreter string, args []string) string {
+	var options interpreterOptions
+	switch interpreter {
+	case "node":
+		options = nodeOptions
+	case "perl":
+		options = perlOptions
+	case "ruby":
+		options = rubyOptions
+	default:
+		source, _, script := shellcmd.PythonProgram(args)
+		if source != shellcmd.ScriptFile {
+			return ""
+		}
+		return script
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -433,7 +449,7 @@ func interpreterScriptArg(interpreter string, args []string) string {
 		if !strings.HasPrefix(arg, "-") {
 			return arg
 		}
-		inline, takesValue := interpreterOption(interpreter, arg)
+		inline, takesValue := options.read(arg)
 		if inline {
 			return ""
 		}
@@ -455,25 +471,12 @@ type interpreterOptions struct {
 }
 
 var (
-	pythonOptions = interpreterOptions{code: "cm", takes: "WX", longTakes: []string{"check-hash-based-pycs"}}
-	perlOptions   = interpreterOptions{code: "eE", takes: "I", rest: "CDFMVdimx"}
-	rubyOptions   = interpreterOptions{code: "e", takes: "CEIr", rest: "FKix",
+	perlOptions = interpreterOptions{code: "eE", takes: "I", rest: "CDFMVdimx"}
+	rubyOptions = interpreterOptions{code: "e", takes: "CEIr", rest: "FKix",
 		longTakes: []string{"encoding", "external-encoding", "internal-encoding", "enable", "disable"}}
 	nodeOptions = interpreterOptions{code: "ep", takes: "Cr", longCode: []string{"eval", "print"},
 		longTakes: []string{"require", "import", "loader", "experimental-loader", "conditions", "input-type", "env-file", "title"}}
 )
-
-func interpreterOption(interpreter, arg string) (inline, takesValue bool) {
-	switch interpreter {
-	case "node":
-		return nodeOptions.read(arg)
-	case "perl":
-		return perlOptions.read(arg)
-	case "ruby":
-		return rubyOptions.read(arg)
-	}
-	return pythonOptions.read(arg)
-}
 
 // read reports whether the program is in the arguments themselves, and whether
 // the next argument is the value of arg.

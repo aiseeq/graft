@@ -130,15 +130,15 @@ func loadsGoWork(words []string) bool {
 		return false
 	}
 	command := stripCommandPrefixes(words)
-	if handled, result := mutLoadsGoWork(words, command); handled {
-		return result
+	leavesDir := func(word string) bool { return strings.HasPrefix(word, "-C") }
+	if tasks.MutGroup(command) {
+		return !slices.ContainsFunc(command, leavesDir)
 	}
 	if len(command) < 2 || filepath.Base(command[0]) != "go" || !proc.GoLoadsPackages(command[1]) {
 		return false
 	}
 	for i, word := range words {
-		leavesDir := strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--chdir")
-		if leavesDir || strings.HasPrefix(word, "-modfile") || strings.HasPrefix(word, "--modfile") {
+		if leavesDir(word) || strings.HasPrefix(word, "-modfile") || strings.HasPrefix(word, "--modfile") {
 			return false
 		}
 		// What the shell fills in may be -C right after the command, and a
@@ -151,18 +151,25 @@ func loadsGoWork(words []string) bool {
 	return true
 }
 
-func mutLoadsGoWork(words, command []string) (handled, result bool) {
-	if !tasks.MutGroup(command) {
-		return false, false
-	}
-	return true, !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "--chdir") })
-}
-
+// goCommandMayChangeDir reports whether a wrapper of words starts the command
+// in another directory: env when its options say so, sudo, run0 and
+// systemd-run always, as they may run it as another user.
 func goCommandMayChangeDir(words []string) bool {
-	wrapped := words
-	for len(wrapped) > 0 && shellAssignment(wrapped[0]) {
-		wrapped = wrapped[1:]
+	for len(words) > 0 && shellAssignment(words[0]) {
+		words = words[1:]
 	}
-	_, via := shellcmd.Unwrap(wrapped)
-	return slices.Contains(via, "sudo") || slices.Contains(via, "systemd-run")
+	start, via := shellcmd.Unwrap(words)
+	if slices.ContainsFunc(via, func(name string) bool { return name == "sudo" || name == "run0" || name == "systemd-run" }) {
+		return true
+	}
+	for i, word := range words[:start] {
+		if filepath.Base(word) != "env" {
+			continue
+		}
+		options, _ := shellcmd.WrapperOptions("env", words[i+1:start])
+		if slices.ContainsFunc(options, func(o shellcmd.WrapperOption) bool { return o.Name == "-C" || o.Name == "--chdir" }) {
+			return true
+		}
+	}
+	return false
 }
