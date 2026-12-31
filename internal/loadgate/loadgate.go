@@ -576,7 +576,7 @@ func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath string,
 	}
 	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: priority, guardWaits: guardWaits, log: log, loadPath: lockPath, delay: m.delay}
 	m.readEntryBudget(ctx, p)
-	return waitQueued(ctx, m, p, s, time.Now(), log)
+	return waitQueued(ctx, m, p, s, m.now(), log)
 }
 
 // guardWait bounds how long a priority task waits for the guard of a queue
@@ -602,7 +602,7 @@ func (m *machine) queueDetail() string {
 	if err != nil {
 		return said + waitUnknown(err)
 	}
-	return said + queueWaitEstimate(m.forecast, stats.AdmissionsPath(statsPath), time.Now())
+	return said + queueWaitEstimate(m.forecast, stats.AdmissionsPath(statsPath), m.now())
 }
 
 func waitUnknown(err error) string {
@@ -647,7 +647,7 @@ func (m *machine) waitTurn(ctx context.Context, p *Priority, s *seat, ticket *lo
 		return lk, w, err
 	}
 	m.noteTurnWait(ctx, ticket, path, w)
-	m.spendWait(ctx, p, start, time.Now())
+	m.spendWait(ctx, p, start, m.now())
 	lk, more, err := s.acquire(ctx, ticket, quiet)
 	if w.Behind == "" {
 		w.Behind = more.Behind
@@ -750,7 +750,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	}
 	s.quiet = quiet
 	queueJoining(lockPath)
-	queueAt := time.Now()
+	queueAt := m.now()
 	ticket, err := m.joinFIFO(ctx, s, log)
 	if err == nil && s.loadQueueAt.IsZero() {
 		s.loadQueueAt = queueAt
@@ -778,7 +778,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 func (m *machine) loadQueueResult(start time.Time, w lock.FIFOWait) bool {
 	queueWaited := w.Behind != "" || w.Quiet > 0
 	if queueWaited {
-		now := time.Now()
+		now := m.now()
 		waited := now.Sub(start)
 		quietWait := min(w.Quiet, waited)
 		queueWait := max(0, waited-m.waits[WhyQuiet]-quietWait-m.waits[WhyQueue])
@@ -803,7 +803,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, start tim
 	if p != nil && queueWaited {
 		// Counted once the load lock is given up: the budget's own lock is
 		// never waited for with the load lock held.
-		m.owe(start, time.Now())
+		m.owe(start, m.now())
 	}
 	adm, releaseFn, err := admitQueued(ctx, m, p, s)
 	if err != nil {
@@ -1145,7 +1145,7 @@ func (m *machine) payAtStart(ctx context.Context, p *Priority) {
 			m.owe(span.Start, span.End)
 		}
 		if len(m.owed) == 0 && (tell || m.waitObserved) {
-			m.owe(m.admissionStart, time.Now())
+			m.owe(m.admissionStart, m.now())
 		}
 		if len(m.owed) == 0 {
 			m.warnBudget(ctx, err)
@@ -1299,7 +1299,7 @@ func (m *machine) noteSpent(ctx context.Context, p *Priority) {
 		then = "starts now, admitted under the limit past its budget"
 	}
 	line := fmt.Sprintf("deploy.load_wait: budget exhausted (budget %s)%s; last wait: %s; waited %s; budget on entry %s; %s; %s %s",
-		m.budgetTotal, by, lastWait, time.Since(m.admissionStart).Round(time.Millisecond), entry, m.priorityNow, m.name, then)
+		m.budgetTotal, by, lastWait, m.now().Sub(m.admissionStart).Round(time.Millisecond), entry, m.priorityNow, m.name, then)
 	// The record goes first: a reader that sees the line finds the record.
 	m.recordBudgetSpent(line)
 	// Not progress: it may carry the reason a measurement failed.

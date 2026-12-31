@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -84,12 +85,32 @@ func TestQueueDetailNamesTheTaskAndItsEstimate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(statsPath), "admissions.jsonl"), []byte(strings.Repeat(row, 5)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	m := &machine{name: "gate", forecast: stats.CostForecast{CoreS: 60, By: "profile"}}
+	m := &machine{name: "gate", now: time.Now, forecast: stats.CostForecast{CoreS: 60, By: "profile"}}
 	if detail := m.queueDetail(); !strings.HasPrefix(detail, ": gate has not started; tasks of this cost waited 7s in the median") {
 		t.Errorf("detail = %q", detail)
 	}
 	t.Setenv("XDG_CACHE_HOME", "not/absolute")
 	if detail := m.queueDetail(); !strings.HasPrefix(detail, ": gate has not started; how long such tasks wait is unknown: ") {
 		t.Errorf("without a cache directory: detail = %q", detail)
+	}
+}
+
+// TestLoadQueueWaitIsCountedOnTheMachinesClock moves the machine's clock
+// alone: the wait is the time that clock went on, none of the real one.
+func TestLoadQueueWaitIsCountedOnTheMachinesClock(t *testing.T) {
+	start := time.Date(2026, 12, 24, 13, 0, 0, 0, time.UTC)
+	now := start
+	m := &machine{name: "gate", now: func() time.Time { return now }, waits: Waits{}}
+	now = now.Add(90 * time.Second)
+	if !m.loadQueueResult(start, lock.FIFOWait{Behind: "graft other", Quiet: 30 * time.Second}) {
+		t.Fatal("the wait behind another task was not counted")
+	}
+	if m.waits[WhyQueue] != time.Minute || m.waits[WhyQuiet] != 30*time.Second {
+		t.Errorf("waits = %v; want a minute in the queue and 30s of quiet mode", m.waits)
+	}
+	for _, span := range m.waitSpans {
+		if span.Start.Before(start) || span.End.After(now) {
+			t.Errorf("span %v leaves the wait from %v to %v", span, start, now)
+		}
 	}
 }
