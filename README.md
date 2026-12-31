@@ -46,11 +46,12 @@ yet, skip it with `go run . install -- --no-pilot`.
 graft in GOBIN (`~/go/bin`). Hooks run whichever comes first on `PATH`, so keep
 one.
 
-graft needs git 2.31 or newer; `graft worktree clean` and `check` need 2.34. A
-project can require a version with `graft: ">=X.Y.Z"` in `.graft.yaml`, and an
-older graft refuses to work on it. Keep the same graft version on every machine
-that shares a queue or runs `remote_heavy` steps, and in the scripts a deploy
-runs: older versions do not know newer commands and queue formats.
+graft needs git 2.31 or newer; `graft merge`, `graft worktree` and
+`graft stats --value` need 2.36. A project can require a version with
+`graft: ">=X.Y.Z"` in `.graft.yaml`, and an older graft refuses to work on it.
+Keep the same graft version on every machine that shares a queue or runs
+`remote_heavy` steps, and in the scripts a deploy runs: older versions do not
+know newer commands and queue formats.
 
 ### User config
 
