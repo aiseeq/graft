@@ -26,6 +26,9 @@ type Step struct {
 	Argv  []string
 	Shell string
 	Task  string
+	// Alongside runs a task step of the gate at the same time as the step
+	// before it.
+	Alongside bool `json:",omitempty"`
 	// ServiceAction (start, stop, restart) acts on ServiceName, or on every
 	// service when it is empty.
 	ServiceAction string
@@ -62,7 +65,27 @@ func (s *Step) UnmarshalYAML(node *yaml.Node) error {
 	}
 }
 
+// unmarshalAlongsideMap reads {task: name, alongside: true}; handled is false
+// for a map without that key.
+func (s *Step) unmarshalAlongsideMap(node *yaml.Node) (handled bool, err error) {
+	values := map[string]string{}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		values[node.Content[i].Value] = node.Content[i+1].Value
+	}
+	if _, ok := values["alongside"]; !ok {
+		return false, nil
+	}
+	if len(node.Content) != 4 || values["task"] == "" || values["alongside"] != "true" {
+		return true, fmt.Errorf("line %d: alongside goes only with a task: {task: name, alongside: true}", node.Line)
+	}
+	s.Task, s.Source, s.Alongside = values["task"], "task "+values["task"], true
+	return true, nil
+}
+
 func (s *Step) unmarshalMap(node *yaml.Node) error {
+	if handled, err := s.unmarshalAlongsideMap(node); handled {
+		return err
+	}
 	if handled, err := s.unmarshalInstallMap(node); handled {
 		return err
 	}
@@ -577,7 +600,91 @@ func (c *Config) validateTasks() error {
 			return errors.New("gate: service steps belong in tasks; the gate only checks")
 		}
 	}
+	if err := c.validateAlongside(); err != nil {
+		return err
+	}
 	return c.checkTaskCycles()
+}
+
+// validateAlongside checks the steps of the gate that run at the same time: a
+// group is a task step and the ones after it marked alongside: true.
+func (c *Config) validateAlongside() error {
+	for name, t := range c.Tasks {
+		if slices.ContainsFunc(t.Run, func(s Step) bool { return s.Alongside }) {
+			return fmt.Errorf("tasks.%s.run: alongside is only for the steps of gate", name)
+		}
+	}
+	var owner map[string]string // of each task the group so far runs, its step
+	for i, step := range c.Gate {
+		if !step.Alongside {
+			owner = nil
+			continue
+		}
+		if i == 0 || c.Gate[i-1].Task == "" {
+			return fmt.Errorf("gate: task %s: alongside: true needs a task step before it", step.Task)
+		}
+		if owner == nil {
+			owner = map[string]string{}
+			if err := c.addAlongside(owner, c.Gate[i-1].Task); err != nil {
+				return err
+			}
+		}
+		if err := c.addAlongside(owner, step.Task); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addAlongside adds the tasks step runs to owner, those of the steps it runs
+// at the same time with.
+func (c *Config) addAlongside(owner map[string]string, step string) error {
+	for _, name := range slices.Sorted(maps.Keys(c.taskClosure(step))) {
+		if other, shared := owner[name]; shared {
+			return fmt.Errorf("gate: tasks %s and %s run alongside each other and both run %s", other, step, name)
+		}
+		owner[name] = step
+		if err := c.validateAlongsideTask(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Config) taskClosure(name string) map[string]bool {
+	seen := map[string]bool{}
+	var visit func(string)
+	visit = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		t := c.Tasks[name]
+		if t == nil {
+			return
+		}
+		for _, ref := range t.Refs() {
+			visit(ref)
+		}
+	}
+	visit(name)
+	return seen
+}
+
+func (c *Config) validateAlongsideTask(name string) error {
+	t := c.Tasks[name]
+	if t == nil {
+		return nil
+	}
+	if t.Confirm != "" || t.Lock != nil && t.Lock.Mode == "write" || t.TestDB {
+		return fmt.Errorf("gate: task %s runs alongside another and cannot have confirm, a write lock or test_db", name)
+	}
+	for _, step := range t.Run {
+		if step.Install != nil || step.ServiceAction != "" {
+			return fmt.Errorf("gate: task %s runs alongside another and cannot install or manage services", name)
+		}
+	}
+	return nil
 }
 
 func (c *Config) validateTask(name string, t *Task) error {

@@ -51,6 +51,7 @@ var notForAgents = map[string]string{
 	"restart":                 "service operation is project-specific",
 	"logs":                    "service operation is project-specific",
 	"reap":                    "internal process management entry point",
+	"gate-item":               "started by the gate",
 	"status":                  "service and lock inspection is project-specific",
 	"locks":                   "lock inspection is project-specific",
 	"queue":                   "the same as locks",

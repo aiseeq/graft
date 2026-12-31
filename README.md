@@ -812,6 +812,20 @@ status file), only that step runs here. After a broken path the later steps of
 the gate run here too. Without a status file a queue timeout counts as a broken
 path.
 
+**Steps at the same time.** `alongside: true` on a `{task: …}` step of `gate:`
+runs it at the same time as the task step before it; several in a row run all
+together. Each keeps its own place in the host's queue, so a long queue can
+still bring them in one after the other. They run at once only in a gate split
+by step and only when all of their steps go to the host; otherwise they run in
+turn and a line says why. The output of the first is live, and that of each
+other one follows it as a whole. The first failure stops the rest. The gate
+counts as waiting only while none of them works.
+
+The tasks must not depend on each other, which graft cannot check: neither may
+read what the other writes. The config is refused when they share a task in
+their deps or steps, or when one of them has `confirm`, `test_db`, a write
+`lock`, an install or a service step.
+
 ### When the host fails
 
 A failed command on the host is the task's failure and is not repeated, except
@@ -1228,6 +1242,8 @@ merge:                          # see graft merge
 # failure. The forms of a step are the same as in Tasks.
 gate:
   - task: smoke                 # a task from the tasks section
+  - task: lint
+    alongside: true             # at the same time as the step before it, see below
   - [go, test, -short, ./...]
   - sh: go vet ./... && go test ./...   # run by sh -c
 

@@ -56,6 +56,18 @@ func (a *App) runTask(ctx context.Context, p *Project, task string, args []strin
 	return r.Run(ctx, task, args)
 }
 
+// GateItem runs one step of a gate for the graft that runs the gate.
+func (a *App) GateItem(ctx context.Context, dir string) (retErr error) {
+	a.ReadOnlyStats = true // the gate records the command
+	repo, cfg, err := a.open()
+	if err != nil {
+		return err
+	}
+	r := a.runner(repo, cfg)
+	defer func() { retErr = errors.Join(retErr, r.Close()) }()
+	return r.GateItem(ctx, dir)
+}
+
 // TaskProject opens the project in the current directory and gives it when
 // name is one of its tasks, for Run to take: ok is false outside a project
 // and for a name that is no task.

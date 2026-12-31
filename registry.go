@@ -149,6 +149,7 @@ var registrySpecs = []registrySpec{
 	{path: "logs", rest: "args", source: "logs"},
 	{path: "exec", rest: "after-dashdash", manual: "--heavy --past-load --local --test-db --env --cores --memory-max", values: "--past-load --env --cores --memory-max"},
 	{path: "reap", rest: "after-dashdash"},
+	{path: "gate-item", rest: "args"},
 	{path: "cancel", rest: "args"},
 	{path: "stats", rest: "none", source: "stats"},
 	{path: "status", rest: "none"}, {path: "locks", rest: "none"}, {path: "queue", rest: "none", manual: "--json --cost"},

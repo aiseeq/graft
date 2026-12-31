@@ -264,6 +264,16 @@ func StartRun() error {
 	return os.Setenv(EnvRun, run)
 }
 
+// Run and its parent as JoinRun takes them.
+func Run() (name, startedBy string) { return run, parent }
+
+// JoinRun makes this process part of the run name, which startedBy started:
+// its records are of that run, as if the process of that run had written them.
+func JoinRun(name, startedBy string) error {
+	run, parent = name, startedBy
+	return os.Setenv(EnvRun, name)
+}
+
 // WorkerJob is this graft process's worker job identity, captured by StartRun.
 func WorkerJob() string { return workerJob }
 

@@ -51,6 +51,9 @@ type statsLine struct {
 	Exit         int                `json:"exit"`
 	Run          string             `json:"run"`
 	Parent       string             `json:"parent"`
+	PCSteps      int                `json:"pc_steps"`
+	Reason       string             `json:"reason"`
+	Command      string             `json:"command"`
 }
 
 // statsRepo is a task repository whose graft keeps its stats in a cache of

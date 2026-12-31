@@ -87,7 +87,7 @@ func main() {
 	}
 	// Runs only on a panic: every other way out of main is os.Exit.
 	defer crashlog.Note(crashlog.Keep(), toolVersion(), os.Args[1:])
-	a := &app.App{Dir: wd, ToolVersion: toolVersion(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Nested: nested}
+	a := &app.App{Dir: wd, ToolVersion: toolVersion(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Nested: nested, Executable: executable()}
 	// Ctrl-C stops a lock wait or a gate command instead of leaving them
 	// running behind the user's back.
 	ctx, stopSignals := signal.NotifyContext(context.Background(), signalSet(os.Args[1:])...)
@@ -128,6 +128,21 @@ func main() {
 		}
 	}
 	os.Exit(code)
+}
+
+// executable is this graft's program, on Linux also after an install has
+// replaced it on disk; "" when it is not known.
+func executable() string {
+	const self = "/proc/self/exe"
+	if _, err := os.Stat(self); err == nil {
+		return self
+	}
+	path, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "graft: its own program is not known, so the steps of a gate run in turn:", err)
+		return ""
+	}
+	return path
 }
 
 // quietCommandLimit is how long a quietCommand may take before its success
@@ -636,7 +651,7 @@ var parsesItsFlags = map[string]bool{
 var subcommands = map[string]func(context.Context, *app.App, []string) error{
 	"commit": commitCmd, "release": releaseCmd, "version": versionCmd, "hook": hookCmd, "flags": flagsCmd,
 	"deploy": deployCmd, "worktree": worktreeCmd, "gocache": gocacheCmd, "exec": execCmd, "reap": reapCmd,
-	"cancel": cancelCmd, "check": checkCmd, "gate": gateCmd, "merge": mergeCmd,
+	"cancel": cancelCmd, "check": checkCmd, "gate": gateCmd, "merge": mergeCmd, tasks.GateItemCommand: gateItemCmd,
 }
 
 func cancelCmd(ctx context.Context, a *app.App, args []string) error {
@@ -710,6 +725,15 @@ func gateCmd(ctx context.Context, a *app.App, args []string) error {
 		return err
 	}
 	return a.Gate(ctx)
+}
+
+// gateItemCmd runs a step of the gate that started this graft, in the directory
+// the gate made for it.
+func gateItemCmd(ctx context.Context, a *app.App, args []string) error {
+	if len(args) != 1 {
+		return usageOf(tasks.GateItemCommand, "")
+	}
+	return a.GateItem(ctx, args[0])
 }
 
 func mergeCmd(ctx context.Context, a *app.App, args []string) error {

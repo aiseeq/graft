@@ -209,6 +209,9 @@ type Runner struct {
 	// Extra are variables every step gets, such as the message of the commit
 	// the gate guards.
 	Extra map[string]string
+	// Executable is this graft's program, for the steps of a gate that run
+	// alongside another; empty runs them in turn.
+	Executable string
 	// Stats receives the resource use of every process a step runs and of
 	// every task; nil records nothing.
 	Stats *stats.Recorder
@@ -1848,11 +1851,27 @@ func (r *Runner) watchGateCommit(f *frame) func() {
 }
 
 // runGateSteps runs the planned steps of the gate f in order, the go checks
-// that go together as one group.
+// that go together as one group and the steps marked alongside at once.
 func (r *Runner) runGateSteps(ctx context.Context, f *frame, steps []gateStep, advisory func(string) bool, onAdvisory func(string, error)) error {
+	inTurn := 0 // the end of a group whose steps run one by one
 	for i := 0; i < len(steps); {
 		if i > 0 {
 			f.placement = stepPlacement{}
+		}
+		if end := alongsideEnd(steps, i); end > i+1 && end > inTurn {
+			why, err := r.alongsideInTurn(steps[i:end], advisory)
+			if err != nil {
+				return err
+			}
+			if why == "" {
+				if err := r.runAlongside(ctx, steps[i:end], i+1, len(steps)); err != nil {
+					return err
+				}
+				i = end
+				continue
+			}
+			inTurn = end
+			progress.Printf(r.Stderr, "graft: gate %d-%d/%d: the steps alongside each other run in turn: %s\n", i+1, end, len(steps), why)
 		}
 		n, err := r.goCheckGroupSize(steps[i:])
 		if err != nil {
@@ -5435,7 +5454,7 @@ func (r *Runner) applyHostStatus(cmd *exec.Cmd, control *workerControl, returned
 func (r *Runner) recordMeasured(ctx context.Context, cmd *exec.Cmd, source string, control *workerControl, m *measured) {
 	reason := m.reason
 	if m.code != 0 && m.memoryErr == nil && errors.Is(ctx.Err(), context.Canceled) {
-		reason = "cancelled"
+		reason = cancelledReason
 	}
 	if r.onHost() {
 		r.workerPlacement(cmd, control)

@@ -577,6 +577,57 @@ func TestTaskJSONKeepsItsFields(t *testing.T) {
 	}
 }
 
+func TestAlongsideConfig(t *testing.T) {
+	base := `schema: 1
+version: {mode: none}
+gate:
+  - task: alpha
+  - task: beta
+    alongside: true
+tasks:
+  alpha: {heavy: true, remote: true, run: [true]}
+  beta: {heavy: true, remote: true, run: [true]}
+`
+	cfg, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatalf("accepted config: %v", err)
+	}
+	if !cfg.Gate[1].Alongside {
+		t.Fatal("alongside was lost")
+	}
+	definition, err := json.Marshal(cfg.Gate[1])
+	if err != nil || !strings.Contains(string(definition), `"Alongside":true`) {
+		t.Fatalf("gate cache definition %s: %v", definition, err)
+	}
+	if _, err := Parse([]byte(strings.Replace(base, "  alpha: {heavy: true", "  alpha: {lock: read, heavy: true", 1))); err != nil {
+		t.Errorf("a read lock: %v", err)
+	}
+	three := strings.Replace(base, "tasks:\n", "  - {task: gamma, alongside: true}\ntasks:\n  gamma: {deps: [DEP], run: [true]}\n  other: {run: [true]}\n", 1)
+	if _, err := Parse([]byte(strings.Replace(three, "DEP", "other", 1))); err != nil {
+		t.Errorf("three steps at once: %v", err)
+	}
+	bad := []struct{ name, text, contains string }{
+		{"shared with the first of three", strings.Replace(three, "DEP", "alpha", 1), "both run alpha"},
+		{"first", strings.Replace(base, "  - task: alpha\n", "  - task: alpha\n    alongside: true\n", 1), "needs a task step before it"},
+		{"false", strings.Replace(base, "alongside: true", "alongside: false", 1), "alongside: true"},
+		{"non-task", strings.Replace(base, "  - task: alpha", "  - [true]", 1), "needs a task step before it"},
+		{"shared dependency", strings.Replace(strings.Replace(base, "  alpha: {heavy", "  common: {run: [true]}\n  alpha: {deps: [common], heavy", 1), "  beta: {heavy", "  beta: {deps: [common], heavy", 1), "both run common"},
+		{"service", "services: {web: {systemd_unit: web.service}}\n" + strings.Replace(base, "  alpha: {heavy: true, remote: true, run: [true]}", "  alpha: {heavy: true, remote: true, run: [{service: start web}]}", 1), "manage services"},
+		{"install", strings.Replace(base, "  alpha: {heavy: true, remote: true, run: [true]}", "  alpha: {heavy: true, remote: true, run: [{install: app, to: bin}]}", 1), "install"},
+		{"lock", strings.Replace(base, "  alpha: {heavy: true, remote: true, run: [true]}", "  alpha: {heavy: true, remote: true, lock: write, run: [true]}", 1), "write lock"},
+		{"confirm", strings.Replace(base, "  alpha: {heavy: true, remote: true, run: [true]}", "  alpha: {heavy: true, remote: true, confirm: sudo, run: [true]}", 1), "confirm"},
+		{"test db", strings.Replace(base, "  alpha: {heavy: true, remote: true, run: [true]}", "  alpha: {heavy: true, remote: true, test_db: true, run: [true]}", 1), "test_db"},
+		{"task run", strings.Replace(base, "  alpha: {heavy: true, remote: true, run: [true]}", "  alpha: {run: [{task: beta, alongside: true}]}", 1), "only for the steps of gate"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tc.text)); err == nil || !strings.Contains(err.Error(), tc.contains) {
+				t.Fatalf("error = %v, want %q", err, tc.contains)
+			}
+		})
+	}
+}
+
 func TestRerunTemplateOfAGoTestInAnotherDirectory(t *testing.T) {
 	for _, tc := range []struct {
 		argv []string

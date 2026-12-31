@@ -47,6 +47,8 @@ type App struct {
 	// the stats record tasks as run under it. Empty for graft <task>.
 	Command    string
 	lightStats *lightTaskStats
+	// Executable is the program of this graft, "" for none that may be started.
+	Executable string
 	// ReadOnlyStats keeps the admission control measurement out of its inputs.
 	ReadOnlyStats bool
 	// checkedLeakToken names a one-use proof file written after the checked
@@ -215,7 +217,7 @@ func (a *App) LastTaskRecord(task string) (stats.Record, bool) {
 // runner prepares the task runner for the repository.
 func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	r := a.newRunner(repo.Root, cfg)
-	r.GraftVersion = a.ToolVersion
+	r.GraftVersion, r.Executable = a.ToolVersion, a.Executable
 	r.NoCache, r.NoCacheInSteps = a.NoCache || a.NoCacheEnv, a.NoCache
 	r.ForceHeavyTask = a.ForceHeavyTask
 	if path, err := stats.Path(); err == nil {
