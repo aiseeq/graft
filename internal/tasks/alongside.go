@@ -124,6 +124,7 @@ func anyAdvisory(group []gateStep, advisory func(string) bool) bool {
 
 // alongsideItem is a step of the group in a graft of its own.
 type alongsideItem struct {
+	env        []string // of its process
 	source     string
 	number     int
 	total      int
@@ -293,6 +294,13 @@ func (r *Runner) writeGateItem(it *alongsideItem, task string) error {
 	if err := os.Mkdir(it.dir, 0o700); err != nil {
 		return fmt.Errorf("a directory for %s: %w", it.source, err)
 	}
+	// The gate reports to the step that started it, for all of its steps.
+	it.env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, childWaitEnv+"=") })
+	if r.heavyPlace.Scope != "" {
+		// Without it the step, back here, could not raise the ceiling of a
+		// scope this process was alone in.
+		it.env = append(it.env, HeldScopeEnv+"="+r.heavyPlace.Scope)
+	}
 	run, parent := stats.Run()
 	return writeJSON(filepath.Join(it.dir, gateItemFile), gateItem{
 		Run: run, Parent: parent, Admitted: r.heavy > 0 && !r.lightRemainder,
@@ -345,8 +353,7 @@ func (it *alongsideItem) runGraft(ctx context.Context, graft, root string) error
 	}
 	cmd := exec.CommandContext(ctx, graft, GateItemCommand, it.dir)
 	cmd.Args[0], cmd.Dir, cmd.Stdout, cmd.Stderr = "graft", root, out, out
-	// The gate reports to the step that started it, for all of its steps.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, childWaitEnv+"=") })
+	cmd.Env = it.env
 	// The gate holds the other end: it closes also when the gate is killed.
 	alive, err := cmd.StdinPipe()
 	if err != nil {

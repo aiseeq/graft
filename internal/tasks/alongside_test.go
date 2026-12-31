@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -46,6 +47,9 @@ func TestAlongsideAdmission(t *testing.T) {
 	}{{"no admission", 0, false, false}, {"admitted", 1, false, true}, {"light remainder", 1, true, false}} {
 		r := busyGateRunner(t)
 		r.heavy, r.lightRemainder = tc.heavy, tc.light
+		if tc.heavy > 0 {
+			r.heavyPlace.Scope = "run-7.scope"
+		}
 		r.frames = []*frame{{task: "gate"}}
 		it := &alongsideItem{source: "task two", number: 2, total: 2, dir: filepath.Join(t.TempDir(), "2")}
 		if err := r.writeGateItem(it, "two"); err != nil {
@@ -57,6 +61,9 @@ func TestAlongsideAdmission(t *testing.T) {
 		}
 		if item.Admitted != tc.want || item.Task != "two" || item.Top != "gate" {
 			t.Errorf("%s: %+v, want admitted %t", tc.name, item, tc.want)
+		}
+		if got := slices.Contains(it.env, HeldScopeEnv+"=run-7.scope"); got != (tc.heavy > 0) {
+			t.Errorf("%s: its process knows the held scope: %t", tc.name, got)
 		}
 	}
 }
