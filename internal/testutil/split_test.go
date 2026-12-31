@@ -250,7 +250,7 @@ func probeGoTest(t *testing.T, dir string, env []string, args ...string) (string
 	t.Helper()
 	cmd := exec.Command("go", append([]string{"test"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), "GOWORK=off"), env...)
+	cmd.Env = append(append(os.Environ(), "GOWORK=off", "GOFLAGS="), env...)
 	data, err := cmd.CombinedOutput()
 	if err == nil {
 		return string(data), 0
