@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+	"github.com/aiseeq/akit/v2/ticketref"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/message"
@@ -287,11 +288,11 @@ func TestTicketInRootTasksAcceptsRelativeAndAbsolutePaths(t *testing.T) {
 		"docs/tasks/root.md",
 		filepath.Join(root, "docs", "tasks", "absolute.md"),
 	} {
-		if !ticketInRootTasks(path, root) {
+		if !ticketref.InTasks(path, root) {
 			t.Errorf("root task path %q was rejected", path)
 		}
 	}
-	if ticketInRootTasks("project/docs/tasks/nested.md", root) {
+	if ticketref.InTasks("project/docs/tasks/nested.md", root) {
 		t.Fatal("nested project task path was accepted")
 	}
 }

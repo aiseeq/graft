@@ -35,6 +35,7 @@ func TestContainerCPURecordedStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("step: %v: %s", err, out.String())
 	}
+	// The counters stand among other output, which the reader of cpu.stat refuses.
 	var measured float64
 	for line := range strings.SplitSeq(out.String(), "\n") {
 		if v, ok := strings.CutPrefix(line, "usage_usec "); ok {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/ticketref"
 
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -273,7 +274,7 @@ func (n *entryNoter) note(ctx context.Context, e ticketEntry) {
 	}
 	var tracked []string
 	for _, ticket := range n.journals.tickets {
-		if ticket.Slug == "" || !ticketInRootTasks(ticket.Path, n.journals.root) {
+		if ticket.Slug == "" || !ticketref.InTasks(ticket.Path, n.journals.root) {
 			continue
 		}
 		if !entered.sincePrev && !e.alone && taskstate.ClosedStatus(ticket.Status) {

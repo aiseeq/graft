@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/ticketref"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -464,24 +465,13 @@ func hasIgnoredSources(repo *gitx.Repo, cfg *config.Config) (bool, error) {
 	return len(files) > 0, err
 }
 
-// ticketPath reports whether path is a ticket or a folder of tickets: the open
-// ones and the closed ones tk moved to the archive.
-func ticketPath(path string) bool {
-	for _, dir := range []string{"docs/tasks", "docs/tasks-archive"} {
-		if path == dir || strings.HasPrefix(path, dir+"/") {
-			return true
-		}
-	}
-	return false
-}
-
 func gateStatsHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	dirty, err := repo.ChangedFilesIncludingSubmodules()
 	if err != nil {
 		return "", fmt.Errorf("listing changed files: %w", err)
 	}
 	for _, path := range dirty {
-		if !ticketPath(path) {
+		if !ticketref.InStore(path) {
 			return "", nil
 		}
 	}

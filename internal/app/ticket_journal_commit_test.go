@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/ticketref"
 	"github.com/aiseeq/graft/v2/internal/message"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
@@ -173,7 +174,7 @@ func TestReleaseDoesNotWriteTrackedTicketNote(t *testing.T) {
 	if got := f.git(f.work, "show", "HEAD:VERSION"); got != "1.2.4" {
 		t.Fatalf("release commit VERSION = %q, want 1.2.4", got)
 	}
-	if got := f.git(f.work, "log", "-1", "--format=%s"); !containsWholeSlug(got, "v1.2.4") {
+	if got := f.git(f.work, "log", "-1", "--format=%s"); !ticketref.Mentions(got, "v1.2.4") {
 		t.Fatalf("the release message %q does not name the ticket", got)
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
@@ -222,7 +223,7 @@ func TestReleaseDoesNotWriteIgnoredTicketNote(t *testing.T) {
 	if got := f.git(f.work, "show", "HEAD:VERSION"); got != "1.2.4" {
 		t.Fatalf("release commit VERSION = %q, want 1.2.4", got)
 	}
-	if got := f.git(f.work, "log", "-1", "--format=%s"); !containsWholeSlug(got, "v1.2.4") {
+	if got := f.git(f.work, "log", "-1", "--format=%s"); !ticketref.Mentions(got, "v1.2.4") {
 		t.Fatalf("the release message %q does not name the ticket", got)
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {

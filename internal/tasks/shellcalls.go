@@ -1182,7 +1182,7 @@ func readShellArgs(shell string, args []string) shellRun {
 				run.rcFile = args[0]
 			}
 		case arg == "--version" || arg == "--help":
-			return shellRun{}
+			// akit knows which shells run something after it.
 		case strings.HasPrefix(arg, "--"):
 			ok = slices.Contains(shellLongOptions, arg)
 		default:

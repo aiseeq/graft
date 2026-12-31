@@ -438,8 +438,15 @@ func TestKshAndFishScriptAndOptions(t *testing.T) {
 		{"fish", []string{"-n", "f.fish"}, shellRunsNothing, "", nil},
 		{"fish", []string{"-in", "f.fish"}, shellRunsFile, "f.fish", nil},
 		{"fish", []string{"-c", "текст"}, shellRunsText, "текст", nil},
+		{"fish", []string{"--help", "-c", "текст"}, shellRunsText, "текст", nil},
+		{"fish", []string{"--help", "f.fish"}, shellRunsNothing, "", nil},
+		{"fish", []string{"-o", "--help", "f.fish"}, shellRunsFile, "f.fish", nil},
+		{"bash", []string{"--version", "x.sh"}, shellRunsNothing, "", nil},
 		{"ksh", []string{"-eo", "pipefail", "x.sh", "a"}, shellRunsFile, "x.sh", []string{"a"}},
 		{"ksh", []string{"-eo", "noexec", "x.sh"}, shellRunsNothing, "", nil},
+		{"ksh", []string{"+c", "x.sh", "a"}, shellRunsFile, "x.sh", []string{"a"}},
+		{"ksh", []string{"+s", "x.sh"}, shellRunsFile, "x.sh", nil},
+		{"ksh", []string{"-s", "+c", "x.sh"}, shellRunsInput, "", []string{"x.sh"}},
 	} {
 		got := readShellArgs(tc.shell, tc.args)
 		if got.unread != "" || got.from != tc.from || got.script != tc.script || !slices.Equal(got.params, tc.params) {

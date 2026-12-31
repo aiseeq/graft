@@ -15,7 +15,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/progress"
 	"github.com/aiseeq/graft/v2/internal/stats"
-	"mvdan.cc/sh/v3/syntax"
 )
 
 // argumentLimit is the longest argument Linux starts a command with: 32 pages
@@ -105,7 +104,11 @@ func (r *Runner) scriptTextCommand(t *config.Task, dir string) string {
 		path = filepath.Join(dir, path)
 	}
 	text, ok := argumentText(path)
-	if !ok || needsOwnFile(text) || r.runsHomeProgram(text, dir) {
+	if !ok {
+		return ""
+	}
+	// Its text has no name or place of its own; one that cannot be read stays here anyway.
+	if own, err := shellcmd.NeedsOwnName(text); own || err != nil || r.runsHomeProgram(text, dir) {
 		return ""
 	}
 	argv := append(slices.Clone(shell), "-c", text)
@@ -199,31 +202,6 @@ func argumentText(path string) (text string, ok bool) {
 	text = strings.TrimRight(string(data), "\n")
 	// graft fills {threads} in the words of a command, not in a file.
 	return text, len(text) <= argumentLimit && !strings.Contains(text, config.ThreadsPlaceholder)
-}
-
-// scriptFileWord is what a text given to eval or trap names its script file by.
-var scriptFileWord = regexp.MustCompile(`\$\{?0\b|BASH_SOURCE|BASH_ARGV0`)
-
-// needsOwnFile reports whether a script asks for its own name or place, which
-// its text does not have.
-func needsOwnFile(text string) bool {
-	tree, err := parseShell(text)
-	if err != nil { //nolint:error-masking // A text graft cannot read stays here anyway.
-		return true
-	}
-	needs := false
-	syntax.Walk(tree.file, func(node syntax.Node) bool {
-		switch node := node.(type) {
-		case *syntax.ParamExp:
-			needs = needs || node.Param != nil && slices.Contains([]string{"0", "BASH_SOURCE", "BASH_ARGV0"}, node.Param.Value)
-		case *syntax.CallExpr:
-			if len(node.Args) > 1 && slices.Contains([]string{"eval", "trap"}, tree.source(node.Args[0])) {
-				needs = needs || scriptFileWord.MatchString(tree.source(node))
-			}
-		}
-		return !needs
-	})
-	return needs
 }
 
 // runsHomeProgram reports whether a command of shell text is a program the host

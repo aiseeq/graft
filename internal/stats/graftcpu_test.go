@@ -96,6 +96,18 @@ func TestGraftCPUSamplerEntersOnlySlices(t *testing.T) {
 	}
 }
 
+// The CPU of a slice inside another one is in the counters of the outer.
+func TestGraftCPUSamplerCountsInnerSliceOnce(t *testing.T) {
+	root, manager := graftCPUManager(t)
+	outer := filepath.Join(manager, "agents.slice", "agents-graft.slice")
+	writeGraftSlice(t, outer, "5000000")
+	writeGraftSlice(t, filepath.Join(outer, "agents-graft-inner-graft.slice"), "3000000")
+	cpu, ok := sampleGraftCPU(t, NewGraftCPUSampler(root))
+	if !ok || cpu.Seconds != 5 {
+		t.Fatalf("sample = %+v, %v; want 5 s", cpu, ok)
+	}
+}
+
 func TestGraftCPUSamplerWithoutUserManager(t *testing.T) {
 	cpu, ok, err := NewGraftCPUSampler(t.TempDir()).Sample()
 	if err != nil || ok {

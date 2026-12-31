@@ -122,24 +122,16 @@ func containerScopes(dirs []string) map[string]string {
 	return found
 }
 
-// parseContainerClient reads only engine options, not the container command.
+// parseContainerClient reads the options of the engine, not the command of the
+// container.
 func parseContainerClient(args []string) (containerClient, bool) {
-	if len(args) < 2 {
+	engine, command, ok := akitproc.DockerCommand(args)
+	if !ok {
 		return containerClient{}, false
 	}
-	c := containerClient{engine: filepath.Base(args[0])}
-	if c.engine != "docker" && c.engine != "podman" {
-		return containerClient{}, false
-	}
-	i := 1
-	for i < len(args) && strings.HasPrefix(args[i], "-") {
-		if valueFollows(args[i], engineSwitches, "Dv") {
-			i++
-		}
-		i++
-	}
-	if i < len(args) && args[i] == "compose" {
-		return parseComposeClient(c, args[i+1:])
+	c := containerClient{engine: engine}
+	if len(command) > 0 && command[0] == "compose" {
+		return parseComposeClient(c, command[1:])
 	}
 	run, ok := akitproc.ParseDockerRun(args)
 	if !ok || !run.HasImage {
@@ -159,7 +151,7 @@ func parseComposeClient(c containerClient, args []string) (containerClient, bool
 			c.project = v
 			continue
 		}
-		if valueFollows(a, composeSwitches, "") && i < len(args) {
+		if composeValueFollows(a) && i < len(args) {
 			if a == "-p" || a == "--project-name" {
 				c.project = args[i]
 			}
@@ -169,22 +161,17 @@ func parseComposeClient(c containerClient, args []string) (containerClient, bool
 	return c, i < len(args) && (args[i] == "up" || args[i] == "run")
 }
 
-// The options without a value: every other one of the engine takes the next
-// word, so an option graft does not know cannot hide the --name after it.
-var (
-	engineSwitches  = []string{"debug", "help", "remote", "tls", "tlsverify", "version"}
-	composeSwitches = []string{"all-resources", "compatibility", "dry-run", "help", "verbose"}
-)
+// composeSwitches are the options of compose without a value: every other one
+// takes the next word, so an option graft does not know cannot hide the
+// command after it.
+var composeSwitches = []string{"--all-resources", "--compatibility", "--dry-run", "--help", "--verbose"}
 
-// valueFollows reports whether the value of option arg is the next word:
-// switches are the long options without one, letters the short ones, which may
-// stand together (-dit) before one that has its value attached (-itp80:80).
-func valueFollows(arg string, switches []string, letters string) bool {
-	if long, ok := strings.CutPrefix(arg, "--"); ok {
-		return !strings.Contains(long, "=") && !slices.Contains(switches, long)
+// composeValueFollows reports whether the value of option arg is the next word.
+func composeValueFollows(arg string) bool {
+	if strings.HasPrefix(arg, "--") {
+		return !strings.Contains(arg, "=") && !slices.Contains(composeSwitches, arg)
 	}
-	last := strings.TrimLeft(arg[1:], letters)
-	return len(last) == 1
+	return len(arg) == 2
 }
 
 func clientAt(pid int) (containerClient, bool) {

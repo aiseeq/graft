@@ -67,7 +67,7 @@ func ownSlice(procRoot, cg string, pid, uid int) (string, error) {
 }
 
 func userManager(uid int) string {
-	return fmt.Sprintf("/user.slice/user-%d.slice/user@%[1]d.service", uid)
+	return proc.UserManagerCgroup("/", uid)
 }
 
 // HeavySlices reads the heavy slices of this process's user that have a
@@ -85,7 +85,7 @@ func HeavySlices(procRoot string) ([]SliceMemory, error) {
 		return nil, fmt.Errorf("read current cgroup: %w", err)
 	}
 	cg, uid := path.Clean("/"+proc.ParseCgroup(string(data))), os.Getuid()
-	dirs, err := filepath.Glob(filepath.Join(cgroupBase(procRoot, userManager(uid)), "*.slice", "*"+graftSlice))
+	dirs, err := proc.SlicesBelow(cgroupBase(procRoot, userManager(uid)), graftSlice)
 	if err != nil {
 		return nil, fmt.Errorf("the heavy slices: %w", err)
 	}

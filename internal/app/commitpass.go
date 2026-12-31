@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/ticketref"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -167,7 +168,7 @@ func parentOfTicketCommit(repo *gitx.Repo, commit string) (string, error) {
 		if len(modes) < 2 || !plainOrAbsent(modes[0]) || !plainOrAbsent(modes[1]) {
 			return "", nil
 		}
-		if file := records[i+1]; !ticketPath(file) || !strings.HasSuffix(file, ".md") {
+		if file := records[i+1]; !ticketref.InStore(file) || !strings.HasSuffix(file, ".md") {
 			return "", nil
 		}
 	}

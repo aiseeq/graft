@@ -49,6 +49,7 @@ func dockerCPU(t *testing.T, detached bool) {
 	if err != nil {
 		t.Fatalf("command: %v: %s", err, output.String())
 	}
+	// The counters stand among other output, which the reader of cpu.stat refuses.
 	var measured time.Duration
 	for line := range strings.SplitSeq(output.String(), "\n") {
 		if value, ok := strings.CutPrefix(line, "usage_usec "); ok {
@@ -446,6 +447,7 @@ func TestContainerCPUClientArguments(t *testing.T) {
 		{[]string{"docker", "run", "--rm", "--log-driver", "none", "-v", "/a:/b:z", "--name", "one", "image"}, true, false, "one", ""},
 		{[]string{"docker", "run", "-dit", "--rm", "-p80:80", "-itm", "1g", "--name=one", "image"}, true, false, "one", ""},
 		{[]string{"docker", "--log-level", "error", "-D", "run", "--new-option", "value", "--name", "one", "image"}, true, false, "one", ""},
+		{[]string{"podman", "--syslog", "run", "compose", "echo"}, true, false, "", ""},
 		{[]string{"docker", "compose", "--profile", "all", "--project-name", "project", "up"}, true, true, "", "project"},
 	} {
 		c, ok := parseContainerClient(tc.args)

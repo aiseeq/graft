@@ -11,11 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/ticketref"
 
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -285,7 +284,7 @@ func journalPathIgnored(repo *gitx.Repo, root, path string, within bool) (bool, 
 func chooseJournalTicketNamed(tickets []journalTicket, msg, branch, root string) *journalTicketSelection {
 	text := msg + "\n" + branch
 	for _, ticket := range tickets {
-		if !ticketInRootTasks(ticket.Path, root) {
+		if !ticketref.InTasks(ticket.Path, root) {
 			continue
 		}
 		if id := ticketNamedIn(ticket, text); id != "" {
@@ -306,10 +305,10 @@ func ticketNamedIn(ticket journalTicket, text string) string {
 // ticketNameIn is the name, slug or file name, by which text names a ticket,
 // "" when it does not. A slug of one word is an ordinary word, not a name.
 func ticketNameIn(ticket journalTicket, text string) string {
-	if strings.Contains(ticket.Slug, "-") && containsWholeSlug(text, ticket.Slug) {
+	if strings.Contains(ticket.Slug, "-") && ticketref.Mentions(text, ticket.Slug) {
 		return ticket.Slug
 	}
-	if name := filepath.Base(ticket.Path); ticket.Slug != "" && containsWholeSlug(text, name) {
+	if name := filepath.Base(ticket.Path); ticket.Slug != "" && ticketref.Mentions(text, name) {
 		return name
 	}
 	return ""
@@ -408,48 +407,6 @@ func runTicketCommand(ctx context.Context, dir string, env []string, tk string, 
 		err = fmt.Errorf("%w: %s", err, said)
 	}
 	return stdout.Bytes(), said, err
-}
-
-func ticketInRootTasks(ticketPath, root string) bool {
-	if ticketPath == "" {
-		return false
-	}
-	if !filepath.IsAbs(ticketPath) {
-		ticketPath = filepath.Join(root, ticketPath)
-	}
-	want := filepath.Clean(filepath.Join(root, "docs", "tasks"))
-	return filepath.Clean(filepath.Dir(ticketPath)) == want
-}
-
-func containsWholeSlug(text, slug string) bool {
-	for offset := 0; offset < len(text); {
-		rel := strings.Index(text[offset:], slug)
-		if rel < 0 {
-			return false
-		}
-		start, end := offset+rel, offset+rel+len(slug)
-		leftOK := start == 0 || !slugWordRune(runeBefore(text, start))
-		rightOK := end == len(text) || !slugWordRune(runeAt(text, end))
-		if leftOK && rightOK {
-			return true
-		}
-		offset = start + 1
-	}
-	return false
-}
-
-func runeBefore(text string, byteOffset int) rune {
-	r, _ := utf8.DecodeLastRuneInString(text[:byteOffset])
-	return r
-}
-
-func runeAt(text string, byteOffset int) rune {
-	r, _ := utf8.DecodeRuneInString(text[byteOffset:])
-	return r
-}
-
-func slugWordRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '-' || r == '_'
 }
 
 func journalTKPath() (string, error) {
