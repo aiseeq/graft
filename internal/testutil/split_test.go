@@ -131,16 +131,20 @@ func TestBeta(t *testing.T) { fmt.Printf("pid %d; %q\n", os.Getpid(), flag.Args(
 		{[]string{"--", "-run", "Trim"}, `["-run" "Trim"]`},
 		{[]string{"word", "-run", "Trim"}, `["word" "-run" "Trim"]`},
 	} {
-		for _, logFlag := range []string{"-test.testlogfile", "--test.testlogfile"} {
-			logs := t.TempDir()
-			cmd := exec.Command(binary, append([]string{logFlag + "=" + filepath.Join(logs, "log")}, c.args...)...)
+		log := filepath.Join(t.TempDir(), "log")
+		for _, logFlag := range [][]string{{"-test.testlogfile=" + log}, {"--test.testlogfile", log}} {
+			cmd := exec.Command(binary, slices.Concat(logFlag, c.args)...)
 			cmd.Dir = dir
 			output, err := cmd.CombinedOutput()
 			if err != nil || processes(string(output)) != 2 || strings.Count(string(output), c.seen) != 2 {
 				t.Errorf("with %s and %q: %v, want 2 processes that see %s:\n%s", logFlag, c.args, err, c.seen, output)
 			}
-			if left, err := filepath.Glob(filepath.Join(logs, "*")); err != nil || len(left) != 1 {
-				t.Errorf("with %s and %q the test logs are %q, %v, want one", logFlag, c.args, left, err)
+			// The joined log has such a line for each part.
+			if data, err := os.ReadFile(log); err != nil || strings.Count(string(data), "chdir ") != 2 {
+				t.Errorf("with %s and %q the test log is not of 2 parts: %v\n%s", logFlag, c.args, err, data)
+			}
+			if err := os.RemoveAll(log); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
