@@ -325,6 +325,23 @@ func TestInterpreterInlineCode(t *testing.T) {
 	})
 }
 
+// TestInterpreterProgramPlace: the value of an option is no program, and the
+// program may stand in the word that ends a group of letters.
+func TestInterpreterProgramPlace(t *testing.T) {
+	r := shellFormRunner(t)
+	for _, file := range []string{"call.txt", "0", "value"} {
+		writeTestFile(t, filepath.Join(r.Root, file), "system(\"bash d.sh\")\n")
+	}
+	writeTestFile(t, filepath.Join(r.Root, "plain.txt"), "x\n")
+	checkShellCases(t, r, []shellCase{
+		{`ruby -X dir call.txt`, "(in d.sh)"},
+		{`ruby -X value plain.txt`, ""},
+		{`perl -de 0`, ""},
+		{`node --title value plain.txt`, ""},
+		{`node --env-file-if-exists value plain.txt`, ""},
+	})
+}
+
 // TestShellOtherArguments: the arguments of a program are no command it
 // starts; "$@" of a script is the command its caller gives.
 func TestShellOtherArguments(t *testing.T) {

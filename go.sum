@@ -1,5 +1,5 @@
-github.com/aiseeq/akit/v2 v2.50.0 h1:RHUnfz+sqZcBY+Hsltn+mKO+TYJ3zUfZLoShaxo5RjQ=
-github.com/aiseeq/akit/v2 v2.50.0/go.mod h1:4SGX0mMfCog4BXz6vvgZMCC38im93Mfgad7XKw4WuGI=
+github.com/aiseeq/akit/v2 v2.51.0 h1:qEfauPXo9fSo1tvp3jfhmOBvgXk/rspgGpFZf7TxJg4=
+github.com/aiseeq/akit/v2 v2.51.0/go.mod h1:4SGX0mMfCog4BXz6vvgZMCC38im93Mfgad7XKw4WuGI=
 github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
 github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

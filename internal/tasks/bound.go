@@ -420,82 +420,18 @@ func buildsToNull(words []string) bool {
 // interpreterScriptArg returns the script file passed to a common language
 // interpreter. Inline code and module execution do not name a file to inspect.
 func interpreterScriptArg(interpreter string, args []string) string {
-	var options interpreterOptions
+	var source shellcmd.ScriptSource
+	var script string
 	switch interpreter {
-	case "node":
-		options = nodeOptions
-	case "perl":
-		options = perlOptions
-	case "ruby":
-		options = rubyOptions
+	case "node", "perl", "ruby":
+		source, _, script = shellcmd.InterpreterProgram(interpreter, args)
 	default:
-		source, _, script := shellcmd.PythonProgram(args)
-		if source != shellcmd.ScriptFile {
-			return ""
-		}
-		return script
+		source, _, script = shellcmd.PythonProgram(args)
 	}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			if i+1 < len(args) {
-				return args[i+1]
-			}
-			return ""
-		}
-		if arg == "-" {
-			return ""
-		}
-		if !strings.HasPrefix(arg, "-") {
-			return arg
-		}
-		inline, takesValue := options.read(arg)
-		if inline {
-			return ""
-		}
-		if takesValue {
-			i++
-		}
+	if source != shellcmd.ScriptFile {
+		return ""
 	}
-	return ""
-}
-
-// interpreterOptions are the options of an interpreter that say where its
-// program is. One-letter options may stand together, as in perl -lane.
-type interpreterOptions struct {
-	code  string // the rest of the argument, or the next one, is the program
-	takes string // the rest of the argument, or the next one, is a value
-	rest  string // the rest of the argument is a value
-	// longCode and longTakes are the same for --options.
-	longCode, longTakes []string
-}
-
-var (
-	perlOptions = interpreterOptions{code: "eE", takes: "I", rest: "CDFMVdimx"}
-	rubyOptions = interpreterOptions{code: "e", takes: "CEIr", rest: "FKix",
-		longTakes: []string{"encoding", "external-encoding", "internal-encoding", "enable", "disable"}}
-	nodeOptions = interpreterOptions{code: "ep", takes: "Cr", longCode: []string{"eval", "print"},
-		longTakes: []string{"require", "import", "loader", "experimental-loader", "conditions", "input-type", "env-file", "title"}}
-)
-
-// read reports whether the program is in the arguments themselves, and whether
-// the next argument is the value of arg.
-func (o interpreterOptions) read(arg string) (inline, takesValue bool) {
-	if long, ok := strings.CutPrefix(arg, "--"); ok {
-		name, _, given := strings.Cut(long, "=")
-		return slices.Contains(o.longCode, name), !given && slices.Contains(o.longTakes, name)
-	}
-	for i, letter := range arg[1:] {
-		switch {
-		case strings.ContainsRune(o.code, letter):
-			return true, false
-		case strings.ContainsRune(o.takes, letter):
-			return false, i+2 == len(arg)
-		case strings.ContainsRune(o.rest, letter):
-			return false, false
-		}
-	}
-	return false, false
+	return script
 }
 
 func (r *Runner) boundFileLabel(path string) string {
