@@ -374,6 +374,8 @@ func TestInterpreterOptionVariable(t *testing.T) {
 		{`ruby -W${X}/r call.txt`, "(in d.sh)"},
 		{`perl -${I}e call.txt`, "(in d.sh)"},
 		{`perl -${X}e 'print 1'`, "left unread"},
+		{`python3 -"u$X" call.txt`, "(in d.sh)"},
+		{`python3 -u''$X call.txt`, "(in d.sh)"},
 		{`python3 -u${X:-${Y}} call.txt`, "(in d.sh)"},
 		{`python3 -u$((X+1)) call.txt`, "(in d.sh)"},
 		{`ruby -W$(f "$(g)" -e) call.txt`, "(in d.sh)"},

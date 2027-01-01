@@ -420,7 +420,8 @@ func buildsToNull(words []string) bool {
 // interpreterScripts returns the script file passed to a common language
 // interpreter, none for inline code and module execution. With a variable among
 // the letters of an option sure may be false: the value of the variable decides
-// what the next word is, and scripts are all the files it may run.
+// what the next word is, and scripts are the files it may run with one such
+// variable; with several there may be more.
 func interpreterScripts(interpreter string, args []string) (scripts []string, sure bool) {
 	plain := slices.Clone(args)
 	var variable []int
@@ -476,7 +477,7 @@ func valueOption(interpreter string) string {
 // optionOfVariable is the option word with letter for its first expansion and
 // what follows that. In the value of an option the letter changes nothing.
 func optionOfVariable(word, letter string) string {
-	known := strings.TrimSuffix(word[:strings.IndexAny(word, "$`")], `"`)
+	known := strings.NewReplacer(`"`, "", "'", "").Replace(word[:strings.IndexAny(word, "$`")])
 	if strings.HasPrefix(known, "--") && !strings.Contains(known, "=") {
 		return "-" + letter
 	}
