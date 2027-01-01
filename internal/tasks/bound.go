@@ -420,19 +420,30 @@ func buildsToNull(words []string) bool {
 // interpreterScriptArg returns the script file passed to a common language
 // interpreter. Inline code and module execution do not name a file to inspect.
 func interpreterScriptArg(interpreter string, args []string) string {
+	known := slices.Clone(args)
+	for i, arg := range known {
+		if strings.HasPrefix(arg, "-") && unknownWord(arg) {
+			known[i] = strings.ReplaceAll(wordExpansion.ReplaceAllString(arg, "u"), `"`, "")
+		}
+	}
 	var source shellcmd.ScriptSource
-	var script string
+	var index int
 	switch interpreter {
 	case "node", "perl", "ruby":
-		source, _, script = shellcmd.InterpreterProgram(interpreter, args)
+		source, index, _ = shellcmd.InterpreterProgram(interpreter, known)
 	default:
-		source, _, script = shellcmd.PythonProgram(args)
+		source, index, _ = shellcmd.PythonProgram(known)
 	}
 	if source != shellcmd.ScriptFile {
 		return ""
 	}
-	return script
+	return args[index]
 }
+
+// wordExpansion is what the shell puts a value for. In an option of an
+// interpreter -u stands for it: the letters of a variable's name are no
+// options, and with -u, which takes no value, the file after it is still found.
+var wordExpansion = regexp.MustCompile(`\$(?:\{[^}]*\}|\([^)]*\)|\w+|.)|` + "`[^`]*`")
 
 func (r *Runner) boundFileLabel(path string) string {
 	rel, err := filepath.Rel(r.Root, path)

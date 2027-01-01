@@ -342,6 +342,34 @@ func TestInterpreterProgramPlace(t *testing.T) {
 	})
 }
 
+// TestInterpreterOptionVariable: the letters of a variable's name in an option
+// are no options, whatever the name.
+func TestInterpreterOptionVariable(t *testing.T) {
+	r := shellFormRunner(t)
+	writeTestFile(t, filepath.Join(r.Root, "call.txt"), "system(\"bash d.sh\")\n")
+	cases := []shellCase{
+		{`node -$X call.txt`, "(in d.sh)"},
+		{`perl -M$X call.txt`, "(in d.sh)"},
+		{`perl -I"$e/lib" call.txt`, "(in d.sh)"},
+		{`perl -w"${e:-X}" call.txt`, "(in d.sh)"},
+		{"ruby -W`e` call.txt", "(in d.sh)"},
+		{`ruby -W$(e) call.txt`, "(in d.sh)"},
+		{`python3 -W$X call.txt`, "(in d.sh)"},
+		{`perl -${X}e 'system("docker ps")'`, "docker"},
+		{`perl -e "$X"`, ""},
+		{`perl -e$X call.txt`, ""},
+		{`python3 -c "$X"`, ""},
+		{`python3 -Im "$X"`, ""},
+		{`ruby -W$X -- -$X`, "left unread"},
+	}
+	for _, name := range []string{"X", "C", "E", "I", "r", "e", "name"} {
+		for _, command := range []string{"ruby -$", "ruby -W$", "ruby -K$", "ruby -d$", "perl -w$", "python3 -$", "python3 -u$"} {
+			cases = append(cases, shellCase{command + name + " call.txt", "(in d.sh)"})
+		}
+	}
+	checkShellCases(t, r, cases)
+}
+
 // TestShellOtherArguments: the arguments of a program are no command it
 // starts; "$@" of a script is the command its caller gives.
 func TestShellOtherArguments(t *testing.T) {
