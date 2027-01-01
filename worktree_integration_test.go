@@ -109,7 +109,7 @@ func TestWorktreeClean(t *testing.T) {
 	// one whose HEAD is old.
 	old := time.Now().Add(-2 * time.Hour)
 	gitDir := strings.TrimSpace(f.git("-C", landed, "rev-parse", "--path-format=absolute", "--git-dir"))
-	ageReflog(t, filepath.Join(gitDir, "logs", "HEAD"), old)
+	ageHead(t, gitDir, old)
 	out := f.mustGraft("worktree", "clean")
 	for _, want := range []string{
 		"in work   " + wt("merged") + " (w/merged): used less than 1h0m0s ago",
@@ -168,9 +168,6 @@ func TestWorktreeClean(t *testing.T) {
 	}
 }
 
-// Of what a killed merge left the temporary directory goes too, once its tree
-// is gone; one of a live merge, of another repository, of no known owner, with
-// a file or a process in it stays.
 // ageReflog gives every entry of the reflog at path the time at.
 func ageReflog(t *testing.T, path string, at time.Time) {
 	t.Helper()
@@ -183,6 +180,15 @@ func ageReflog(t *testing.T, path string, at time.Time) {
 		t.Fatalf("%s has no entry to age:\n%s", path, data)
 	}
 	if err := os.WriteFile(path, aged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ageHead makes the last move of HEAD in gitDir one at the time at.
+func ageHead(t *testing.T, gitDir string, at time.Time) {
+	t.Helper()
+	ageReflog(t, filepath.Join(gitDir, "logs", "HEAD"), at)
+	if err := os.Chtimes(filepath.Join(gitDir, "HEAD"), at, at); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -235,6 +241,58 @@ func TestWorktreeCleanAgeAfterGC(t *testing.T) {
 	}
 }
 
+// The last entry of a reflog tells the age, and a damaged end of the file
+// neither makes fresh work old nor stops the sweep.
+func TestWorktreeCleanAgeByLastEntry(t *testing.T) {
+	t.Parallel()
+	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.mustPlainCommit("feat: base")
+	f.git("push", "-q", "-u", "origin", "main")
+	f.git("remote", "set-head", "origin", "main")
+	old := time.Now().Add(-48 * time.Hour)
+	common := f.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	moved := filepath.Join(f.base, "wt-moved")
+	f.git("worktree", "add", "-q", "-b", "w/moved", moved, "main")
+	gitDir := f.gitIn(moved, "rev-parse", "--path-format=absolute", "--git-dir")
+	ageHead(t, gitDir, old)
+	f.gitIn(moved, "reset", "-q", "--hard", "HEAD")
+	if err := os.Chtimes(filepath.Join(gitDir, "HEAD"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	// The ends of the files: NUL bytes after a power loss, a cut entry.
+	id := f.git("rev-parse", "main")
+	for name, tail := range map[string]string{"b/zeros": strings.Repeat("\x00", 64), "b/cut": strings.Repeat("0", 40) + " " + id} {
+		for _, branch := range []string{name, name + "-old"} {
+			f.git("branch", branch, "main")
+			path := filepath.Join(common, "logs", "refs", "heads", filepath.FromSlash(branch))
+			if strings.HasSuffix(branch, "-old") {
+				ageReflog(t, path, old)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(data, tail...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	out := f.mustGraft("worktree", "clean")
+	for _, want := range []string{
+		"wt-moved (w/moved): used less than 1h0m0s ago",
+		"in work   branch b/zeros: used less than 1h0m0s ago", "would remove branch b/zeros-old: in origin/main",
+		"in work   branch b/cut: used less than 1h0m0s ago", "would remove branch b/cut-old: in origin/main",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+}
+
+// Of what a killed merge left the temporary directory goes too, once its tree
+// is gone; one of a live merge, of another repository, of no known owner, with
+// a file or a process in it stays.
 func TestWorktreeCleanRemovesDirectoryOfKilledMerge(t *testing.T) {
 	t.Parallel()
 	f, _ := newWorktreeCleanFixture(t, map[string]string{
@@ -381,7 +439,7 @@ func TestWorktreeCleanWorktreeRemovalDeletesRemoteBranch(t *testing.T) {
 	f.git("worktree", "lock", "--reason", "age branch", wt)
 	old := time.Now().Add(-2 * time.Hour)
 	gitDir := strings.TrimSpace(f.git("-C", wt, "rev-parse", "--path-format=absolute", "--git-dir"))
-	ageReflog(t, filepath.Join(gitDir, "logs", "HEAD"), old)
+	ageHead(t, gitDir, old)
 	f.git("worktree", "unlock", wt)
 
 	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
@@ -3200,11 +3258,7 @@ func TestWorktreeCleanInC(t *testing.T) {
 	}
 	old := time.Now().Add(-2 * time.Hour)
 	for _, dir := range []string{gitDir, strings.TrimSpace(f.git("-C", filepath.Join(f.base, "rebase"), "rev-parse", "--path-format=absolute", "--git-dir"))} {
-		for _, name := range []string{"HEAD", filepath.Join("logs", "HEAD")} {
-			if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
-				t.Fatal(err)
-			}
-		}
+		ageHead(t, dir, old)
 	}
 	out := f.mustGraft("worktree", "clean", "--min-age", "1h")
 	if !strings.Contains(out, "in work   "+filepath.Join(f.base, "merge")+" (b/merge): a merge in progress") {
@@ -3300,7 +3354,7 @@ func TestWorktreeCleanKeepsTheBranchOfARebase(t *testing.T) {
 	old := time.Now().Add(-2 * time.Hour)
 	common := strings.TrimSpace(f.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
 	gitDir := strings.TrimSpace(f.git("-C", tree, "rev-parse", "--path-format=absolute", "--git-dir"))
-	ageReflog(t, filepath.Join(gitDir, "logs", "HEAD"), old)
+	ageHead(t, gitDir, old)
 	ageReflog(t, filepath.Join(common, "logs", "refs", "heads", "b", "reb"), old)
 	out, code := f.graft("", "worktree", "clean", "--min-age", "1h", "--apply")
 	if code != 0 || !strings.Contains(out, "in work   "+tree+" (detached): a rebase in progress") {

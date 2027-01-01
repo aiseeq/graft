@@ -765,7 +765,7 @@ func (c *cleaner) worktree(w worktree) error {
 		c.line("in work", what, "a process works in it ("+strings.Join(procs, "; ")+")")
 		return nil
 	}
-	used, err := c.lastUse(w.path)
+	used, err := c.lastUse(w.path, w.head != "")
 	if err != nil {
 		return err
 	}
@@ -1733,50 +1733,47 @@ func humanBytes(size int64) string {
 	return fmt.Sprintf("%d B", size)
 }
 
-// lastUse is when the worktree's HEAD last moved: its reflog, or HEAD itself
-// where reflogs are off or expired. The index is no measure, git status
-// rewrites it.
-func (c *cleaner) lastUse(dir string) (time.Time, error) {
-	out, err := c.repo.Git("-C", dir, "rev-parse", "--path-format=absolute", "--git-dir")
+// lastUse is when the HEAD of worktree dir last moved: by its reflog or, when
+// that is later or the only trace, by the file HEAD. Without a commit at HEAD
+// git reads no reflog. The index is no measure, git status rewrites it.
+func (c *cleaner) lastUse(dir string, born bool) (time.Time, error) {
+	file, err := c.repo.Git("-C", dir, "rev-parse", "--path-format=absolute", "--git-path", "HEAD")
 	if err != nil {
 		return time.Time{}, err
 	}
-	gitDir := strings.TrimSpace(out)
-	moved, err := lastReflogTime(filepath.Join(gitDir, "logs", "HEAD"))
-	if err != nil || !moved.IsZero() {
-		return moved, err
-	}
-	st, err := os.Stat(filepath.Join(gitDir, "HEAD"))
+	st, err := os.Stat(strings.TrimSpace(file))
 	if err != nil {
 		return time.Time{}, fmt.Errorf("the worktree's last use: %w", err)
 	}
-	return st.ModTime(), nil
+	last := st.ModTime()
+	if !born {
+		return last, nil
+	}
+	moved, err := c.lastReflogTime(dir, "HEAD")
+	if err != nil {
+		return time.Time{}, err
+	}
+	if moved.After(last) {
+		last = moved
+	}
+	return last, nil
 }
 
-// lastReflogTime is the time of the last entry of the reflog at path, zero
-// without one. The time of the file says nothing: git gc rewrites every reflog
-// to expire its old entries.
-func lastReflogTime(path string) (time.Time, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+// lastReflogTime is the time of the last entry in the reflog of ref as
+// worktree dir sees it, zero without one. The time of the file says nothing:
+// git gc rewrites every reflog to expire its old entries.
+func (c *cleaner) lastReflogTime(dir, ref string) (time.Time, error) {
+	out, err := c.repo.Git("-C", dir, "-c", "log.showSignature=false", "reflog", "show", "-1", "--date=unix", "--format=%gd", ref, "--")
+	if err != nil {
+		return time.Time{}, err
+	}
+	entry := strings.TrimSpace(out) // REF@{SECONDS}
+	if entry == "" {
 		return time.Time{}, nil
 	}
+	seconds, err := strconv.ParseInt(strings.TrimSuffix(entry[strings.LastIndex(entry, "@{")+len("@{"):], "}"), 10, 64)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("reading the reflog: %w", err)
-	}
-	text := strings.TrimRight(string(data), "\n")
-	if text == "" {
-		return time.Time{}, nil
-	}
-	// OLD NEW NAME <EMAIL> SECONDS ZONE, a tab and the message.
-	entry, _, _ := strings.Cut(text[strings.LastIndexByte(text, '\n')+1:], "\t")
-	fields := strings.Fields(entry[strings.LastIndexByte(entry, '>')+1:])
-	if len(fields) != 2 {
-		return time.Time{}, fmt.Errorf("the reflog %s: no time in its last entry %q", path, entry)
-	}
-	seconds, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("the reflog %s: the time of its last entry: %w", path, err)
+		return time.Time{}, fmt.Errorf("the time of the last reflog entry of %s, %q: %w", ref, entry, err)
 	}
 	return time.Unix(seconds, 0), nil
 }
@@ -2265,7 +2262,7 @@ func (c *cleaner) remoteOnlyBranches() error {
 
 // branchUse is when the branch last moved: its reflog, or its last commit.
 func (c *cleaner) branchUse(name string) (time.Time, error) {
-	moved, err := lastReflogTime(filepath.Join(c.repo.CommonDir, "logs", "refs", "heads", filepath.FromSlash(name)))
+	moved, err := c.lastReflogTime(c.repo.Root, "refs/heads/"+name)
 	if err != nil || !moved.IsZero() {
 		return moved, err
 	}
