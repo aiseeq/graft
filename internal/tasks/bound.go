@@ -417,33 +417,71 @@ func buildsToNull(words []string) bool {
 	return false
 }
 
-// interpreterScriptArg returns the script file passed to a common language
-// interpreter. Inline code and module execution do not name a file to inspect.
-func interpreterScriptArg(interpreter string, args []string) string {
-	known := slices.Clone(args)
-	for i, arg := range known {
+// interpreterScripts returns the script file passed to a common language
+// interpreter, none for inline code and module execution. With a variable among
+// the letters of an option sure may be false: the value of the variable decides
+// what the next word is, and scripts are all the files it may run.
+func interpreterScripts(interpreter string, args []string) (scripts []string, sure bool) {
+	plain := slices.Clone(args)
+	var variable []int
+	for i, arg := range args {
 		if strings.HasPrefix(arg, "-") && unknownWord(arg) {
-			known[i] = strings.ReplaceAll(wordExpansion.ReplaceAllString(arg, "u"), `"`, "")
+			plain[i] = optionOfVariable(arg, "u")
+			variable = append(variable, i)
 		}
 	}
-	var source shellcmd.ScriptSource
-	var index int
-	switch interpreter {
-	case "node", "perl", "ruby":
-		source, index, _ = shellcmd.InterpreterProgram(interpreter, known)
-	default:
-		source, index, _ = shellcmd.PythonProgram(known)
+	source, index := interpreterProgram(interpreter, plain)
+	if source == shellcmd.ScriptFile {
+		scripts = append(scripts, args[index])
 	}
-	if source != shellcmd.ScriptFile {
-		return ""
+	sure = true
+	for _, i := range variable {
+		words := slices.Clone(plain)
+		words[i] = optionOfVariable(args[i], valueOption(interpreter))
+		otherSource, otherIndex := interpreterProgram(interpreter, words)
+		if otherSource == source && otherIndex == index {
+			continue
+		}
+		sure = false
+		if otherSource == shellcmd.ScriptFile && !slices.Contains(scripts, args[otherIndex]) {
+			scripts = append(scripts, args[otherIndex])
+		}
 	}
-	return args[index]
+	return scripts, sure
 }
 
-// wordExpansion is what the shell puts a value for. In an option of an
-// interpreter -u stands for it: the letters of a variable's name are no
-// options, and with -u, which takes no value, the file after it is still found.
-var wordExpansion = regexp.MustCompile(`\$(?:\{[^}]*\}|\([^)]*\)|\w+|.)|` + "`[^`]*`")
+func interpreterProgram(interpreter string, args []string) (source shellcmd.ScriptSource, index int) {
+	switch interpreter {
+	case "node", "perl", "ruby":
+		source, index, _ = shellcmd.InterpreterProgram(interpreter, args)
+	default:
+		source, index, _ = shellcmd.PythonProgram(args)
+	}
+	return source, index
+}
+
+// valueOption is an option of interpreter that takes the next word, as -u does
+// in none of them.
+func valueOption(interpreter string) string {
+	switch interpreter {
+	case "node":
+		return "r"
+	case "perl", "ruby":
+		return "I"
+	default:
+		return "W"
+	}
+}
+
+// optionOfVariable is the option word with letter for its first expansion and
+// what follows that. In the value of an option the letter changes nothing.
+func optionOfVariable(word, letter string) string {
+	known := strings.TrimSuffix(word[:strings.IndexAny(word, "$`")], `"`)
+	if strings.HasPrefix(known, "--") && !strings.Contains(known, "=") {
+		return "-" + letter
+	}
+	return known + letter
+}
 
 func (r *Runner) boundFileLabel(path string) string {
 	rel, err := filepath.Rel(r.Root, path)

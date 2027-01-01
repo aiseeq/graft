@@ -361,6 +361,22 @@ func TestInterpreterOptionVariable(t *testing.T) {
 		{`python3 -c "$X"`, ""},
 		{`python3 -Im "$X"`, ""},
 		{`ruby -W$X -- -$X`, "left unread"},
+		{`perl -I$X -ne 'print $F[0]' f`, ""},
+		{`perl -F'$' -lane 'print $F[0]' f`, ""},
+		{`node -r$X -e 'x()'`, ""},
+		// The variable may hold an option with a value.
+		{`ruby -$r json call.txt`, "(in d.sh)"},
+		{`perl -w$name lib call.txt`, "(in d.sh)"},
+		{`node -$name ./x.js call.txt`, "(in d.sh)"},
+		{`node --$name ./x.js call.txt`, "(in d.sh)"},
+		{`python3 -$X dev call.txt`, "(in d.sh)"},
+		{`ruby -$X json -w$X lib call.txt`, "left unread"},
+		{`ruby -W${X}/r call.txt`, "(in d.sh)"},
+		{`perl -${I}e call.txt`, "(in d.sh)"},
+		{`perl -${X}e 'print 1'`, "left unread"},
+		{`python3 -u${X:-${Y}} call.txt`, "(in d.sh)"},
+		{`python3 -u$((X+1)) call.txt`, "(in d.sh)"},
+		{`ruby -W$(f "$(g)" -e) call.txt`, "(in d.sh)"},
 	}
 	for _, name := range []string{"X", "C", "E", "I", "r", "e", "name"} {
 		for _, command := range []string{"ruby -$", "ruby -W$", "ruby -K$", "ruby -d$", "perl -w$", "python3 -$", "python3 -u$"} {
@@ -368,6 +384,13 @@ func TestInterpreterOptionVariable(t *testing.T) {
 		}
 	}
 	checkShellCases(t, r, cases)
+	for _, text := range []string{
+		`python3 -$X 'import os; os.system("docker ps")'`, `ruby -$X 'system("docker ps")'`, `node -$e 'execSync("docker ps")'`,
+	} {
+		if why, err := r.containerHere(config.Step{Shell: text}, r.Root, nil); err != nil || why == "" {
+			t.Errorf("containerHere(%s) = %q, %v, want its container", text, why, err)
+		}
+	}
 }
 
 // TestShellOtherArguments: the arguments of a program are no command it

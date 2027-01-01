@@ -245,13 +245,7 @@ func (c *callReader) run(call shellcmd.Call, program string, args []string) stri
 	case base == "env":
 		c.env(call, args)
 	case scriptInterpreters[base] || strings.HasPrefix(base, "python3."):
-		if script := interpreterScriptArg(base, args); script != "" {
-			return c.start(call, script, kindOther, nil)
-		}
-		if c.containers {
-			return c.otherContainer(strings.Join(args, " "), c.file)
-		}
-		return c.inlineCode(call, args)
+		return c.interpreter(call, base, args)
 	case base == "make" || base == "gmake":
 		return c.makefile(call, args)
 	case unknownWord(program):
@@ -260,6 +254,26 @@ func (c *callReader) run(call shellcmd.Call, program string, args []string) stri
 		return c.otherProgram(call, program, args)
 	}
 	return ""
+}
+
+// interpreter reads a command of python, node, perl or ruby.
+func (c *callReader) interpreter(call shellcmd.Call, base string, args []string) string {
+	scripts, sure := interpreterScripts(base, args)
+	for _, script := range scripts {
+		if why := c.start(call, script, kindOther, nil); why != "" {
+			return why
+		}
+	}
+	if sure && len(scripts) > 0 {
+		return ""
+	}
+	if c.containers {
+		return c.otherContainer(strings.Join(args, " "), c.file)
+	}
+	if why := c.inlineCode(call, args); why != "" || sure {
+		return why
+	}
+	return c.unread(c.shellText, call.Raw, "what it runs depends on a variable in its options")
 }
 
 // direct is why the command itself, without what it starts, stays here.
