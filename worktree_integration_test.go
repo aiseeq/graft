@@ -260,6 +260,16 @@ func TestWorktreeCleanAgeByLastEntry(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(gitDir, "HEAD"), old, old); err != nil {
 		t.Fatal(err)
 	}
+	// Work made now with the date of another: the file HEAD is of now.
+	date := "GIT_COMMITTER_DATE=" + old.Format(time.RFC3339)
+	f.run(f.work, "env", date, "git", "worktree", "add", "-q", "-b", "w/dated", filepath.Join(f.base, "wt-dated"), "main")
+	unborn := filepath.Join(f.base, "wt-unborn")
+	f.git("worktree", "add", "-q", "--detach", unborn, "main")
+	f.gitIn(unborn, "symbolic-ref", "HEAD", "refs/heads/w/unborn")
+	// A tag of the same name does not hide a branch.
+	f.git("branch", "b/tagged", "main")
+	f.git("tag", "b/tagged", "main")
+	ageReflog(t, filepath.Join(common, "logs", "refs", "heads", "b", "tagged"), old)
 	// The ends of the files: NUL bytes after a power loss, a cut entry.
 	id := f.git("rev-parse", "main")
 	for name, tail := range map[string]string{"b/zeros": strings.Repeat("\x00", 64), "b/cut": strings.Repeat("0", 40) + " " + id} {
@@ -281,6 +291,9 @@ func TestWorktreeCleanAgeByLastEntry(t *testing.T) {
 	out := f.mustGraft("worktree", "clean")
 	for _, want := range []string{
 		"wt-moved (w/moved): used less than 1h0m0s ago",
+		"wt-dated (w/dated): used less than 1h0m0s ago",
+		"in work   " + unborn,
+		"would remove branch b/tagged: in origin/main",
 		"in work   branch b/zeros: used less than 1h0m0s ago", "would remove branch b/zeros-old: in origin/main",
 		"in work   branch b/cut: used less than 1h0m0s ago", "would remove branch b/cut-old: in origin/main",
 	} {

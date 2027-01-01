@@ -2185,7 +2185,7 @@ func (c *cleaner) branches(held []string) error {
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	out, err := c.repo.Git("for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads")
+	out, err := c.repo.Git("for-each-ref", "--format=%(refname:lstrip=2)%00%(objectname)", "refs/heads")
 	if err != nil {
 		return err
 	}
