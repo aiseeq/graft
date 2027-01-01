@@ -120,9 +120,10 @@ func splitTests(parts int) (passed bool, err error) {
 }
 
 // runSelf runs this test binary with the flags of this run and args, one of
-// which is of splitDisabled: SplitTests returns there at once.
+// which is of splitDisabled: SplitTests returns there at once. They stand
+// first: after "--" or a word that is no flag, package flag reads none.
 func runSelf(stdout, stderr io.Writer, args ...string) error {
-	cmd := exec.Command(os.Args[0], append(callerArgs(), args...)...) //nolint:self-exec-in-test // args have -test.run or -test.list, with which SplitTests starts nothing.
+	cmd := exec.Command(os.Args[0], append(args, callerArgs()...)...) //nolint:self-exec-in-test // args have -test.run or -test.list, with which SplitTests starts nothing.
 	cmd.Env = append(os.Environ(), splitByEnv+"="+strconv.Itoa(os.Getpid()))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	dieWithParent(cmd)
@@ -160,11 +161,11 @@ func flagString(name string) string {
 func callerArgs() []string {
 	var kept []string
 	for i := 1; i < len(os.Args); i++ {
-		switch arg := os.Args[i]; {
-		case arg == "-test.testlogfile":
+		name, _, hasValue := strings.Cut(os.Args[i], "=")
+		if name != "-test.testlogfile" && name != "--test.testlogfile" {
+			kept = append(kept, os.Args[i])
+		} else if !hasValue {
 			i++
-		case !strings.HasPrefix(arg, "-test.testlogfile="):
-			kept = append(kept, arg)
 		}
 	}
 	return kept

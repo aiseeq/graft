@@ -113,6 +113,39 @@ func TestBeta(t *testing.T) { t.Log("ran") }
 	}
 }
 
+// The flags of a part take effect whatever ends the flags of the run, and the
+// tests still see what stands after them.
+func TestSplitTestsWithArguments(t *testing.T) {
+	root := repositoryRoot(t)
+	dir := t.TempDir()
+	writeProbe(t, dir, root, `package probe
+import ("flag"; "fmt"; "os"; "testing")
+func TestAlpha(t *testing.T) { fmt.Printf("pid %d; %q\n", os.Getpid(), flag.Args()) }
+func TestBeta(t *testing.T) { fmt.Printf("pid %d; %q\n", os.Getpid(), flag.Args()) }
+`)
+	binary := buildProbe(t, dir)
+	for _, c := range []struct {
+		args []string
+		seen string
+	}{
+		{[]string{"--", "-run", "Trim"}, `["-run" "Trim"]`},
+		{[]string{"word", "-run", "Trim"}, `["word" "-run" "Trim"]`},
+	} {
+		for _, logFlag := range []string{"-test.testlogfile", "--test.testlogfile"} {
+			logs := t.TempDir()
+			cmd := exec.Command(binary, append([]string{logFlag + "=" + filepath.Join(logs, "log")}, c.args...)...)
+			cmd.Dir = dir
+			output, err := cmd.CombinedOutput()
+			if err != nil || processes(string(output)) != 2 || strings.Count(string(output), c.seen) != 2 {
+				t.Errorf("with %s and %q: %v, want 2 processes that see %s:\n%s", logFlag, c.args, err, c.seen, output)
+			}
+			if left, err := filepath.Glob(filepath.Join(logs, "*")); err != nil || len(left) != 1 {
+				t.Errorf("with %s and %q the test logs are %q, %v, want one", logFlag, c.args, left, err)
+			}
+		}
+	}
+}
+
 // processes counts the processes that say "pid N;" in output.
 func processes(output string) int {
 	pids := map[string]bool{}
