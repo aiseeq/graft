@@ -7,6 +7,73 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 )
 
+// TestSearchPattern: the pattern of grep is a text, whatever path it looks as;
+// a file of patterns, the files searched and a pattern graft cannot read count.
+func TestSearchPattern(t *testing.T) {
+	r := shellFormRunner(t)
+	checkShellCases(t, r, []shellCase{
+		{`go list ./... | grep -v "/cmd/tool\$"`, ""},
+		{`grep -q "/same$" <<<"$out"`, ""},
+		{`grep -q '/same$' go.mod`, ""},
+		{`grep /word go.mod`, ""},
+		{`grep "(/a b|/c)" go.mod`, ""},
+		{"grep \"/a\\\"b\\\\ /c\\`\" go.mod", ""},
+		{`grep -ie '/a b' -e "/c" go.mod`, ""},
+		{`grep -A 3 -m1 -- '/word' go.mod`, ""},
+		{`grep -rn --include=*.go --exclude-dir="a b" '/word' . --color=never`, ""},
+		{`grep '/word' -r . --include='*.go'`, ""},
+		{`egrep -v '/a|/b' go.mod`, ""},
+		{`fgrep -v '/a' go.mod`, ""},
+		{`rg -n -g '*.go' '/word' .`, ""},
+		{`timeout 5 grep '/word' go.mod`, ""},
+		{`bash -c "go list ./... | grep -v \"/cmd/tool\\\$\""`, ""},
+		{`x=$(grep "/word\$" go.mod)`, ""},
+		{`grep x /etc/hosts`, ""},
+		{`sed -n "/word\$/p" go.mod`, ""},
+
+		{`grep x /tmp/in`, "names /tmp/in"},
+		{`grep '/word' /tmp/in`, "names /tmp/in"},
+		{`grep "/word\$" /tmp/in`, "names /tmp/in"},
+		{`grep "/word\$" <<<"$(cat /tmp/in)"`, "names /tmp/in"},
+		{`grep '/word' go.mod >/tmp/out`, "names /tmp/out"},
+		{`grep -f /tmp/patterns x`, "names /tmp/patterns"},
+		{`grep -f list /tmp/in`, "names /tmp/in"},
+		{`grep -vf list /tmp/in`, "names /tmp/in"},
+		{`grep --file=list /tmp/in`, "names /tmp/in"},
+		{`grep --file list /tmp/in`, "names /tmp/in"},
+		{`grep /tmp/in -e x`, "names /tmp/in"},
+		{`grep /tmp/in --regexp=x`, "names /tmp/in"},
+		{`grep -e x /tmp/in`, "names /tmp/in"},
+		{`grep --include='*.go' x /tmp/in`, "names /tmp/in"},
+		{`grep --include=$x /tmp/in`, "names /tmp/in"},
+		{`grep --exclude-from=/tmp/list x go.mod`, "names /tmp/list"},
+		{`grep "$x" /tmp/in`, "names /tmp/in"},
+		{`grep "/$x /tmp/y" go.mod`, "outside the work tree"},
+		{"x=`grep \"/\\$x /tmp/y\" go.mod`", "outside the work tree"},
+		{`grep "$(cat /tmp/p)" x`, "names /tmp/p"},
+		{`grep $options /tmp/in`, "names /tmp/in"},
+		{`rg --files /tmp/in`, "names /tmp/in"},
+		{`rg /tmp/in --files`, "names /tmp/in"},
+		{`rg -r '/word' x /tmp/in`, "names /word"},
+		{`grep() { cat "$1"; }; grep /tmp/p`, "names /tmp/p"},
+		{`cat /tmp/data`, "names /tmp/data"},
+		{`sed "/word\$/w /tmp/out" go.mod`, "names /tmp/out"},
+		{`sed "/word/d; \$r /tmp/in" go.mod`, "names /tmp/in"},
+	})
+	for _, c := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"grep", "-v", "/cmd/tool$", "go.mod"}, ""},
+		{[]string{"bash", "-c", `go list ./... | grep -v "/cmd/tool\$"; echo A`}, ""},
+		{[]string{"bash", "-c", `grep -q "/same$" <<<"$out"`}, ""},
+		{[]string{"grep", "/word", "/tmp/in"}, "names /tmp/in"},
+		{[]string{"bash", "-c", `grep -v "/cmd/tool\$" /tmp/in`}, "names /tmp/in"},
+	} {
+		t.Run("argv/"+strings.Join(c.argv, " "), func(t *testing.T) { checkShellStep(t, r, config.Step{Argv: c.argv}, c.want) })
+	}
+}
+
 // TestTextProgramAddresses: the address of a sed program and the pattern of an
 // awk one are no paths; the files such a program names, and all graft cannot
 // tell from them, count as before.

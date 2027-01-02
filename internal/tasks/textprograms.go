@@ -13,34 +13,58 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// An address of sed and a pattern of awk, /word/, look as an absolute path
-// does, and name no file. They are taken out of the text the paths are looked
-// for in; all else of such a program, the file of sed's w or the strings of awk,
-// counts as before, and so does a program graft does not read to its place.
+// An address of sed, a pattern of awk, /word/, and one of grep, /word, look as
+// an absolute path does, and name no file. They are taken out of the text the
+// paths are looked for in; all else of such a program, the file of sed's w or
+// the strings of awk, counts as before, and so does a program graft does not
+// read to its place.
 
 // commandWord is a word of a command: known when text is what the command gets.
+// offsets are where its bytes and its end stand in the source, nil when the two
+// are the same.
 type commandWord struct {
-	text  string
-	known bool
+	text    string
+	known   bool
+	offsets []int
+}
+
+// inSource is the offset in the source of the word for one in its text.
+func (w commandWord) inSource(at int) int {
+	if w.offsets == nil {
+		return at
+	}
+	return w.offsets[at]
 }
 
 // wordSpan is a part of one of the words.
 type wordSpan struct{ word, start, end int }
 
 // textProgram is a program whose argument is a text with addresses: its
-// one-letter options, and the reader of that text.
+// one-letter options, those of them whose rest is a suffix, the long options
+// that take no other word, and the reader of that text.
 type textProgram struct {
-	flags, takes, program string
-	addresses             func(string) [][2]int
+	flags, takes, program, suffix string
+	long                          *regexp.Regexp
+	addresses                     func(string) [][2]int
 }
 
 var (
-	sedProgram = textProgram{flags: "nrEsuz", takes: "fl", program: "e", addresses: sedAddresses}
-	awkProgram = textProgram{takes: "Fvf", addresses: awkPatterns}
+	sedProgram  = textProgram{flags: "nrEsuz", takes: "fl", program: "e", suffix: "i", addresses: sedAddresses}
+	awkProgram  = textProgram{takes: "Fvf", addresses: awkPatterns}
+	grepProgram = textProgram{flags: "EFGPivwxyzcLloqsbHhnTZarRIUu0123456789", takes: "fmABCdD", program: "e", long: searchOption, addresses: wholeText}
+	rgProgram   = textProgram{flags: "abcFHhIiLlNnoPpqSsUuvwxz0.", takes: "fmABCdgGjMrtTE", program: "e", long: searchOption, addresses: wholeText}
 
-	textPrograms = map[string]textProgram{"sed": sedProgram, "awk": awkProgram, "gawk": awkProgram, "mawk": awkProgram}
+	textPrograms = map[string]textProgram{
+		"sed": sedProgram, "awk": awkProgram, "gawk": awkProgram, "mawk": awkProgram,
+		"grep": grepProgram, "egrep": grepProgram, "fgrep": grepProgram, "rg": rgProgram,
+	}
 
-	namesTextProgram = regexp.MustCompile(`\b(?:sed|[gm]?awk)\b`)
+	namesTextProgram = regexp.MustCompile(`\b(?:sed|[gm]?awk|[ef]?grep|rg)\b`)
+
+	// searchOption is a long option of grep or rg that leaves the next word
+	// alone and gives no pattern.
+	searchOption = regexp.MustCompile(`^--(?:(?:include|exclude|exclude-dir|glob|iglob|type|type-not|colou?r|max-count|max-depth|(?:after-|before-)?context|binary-files|directories|label)=` +
+		`|(?:colou?r|quiet|silent|count|text|hidden|no-ignore|no-heading|no-messages|recursive|ignore-case|invert-match|only-matching|extended-regexp|fixed-strings|perl-regexp|word-regexp|line-regexp|line-number|line-buffered|(?:no|with)-filename|files-with(?:out)?-match(?:es)?|null|null-data)$)`)
 
 	// continuedPath is a / right after a quote or an expansion, as in
 	// "$d"/x: what follows goes on with that word, and is no path by itself.
@@ -90,6 +114,9 @@ func (p textProgram) programs(words []commandWord) []wordSpan {
 	given := false // by -e or -f: the words that are no options are files then
 	for i := 0; i < len(words); i++ {
 		word := words[i]
+		if p.leavesNext(word.text) && (word.known || !strings.ContainsAny(word.text, "$`")) {
+			continue // a pattern of files in it gives only words that begin so too
+		}
 		if !word.known {
 			return programs
 		}
@@ -99,7 +126,7 @@ func (p textProgram) programs(words []commandWord) []wordSpan {
 			}
 			// sed takes an option after its files too, and -e or -f there makes
 			// a file of this word.
-			if given || i >= len(words) || slices.ContainsFunc(words[i+1:], namesProgram) {
+			if given || i >= len(words) || slices.ContainsFunc(words[i+1:], p.namesProgram) {
 				return programs
 			}
 			return append(programs, wordSpan{word: i})
@@ -123,9 +150,14 @@ func (p textProgram) programs(words []commandWord) []wordSpan {
 	return programs
 }
 
+// leavesNext reports whether a word is a long option known to take no other.
+func (p textProgram) leavesNext(word string) bool {
+	return p.long != nil && p.long.MatchString(word)
+}
+
 // namesProgram reports whether a word may be -e or -f, also among other letters.
-func namesProgram(word commandWord) bool {
-	return strings.HasPrefix(word.text, "-") && strings.ContainsAny(word.text, "ef")
+func (p textProgram) namesProgram(word commandWord) bool {
+	return strings.HasPrefix(word.text, "-") && strings.ContainsAny(word.text, "ef") && !p.leavesNext(word.text)
 }
 
 // option is the first letter of an option that is no plain flag, and where its
@@ -133,7 +165,7 @@ func namesProgram(word commandWord) bool {
 // none.
 func (p textProgram) option(word string) (letter byte, value int) {
 	for i := 1; i < len(word); i++ {
-		if p.flags != "" && word[i] == 'i' {
+		if strings.IndexByte(p.suffix, word[i]) >= 0 {
 			return 0, 0 // the rest is the suffix sed -i gives a copy
 		}
 		if strings.IndexByte(p.flags, word[i]) < 0 {
@@ -142,6 +174,9 @@ func (p textProgram) option(word string) (letter byte, value int) {
 	}
 	return 0, 0
 }
+
+// wholeText is the pattern of grep: all of it is a regex.
+func wholeText(pattern string) [][2]int { return [][2]int{{0, len(pattern)}} }
 
 // sedAddresses are the regexes before the commands of a sed program, up to a
 // command whose rest is a text or a file's name.
@@ -305,8 +340,8 @@ func textAddresses(text string) [][2]int {
 		for i, arg := range call.Args {
 			if program := programs[offsetOf(arg)]; program == filepath.Base(words[i].text) {
 				for _, span := range commandAddresses(program, words[i+1:]) {
-					at := starts[i+1+span.word]
-					spans = append(spans, [2]int{at + span.start, at + span.end})
+					at, word := starts[i+1+span.word], words[i+1+span.word]
+					spans = append(spans, [2]int{at + word.inSource(span.start), at + word.inSource(span.end)})
 				}
 			}
 		}
@@ -336,7 +371,7 @@ func continuedPaths(tree *shellTree) [][2]int {
 }
 
 // commandWord is a word of the text and where its value begins there. Known is
-// a word of one part that stands in the text as the command gets it.
+// a word of one part with no expansion.
 func (t *shellTree) commandWord(word *syntax.Word) (commandWord, int) {
 	at, source := offsetOf(word), t.source(word)
 	if len(word.Parts) == 1 {
@@ -348,12 +383,33 @@ func (t *shellTree) commandWord(word *syntax.Word) (commandWord, int) {
 				return commandWord{text: part.Value, known: true}, at + 1
 			}
 		case *syntax.DblQuoted:
-			if inner := strings.Trim(source, `"`); !part.Dollar && !strings.ContainsAny(inner, "$`\"\\") {
-				return commandWord{text: inner, known: true}, at + 1
+			if !part.Dollar && !slices.ContainsFunc(part.Parts, func(p syntax.WordPart) bool { _, text := p.(*syntax.Lit); return !text }) {
+				return doubleQuoted(source[1 : len(source)-1]), at + 1
 			}
 		}
 	}
 	return commandWord{text: source}, at
+}
+
+// doubleQuoted is the word of the source between double quotes, which has no
+// expansion: a $ in it is a plain one.
+func doubleQuoted(source string) commandWord {
+	if !strings.Contains(source, `\`) {
+		return commandWord{text: source, known: true}
+	}
+	var text []byte
+	var offsets []int
+	for i := 0; i < len(source); i++ {
+		at := i
+		if source[i] == '\\' && i+1 < len(source) && strings.IndexByte("$`\"\\\n", source[i+1]) >= 0 {
+			i++
+			if source[i] == '\n' {
+				continue // the line goes on
+			}
+		}
+		text, offsets = append(text, source[i]), append(offsets, at)
+	}
+	return commandWord{text: string(text), known: true, offsets: append(offsets, len(source))}
 }
 
 // programOffsets are the programs of the commands of shell text by where their
